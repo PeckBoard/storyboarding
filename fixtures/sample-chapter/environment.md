@@ -132,17 +132,11 @@ Ilo stands 1.1 m west and 0.6 m south of Mara in every pane.
 | 10 | S4-11 | 21.8788 | 5.2358 | 1.5 | 50 | -5.7106 | 55 | 1.6667 |
 | 11 | S4-12 | 21.9465 | 8.8472 | 1.5 | -20 | -5.7106 | 55 | 1.6667 |
 
-## Required Items
+## What This File Does Not Hold
 
-The inventory reviewer's independently derived list (the `required` array). Every row but
-`FA-1` is also in `items`.
-
-| id | name | room | w | d | h | source | state |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| FA-1 | First aid kit | A | 0.35 | 0.18 | 0.45 | manuscript S4-01, S4-11 | **not in the model** |
-| R-1 | Suit rack | A | 0.6 | 2 | 1.9 | manuscript S4-01 | in the model |
-| B-1 | Bench | A | 2.4 | 0.5 | 0.45 | manuscript S4-01 | in the model |
-| HV-03 | Valve | A | 0.3 | 0.3 | 1.2 | manuscript S4-02 | in the model |
-| E-1 | Extinguisher | C | 0.25 | 0.25 | 0.6 | manuscript S4-04 | in the model |
-| T-1 | Table | O | 2.5 | 1.4 | 0.75 | manuscript S4-09 | in the model |
-| SC-1 | Wall screen | O | 0.2 | 3 | 2.2 | manuscript S4-10 | in the model |
+The `required` list is deliberately NOT here. It is the inventory reviewer's own,
+independently derived list (PLAN.md, Roles: the auditor never reads the builder's
+inventory), and it lives in `environment.json` for the fixture's own test. An environment
+builder enters the rooms, walls, doors, items, characters, positions and cameras above and
+nothing else: what the manuscript requires but the model lacks is exactly what the audit is
+for.

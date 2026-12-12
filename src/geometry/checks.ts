@@ -690,9 +690,14 @@ export function compareDrawn(input: GeoInput, out: GeoFact[]): void {
     const pr = projectPane(input.env, p.index);
     if (!pr || !pr.cast.length) continue;
 
-    // Drawn shot size, from either report that gave one.
+    // Drawn shot size, from either report that gave one. When BOTH reviewers
+    // read the same shot there is one problem, not two: the shot-grammar
+    // reviewer's own fact exists only where it disagrees with framing's
+    // (found on the card 5 run, where S4-05 was reported twice).
     if (drawn.shot_framing) out.push(drawnShotFact(input, pr, p.label, "framing", drawn.shot_framing));
-    if (drawn.shot_grammar) out.push(drawnShotFact(input, pr, p.label, "shot_grammar", drawn.shot_grammar));
+    if (drawn.shot_grammar && drawn.shot_grammar !== drawn.shot_framing) {
+      out.push(drawnShotFact(input, pr, p.label, "shot_grammar", drawn.shot_grammar));
+    }
 
     // Drawn camera angle.
     if (drawn.angle && drawn.angle !== "dutch") {

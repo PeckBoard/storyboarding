@@ -502,6 +502,29 @@ describe("drawn against expected", () => {
     expect(bad[0].role).toBe("framing");
     expect(facts(out, "drawn_shot", true)).toHaveLength(1);
   });
+  it("makes ONE fact when both reviewers read the same drawn shot", () => {
+    const out = runGeometry({
+      env: env(base),
+      panes: panes(1),
+      drawn: { "0": { shot_framing: "CU", shot_grammar: "CU" } },
+    });
+    const all = facts(out, "drawn_shot");
+    expect(all).toHaveLength(1);
+    expect(all[0].id).toBe("drawn_shot:0:framing");
+    expect(all[0].ok).toBe(false);
+  });
+
+  it("keeps the shot-grammar reviewer's own fact when it is the only report", () => {
+    const out = runGeometry({
+      env: env(base),
+      panes: panes(1),
+      drawn: { "0": { shot_grammar: "CU" } },
+    });
+    const all = facts(out, "drawn_shot");
+    expect(all).toHaveLength(1);
+    expect(all[0].id).toBe("drawn_shot:0:shot_grammar");
+  });
+
 
   it("compares the drawn angle and ignores a dutch angle", () => {
     const low = runGeometry({ env: env(base), panes: panes(1), drawn: { "0": { angle: "low" } } });

@@ -1007,13 +1007,14 @@ function environmentMd(env) {
     "",
     table(["pane", "label", "x", "y", "z", "yawDeg", "pitchDeg", "fovDeg", "aspect"], camRows),
     "",
-    "## Required Items",
+    "## What This File Does Not Hold",
     "",
-    "The inventory reviewer's independently derived list (the `required` array). Every row but",
-    "`FA-1` is also in `items`.",
-    "",
-    table(["id", "name", "room", "w", "d", "h", "source", "state"], reqRows),
-    "",
+    "The `required` list is deliberately NOT here. It is the inventory reviewer's own,",
+    "independently derived list (PLAN.md, Roles: the auditor never reads the builder's",
+    "inventory), and it lives in `environment.json` for the fixture's own test. An environment",
+    "builder enters the rooms, walls, doors, items, characters, positions and cameras above and",
+    "nothing else: what the manuscript requires but the model lacks is exactly what the audit is",
+    "for.",
   ].join("\n");
 }
 
