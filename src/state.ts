@@ -90,13 +90,14 @@ export function runSummary(run: Run): RunSummary {
   return { ...run, live: isLive(run) };
 }
 
-export function pageState(): {
+export function pageState(scope: string | null = null): {
   runs: RunSummary[];
   folders: Folder[];
   models: { id: string; name: string; provider: string; tier: number }[];
   roles: RoleInfo[];
   phases: { id: string; label: string }[];
   defaults: { model: string; batchWindowSec: number; roundCap: number };
+  scope_folder: string | null;
 } {
   const models: ModelChoice[] = safeModels();
   // The runs list is also the plugin's heartbeat: ticking every live run here
@@ -123,6 +124,9 @@ export function pageState(): {
       batchWindowSec: DEFAULT_BATCH_WINDOW_SEC,
       roundCap: DEFAULT_ROUND_CAP,
     },
+    // The folder the page was opened from (its Folders-page item), which the
+    // New run form preselects and can list live; null on the sidebar page.
+    scope_folder: scope,
   };
 }
 
@@ -193,14 +197,16 @@ function geoView(run: Run, review: Review | null, envRev: number): GeoView | nul
 
 /// The run page: everything one run's screen needs in one answer. It can be
 /// opened straight from a `#/run/<id>` URL, with no `GET state` behind it, so
-/// the role table and the phase list come along too.
-export function runDetail(id: unknown): {
+/// the role table and the phase list come along too. `reviewId` (the page's
+/// `review=`) shows an earlier review instead of the live one.
+export function runDetail(id: unknown, reviewId?: unknown): {
   run: RunSummary;
   activity: ActivityLine[];
   roles: RoleInfo[];
   phases: { id: string; label: string }[];
   reviews: ReviewView[];
   review: string | null;
+  live_review: string | null;
   findings: Finding[];
   ledger: LedgerEntry[];
   changes: Change[];
@@ -225,7 +231,10 @@ export function runDetail(id: unknown): {
 
   const reviews = listReviews(run).map((r) => reviewView(run, r));
   const live = reviews.find((r) => r.status === "batching" || r.status === "running");
-  const shown = live ?? (reviews.length ? reviews[reviews.length - 1] : null);
+  const wanted = typeof reviewId === "string" ? reviewId.trim() : "";
+  const picked = wanted ? reviews.find((r) => r.id === wanted) : undefined;
+  if (wanted && !picked) throw new Error(`review ${wanted} is not a review of run ${run.id}`);
+  const shown = picked ?? live ?? (reviews.length ? reviews[reviews.length - 1] : null);
   const findings = shown ? getFindings(run.id, shown.id) : [];
   const ledger = Object.values(getLedger(run.id).entries).sort((a, b) => a.id.localeCompare(b.id));
 
@@ -251,7 +260,6 @@ export function runDetail(id: unknown): {
   const envRev = shown && shown.env_rev > 0 ? shown.env_rev : (Number(run.env_rev) || 0);
   const model = envRev > 0 ? getEnv(run.id, envRev) : null;
 
-
   const reports: Record<string, Record<string, unknown>> = {};
   if (shown) {
     for (const role of Object.keys(shown.roles)) {
@@ -267,6 +275,7 @@ export function runDetail(id: unknown): {
     phases: PHASES.map((id2) => ({ id: id2, label: PHASE_LABELS[id2] })),
     reviews,
     review: shown?.id ?? null,
+    live_review: live?.id ?? null,
     findings,
     ledger,
     changes: listChanges(run),

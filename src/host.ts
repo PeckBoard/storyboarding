@@ -140,3 +140,20 @@ export function readFileBase64(path: string): FileBytes {
     size: typeof result?.size === "number" ? result.size : 0,
   };
 }
+
+export interface ProjectFile {
+  path: string;
+  size: number;
+}
+
+/// List the files under the caller's folder (relative paths). Works inside a
+/// tool call (the calling session's folder) and in a page route whose request
+/// carries a folder scope (the page opened from that folder's Folders-page
+/// item sends `x-peckboard-folder-id`); with no scope core refuses.
+export function listProjectFiles(): { files: ProjectFile[]; truncated: boolean } {
+  const result = hostCall("peckboard_list_project_files", {});
+  return {
+    files: Array.isArray(result?.files) ? result.files : [],
+    truncated: result?.truncated === true,
+  };
+}

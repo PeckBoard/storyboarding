@@ -91,6 +91,85 @@ export function runCount(n) {
 export function dataUrl(mime, chunks) {
   return `data:${mime || "image/png"};base64,${(chunks || []).join("")}`;
 }
+// ── reviews, sessions and findings ───────────────────────────────────────────
+
+/// "all 12 panes", "S4-04 – S4-06 (3 panes)", "S4-01, S4-04, S4-09 (3 panes)".
+export function scopeLabel(scope, panes) {
+  const list = Array.isArray(scope) ? scope : [];
+  const all = Array.isArray(panes) ? panes : [];
+  if (!list.length) return "no panes yet";
+  if (all.length && list.length >= all.length) return `all ${all.length} panes`;
+  const label = (i) => {
+    const p = all.find((x) => x.index === i);
+    return p ? p.label : `pane ${i + 1}`;
+  };
+  const n = `${list.length} pane${list.length === 1 ? "" : "s"}`;
+  if (list.length === 1) return `${label(list[0])} (1 pane)`;
+  const contiguous = list.every((v, k) => k === 0 || v === list[k - 1] + 1);
+  if (contiguous) return `${label(list[0])} – ${label(list[list.length - 1])} (${n})`;
+  const shown = list.slice(0, 3).map(label).join(", ");
+  return `${shown}${list.length > 3 ? ", …" : ""} (${n})`;
+}
+
+/// The status chip of a review in the Reviews list: { tone, text }.
+export function reviewBadge(r) {
+  if (!r) return { tone: "pend", text: "" };
+  const sessions = Array.isArray(r.sessions) ? r.sessions : [];
+  const finished = sessions.filter((s) => s.status === "clear" || s.status === "findings" || s.status === "failed").length;
+  if (r.status === "batching") return { tone: "warn", text: `Batching · ${r.seconds_left || 0}s` };
+  if (r.status === "running") return { tone: "warn", text: `Running ${finished}/${sessions.length}` };
+  if (r.status === "superseded") return { tone: "pend", text: "Superseded" };
+  if (r.status === "cancelled") return { tone: "pend", text: "Cancelled" };
+  if (r.kind !== "full" && r.tally) {
+    const t = r.tally;
+    return { tone: t.still + t.new ? "bad" : "ok", text: `${t.fixed} fixed · ${t.still} open · ${t.new} new` };
+  }
+  const n = r.findings || 0;
+  return { tone: n ? "bad" : "ok", text: `${n} finding${n === 1 ? "" : "s"}` };
+}
+
+/// A review is still moving (batching or running).
+export function reviewLive(r) {
+  return !!r && (r.status === "batching" || r.status === "running");
+}
+
+/// Avatar state dot for a role status.
+export function roleTone(status) {
+  if (status === "live") return "live";
+  if (status === "clear") return "ok";
+  if (status === "findings" || status === "failed") return "bad";
+  return "";
+}
+
+/// Progress-bar cell class for a pane state.
+export function dotClass(state) {
+  return { checking: "w", clear: "o", finding: "x", "n/a": "na" }[state] || "";
+}
+
+/// "now", "12s ago", "4 min ago", "3 h ago".
+export function ago(t, now) {
+  const ms = toMs(t);
+  if (!ms) return "";
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 2) return "now";
+  if (s < 60) return s + "s ago";
+  const m = Math.round(s / 60);
+  if (m < 60) return m + " min ago";
+  const hr = Math.round(m / 60);
+  if (hr < 36) return hr + " h ago";
+  return Math.round(hr / 24) + " d ago";
+}
+
+export function countSeverity(findings) {
+  const c = { BLOCKER: 0, MAJOR: 0, MINOR: 0 };
+  for (const f of findings || []) if (c[f.severity] !== undefined) c[f.severity]++;
+  return c;
+}
+
+/// Models offered anywhere on the page: never a Fable model (PLAN.md).
+export function safeModels(models) {
+  return (Array.isArray(models) ? models : []).filter((m) => m && typeof m.id === "string" && !/fable/i.test(m.id + " " + (m.name || "")));
+}
 
 // ── refresh throttle ─────────────────────────────────────────────────────────
 

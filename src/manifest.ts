@@ -64,6 +64,10 @@ export function manifestObject(): Record<string, unknown> {
 
     // A GLOBAL page: runs span folders, and each start names its folder.
     sidebar_items: [{ id: PLUGIN_ID, label: PLUGIN_NAME, icon: ICON, path: PAGE_PATH }],
+    // The same page on a folder's Folders-page entry: there its requests carry
+    // the folder's scope, so `GET files` can list the folder for the New run
+    // form's file pickers (files.ts).
+    folder_items: [{ id: PLUGIN_ID, label: PLUGIN_NAME, icon: ICON, path: PAGE_PATH }],
 
     http_routes: [`GET ${PAGE_PATH}`],
 

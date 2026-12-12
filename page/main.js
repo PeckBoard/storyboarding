@@ -2,17 +2,21 @@
 // origin, no auth token): all data flows through the parent-proxied
 // postMessage fetch bridge (see peckboard/web/src/components/PluginFullPage.tsx).
 //
-// Hash routes: `#/` runs list, `#/run/<id>` run view.
+// Hash routes: `#/` runs list, `#/new` New run form, `#/run/<id>` the run
+// screen on its live review, `#/run/<id>/review/<review>` on an earlier one.
 // Live updates (PLAN.md, Page → Live): refetch on every `plugin-data` event,
 // at most one request per 300 ms with a final one after a burst; poll every
-// 5 s while a run is live and every 30 s otherwise; refetch when the tab
-// becomes visible again.
+// 5 s while a run or a review is live and every 30 s otherwise; refetch when
+// the tab becomes visible again.
 // All user and agent strings are rendered with textContent.
 
 import { CSS } from "./style.js";
 import { h, icon } from "./dom.js";
 import { createThrottle, isLive, runCount } from "./util.js";
-import { createRunView, runsList } from "./view.js";
+import { runsList } from "./view.js";
+import { createRunView } from "./run.js";
+import { createImages } from "./images.js";
+import { newRunForm } from "./forms.js";
 
 const P = "/api/plugin-ui/storyboarding";
 const LIVE_POLL_MS = 5000;
@@ -89,18 +93,19 @@ function openSession(id) {
   if (id) parent.postMessage({ type: "plugin-ui-open-session", sessionId: String(id) }, "*");
 }
 
-/// Fetch every chunk of a stored image and join them into a `data:` URL.
-/// Exported on `window` so card 2's intake and card 4's views share one path.
-async function loadImage(sha) {
-  const first = await api("GET", P + "/image?sha=" + encodeURIComponent(sha));
-  const parts = [first.data];
-  for (let n = 1; n < first.chunks; n++) {
-    const next = await api("GET", P + "/image?sha=" + encodeURIComponent(sha) + "&n=" + n);
-    parts.push(next.data);
-  }
-  return { mime: first.mime, width: first.width, height: first.height, parts };
-}
-window.sbLoadImage = loadImage;
+/// Stored images, chunk by chunk through `GET image`, as `data:` URLs.
+let imgFrame = 0;
+const images = createImages(
+  (sha, n) => api("GET", P + "/image?sha=" + encodeURIComponent(sha) + (n ? "&n=" + n : "")),
+  () => {
+    // Coalesce a burst of arriving images into one redraw.
+    if (imgFrame) return;
+    imgFrame = requestAnimationFrame(() => {
+      imgFrame = 0;
+      if (runView) runView.imagesChanged();
+    });
+  },
+);
 
 // ── routing and state ────────────────────────────────────────────────────────
 
@@ -112,13 +117,16 @@ const app = document.getElementById("app");
 const errBox = h("div", { class: "err", role: "alert", testid: "sb-error" });
 errBox.hidden = true;
 const body = h("div", { class: "body" });
+const newBtn = h("button", { class: "btn pri", type: "button", testid: "sb-new", onclick: () => go("#/new") }, icon("plus"), "New run");
 const top = h(
   "header",
   { class: "top" },
-  h("span", { class: "logo", text: "SB" }),
+  h("span", { class: "logo", text: "S" }),
   h("div", { class: "title" }, h("b", { text: "Storyboards" }), h("span", { text: "Structured storyboard review" })),
+  h("div", { class: "spacer" }),
+  newBtn,
 );
-const listPage = h("div", { class: "app" });
+const listPage = h("div", { class: "app list" });
 
 /// Mount the list shell. The error box is shared with the run view, which
 /// moves it into its own header, so it is re-attached on every route change.
@@ -137,8 +145,11 @@ let listKey = null;
 
 function parseHash() {
   const hsh = window.location.hash.replace(/^#\/?/, "");
-  const m = /^run\/(.+)$/.exec(hsh);
-  if (m) return { view: "run", id: decodeURIComponent(m[1]) };
+  let m = /^run\/([^/]+)\/review\/(.+)$/.exec(hsh);
+  if (m) return { view: "run", id: decodeURIComponent(m[1]), review: decodeURIComponent(m[2]) };
+  m = /^run\/([^/]+)$/.exec(hsh);
+  if (m) return { view: "run", id: decodeURIComponent(m[1]), review: null };
+  if (hsh === "new") return { view: "new" };
   return { view: "list" };
 }
 
@@ -153,13 +164,18 @@ function setError(msg) {
 }
 
 function onRoute() {
-  route = parseHash();
-  runView = null;
-  listKey = null;
-  setError(null);
-  mountList();
-  app.replaceChildren(listPage);
-  body.replaceChildren(h("div", { class: "loading", text: "Loading…" }));
+  const next = parseHash();
+  // Switching review inside the same run keeps the run screen (and its pane,
+  // tab and lens); anything else starts fresh.
+  const sameRun = runView && route.view === "run" && next.view === "run" && route.id === next.id;
+  route = next;
+  if (!sameRun) {
+    runView = null;
+    listKey = null;
+    setError(null);
+    mountList();
+    body.replaceChildren(h("div", { class: "loading", text: "Loading…" }));
+  }
   throttle.cancel();
   refresh();
 }
@@ -173,13 +189,8 @@ function renderList() {
   if (key === listKey) return;
   listKey = key;
   body.replaceChildren(
-    h(
-      "div",
-      { class: "list-head" },
-      h("h2", { text: "Runs" }),
-      h("span", { class: "pill", text: runCount(runs.length) }),
-    ),
-    runsList(runs, Date.now(), (id) => go("#/run/" + encodeURIComponent(id))),
+    h("div", { class: "list-head" }, h("h2", { text: "Runs" }), h("span", { class: "pill", text: runCount(runs.length) })),
+    runsList(runs, Date.now(), (id) => go("#/run/" + encodeURIComponent(id)), () => go("#/new")),
   );
   if (focused) {
     const again = body.querySelector('[data-run="' + window.CSS.escape(focused) + '"]');
@@ -187,10 +198,51 @@ function renderList() {
   }
 }
 
+function renderNew() {
+  if (body.querySelector('[data-testid="sb-new-form"]')) return;
+  body.replaceChildren(
+    newRunForm({
+      state,
+      loadFiles: (fid) => api("GET", P + "/files?folder=" + encodeURIComponent(fid)),
+      onSubmit: async (b) => {
+        const res = await api("POST", P + "/start", b);
+        go("#/run/" + encodeURIComponent(res.run.id));
+      },
+      onCancel: () => go("#/"),
+    }),
+  );
+}
+
 /** Is anything on screen still changing? Drives the 5 s poll. */
 function anyLive() {
   if (route.view === "run") return !!(runView && runView.live);
   return !!(state && Array.isArray(state.runs) && state.runs.some(isLive));
+}
+
+function runActions() {
+  const id = route.id;
+  return {
+    images,
+    onBack: () => go("#/"),
+    onOpenSession: openSession,
+    onCancel: (rid) => action("cancel", { id: rid }),
+    onSelectReview: (rev) => go("#/run/" + encodeURIComponent(id) + (rev ? "/review/" + encodeURIComponent(rev) : "")),
+    onChange: async (b) => {
+      const res = await api("POST", P + "/change", { id, ...b });
+      // The change review is the live one now: follow it.
+      go("#/run/" + encodeURIComponent(id));
+      throttle.trigger();
+      return res;
+    },
+    onWaive: async (ledgerId, note) => {
+      await api("POST", P + "/waive", { id, ledger_id: ledgerId, note });
+      throttle.trigger();
+    },
+    onSaveBoxes: async (boxes) => {
+      await api("POST", P + "/panes", { id, boxes });
+      throttle.trigger();
+    },
+  };
 }
 
 async function refresh() {
@@ -200,23 +252,21 @@ async function refresh() {
   try {
     const firstTimeout = loaded ? undefined : FIRST_LOAD_TIMEOUT_MS;
     if (my.view === "run") {
-      const data = await api("GET", P + "/run?id=" + encodeURIComponent(my.id), undefined, firstTimeout);
+      const q = "?id=" + encodeURIComponent(my.id) + (my.review ? "&review=" + encodeURIComponent(my.review) : "");
+      const data = await api("GET", P + "/run" + q, undefined, firstTimeout);
       if (route !== my) return;
       if (!runView) {
-        runView = createRunView({
-          onBack: () => go("#/"),
-          onOpenSession: openSession,
-          onCancel: (id) => action("cancel", id),
-        });
+        runView = createRunView(runActions());
         app.replaceChildren(runView.el);
-        runView.el.insertBefore(errBox, runView.el.children[1]);
+        runView.el.insertBefore(errBox, runView.el.children[2]);
       }
       runView.update(data);
     } else {
       const s = await api("GET", P + "/state", undefined, firstTimeout);
       if (route !== my) return;
       state = s;
-      renderList();
+      if (my.view === "new") renderNew();
+      else renderList();
     }
     loaded = true;
     timeouts = 0;
@@ -229,7 +279,7 @@ async function refresh() {
     if (!(e && e.timeout) || timeouts >= 3) {
       setError(String((e && e.message) || e));
       if (!(e && e.timeout)) next = LIVE_POLL_MS;
-      if (!loaded && my.view === "run") body.replaceChildren(backToList());
+      if (!runView && my.view === "run") body.replaceChildren(backToList());
     }
   }
   if (route === my) pollTimer = setTimeout(() => throttle.trigger(), next);
@@ -239,9 +289,9 @@ function backToList() {
   return h("button", { class: "linkbtn", type: "button", onclick: () => go("#/") }, icon("back"), "All runs");
 }
 
-async function action(kind, id) {
+async function action(kind, payload) {
   try {
-    await api("POST", P + "/" + kind, { id });
+    await api("POST", P + "/" + kind, payload);
     throttle.trigger();
     return true;
   } catch (e) {

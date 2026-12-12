@@ -36,6 +36,33 @@ export function setChildren(n, ...kids) {
   n.replaceChildren();
   return append(n, kids);
 }
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** SVG element builder: attributes by setAttribute (null / undefined / false
+ * skipped), `text` as textContent, `on*` functions as listeners. Data only
+ * ever reaches the DOM as an attribute value or a text node. */
+export function svg(tag, attrs, ...kids) {
+  const n = document.createElementNS(SVG_NS, tag);
+  if (attrs) {
+    for (const k of Object.keys(attrs)) {
+      const v = attrs[k];
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "text") n.textContent = String(v);
+      else if (k === "testid") n.setAttribute("data-testid", String(v));
+      else if (k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, String(v));
+    }
+  }
+  append(n, kids);
+  return n;
+}
+/** A role's avatar: its initials on a tint of its colour. The colour is a
+ * custom property, so the stylesheet can darken the initials on light. */
+export function avatar(info, cls) {
+  const n = h("span", { class: "av" + (cls ? " " + cls : ""), text: info.initials });
+  if (/^#[0-9a-fA-F]{3,8}$/.test(info.colour || "")) n.style.setProperty("--c", info.colour);
+  return n;
+}
 
 // Static, trusted markup only; data never goes here. Lucide paths (24 px grid).
 const ICONS = {
@@ -48,9 +75,15 @@ const ICONS = {
   stop: '<rect width="12" height="12" x="6" y="6" rx="2"/>',
   alert:
     '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  chevDown: '<path d="m6 9 6 6 6-6"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z"/>',
 };
 
-function svg(paths, cls) {
+function iconSvg(paths, cls) {
   const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   s.setAttribute("viewBox", "0 0 24 24");
   s.setAttribute("fill", "none");
@@ -65,7 +98,7 @@ function svg(paths, cls) {
 }
 
 export function icon(name, cls) {
-  return svg(ICONS[name] || "", cls);
+  return iconSvg(ICONS[name] || "", cls);
 }
 
 export function spinner(cls) {

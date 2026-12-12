@@ -6,10 +6,11 @@
 // folder-specific action names its folder explicitly.
 
 import { htmlResponse, jsonResponse, errMsg } from "./verdict";
-import { PAGE } from "./page";
+import { PAGE, PAGE_CSP } from "./page";
 import { envDetail, imageChunk, pageState, reviewFindings, runDetail, runSummary } from "./state";
 import { cancelRun, startRun } from "./runs";
 import { adjustPaneBoxes, recordUserChange, waiveFinding } from "./userActions";
+import { folderFiles, scopeFolder } from "./files";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -45,10 +46,15 @@ export function queryParam(query: string, name: string): string | undefined {
   return undefined;
 }
 
-/// Serve the page shell.
+/// Serve the page shell, with the page's own Content-Security-Policy (core
+/// stamps none on `/plugin-api/*`).
 export function serveHttp(payload: any): string {
   if (up(payload?.method) === "GET" && str(payload?.path) === PAGE_PATH) {
-    return htmlResponse(200, PAGE);
+    return htmlResponse(200, PAGE, {
+      "content-security-policy": PAGE_CSP,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    });
   }
   return htmlResponse(404, "<!doctype html><title>Not found</title><p>Not found.</p>");
 }
@@ -62,8 +68,12 @@ function userOf(payload: any): string {
 }
 
 const ROUTES: Record<string, Handler> = {
-  [`GET ${API}/state`]: () => pageState(),
-  [`GET ${API}/run`]: (_body, query) => runDetail(queryParam(query, "id") ?? ""),
+  [`GET ${API}/state`]: (_body, _query, payload) => pageState(scopeFolder(payload)),
+  // `review=` switches the whole run screen to an earlier review.
+  [`GET ${API}/run`]: (_body, query) => runDetail(queryParam(query, "id") ?? "", queryParam(query, "review")),
+  // The New run form's file pickers: the folder's files, listed live when the
+  // page has that folder's scope, else the index kept from the last listing.
+  [`GET ${API}/files`]: (_body, query, payload) => folderFiles(queryParam(query, "folder") ?? "", payload),
   // One review's findings: the run page carries the live review's inline, this
   // fills in an earlier one the owner opens.
   [`GET ${API}/findings`]: (_body, query) =>

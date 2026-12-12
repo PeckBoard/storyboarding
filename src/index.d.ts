@@ -23,6 +23,7 @@ declare module "extism:host" {
     peckboard_store_list(ptr: I64): I64;
     peckboard_store_delete(ptr: I64): I64;
     peckboard_read_file_base64(ptr: I64): I64;
+    peckboard_list_project_files(ptr: I64): I64;
     peckboard_list_folders(ptr: I64): I64;
     peckboard_list_models(ptr: I64): I64;
     peckboard_orchestrate_create_session(ptr: I64): I64;

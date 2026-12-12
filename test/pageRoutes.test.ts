@@ -30,6 +30,7 @@ describe("the declared routes", () => {
     expect(UI_ROUTES).toEqual([
       `GET ${API}/state`,
       `GET ${API}/run`,
+      `GET ${API}/files`,
       `GET ${API}/findings`,
       `GET ${API}/env`,
       `GET ${API}/image`,
@@ -266,5 +267,129 @@ describe("POST waive", () => {
     expect(post("/waive", { id: seeded.runId, ledger_id: "SB-F404" }).json.error).toContain(
       "is not in run",
     );
+  });
+});
+
+// ── Card 4: the page's own additions ─────────────────────────────────────────
+
+function getWith(path: string, query: string, headers: Record<string, string>): { status: number; json: any } {
+  const out = JSON.parse(dispatch("http.request.authed", { method: "GET", path: `${API}${path}`, query, headers }));
+  return { status: out.payload.status, json: JSON.parse(out.payload.body) };
+}
+
+describe("GET run with review=", () => {
+  it("switches the whole answer to an earlier review and keeps naming the live one", () => {
+    const seeded = seedReviewing();
+    reviewRole(seeded.reviewId, "dialogue", {
+      findings: { 2: { message: "Line 218 has no pane" } },
+      report: { headline: "round 1 lines" },
+    });
+    reviewRole(seeded.reviewId, "anatomy");
+    ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    const live = get("/run", `id=${seeded.runId}`).json;
+    const change = live.reviews.find((r: any) => r.kind === "change");
+    expect(live.review).toBe(change.id);
+    expect(live.live_review).toBe(change.id);
+    expect(live.findings).toEqual([]);
+
+    const old = get("/run", `id=${seeded.runId}&review=${seeded.reviewId}`).json;
+    expect(old.review).toBe(seeded.reviewId);
+    expect(old.live_review).toBe(change.id);
+    expect(old.findings.length).toBe(1);
+    expect(old.reports.dialogue).toMatchObject({ headline: "round 1 lines" });
+    expect(old.panes[2].findings).toBe(1);
+    expect(old.counts.severity.MAJOR).toBe(1);
+
+    const bad = get("/run", `id=${seeded.runId}&review=rv-nope`);
+    expect(bad.status).toBe(400);
+    expect(bad.json.error).toContain("rv-nope is not a review of run");
+  });
+});
+
+describe("GET run env", () => {
+  it("is null before the first environment commit", () => {
+    const seeded = seedReviewing();
+    const j = get("/run", `id=${seeded.runId}`).json;
+    expect(j.env).toBe(null);
+    expect(j.env_rev).toBe(0);
+  });
+
+  it("carries the model of the revision the shown review froze, merged when split per room", () => {
+    const seeded = seedReviewing();
+    const docs = seeded.host.docs;
+    const r = run(seeded.runId);
+    docs[`runs/${seeded.runId}`] = { ...r, env_rev: 2 };
+    const rv = review(seeded.runId, seeded.reviewId);
+    docs[`reviews/${seeded.runId}:${seeded.reviewId}`] = { ...rv, env_rev: 1 };
+    docs[`env/${seeded.runId}:1`] = { rooms: [{ id: "A", name: "Airlock", x: 0, y: 0, w: 8, h: 9 }], walls: [], cameras: { 0: { x: 1, y: 1 } } };
+    docs[`env/${seeded.runId}:2`] = { model: { rooms: [{ id: "A", name: "Airlock", x: 0, y: 0, w: 8, h: 9 }], items: [{ id: "L-1" }] }, rooms_split: ["O"] };
+    docs[`env/${seeded.runId}:2:O`] = { rooms: [{ id: "O", name: "Ops", x: 20, y: 0, w: 10, h: 10 }], items: [{ id: "K-1" }], cameras: { 3: { x: 22, y: 2 } } };
+    const frozen = get("/run", `id=${seeded.runId}`).json;
+    expect(frozen.env_rev).toBe(1);
+    expect(frozen.env.rooms.map((x: any) => x.id)).toEqual(["A"]);
+
+    docs[`reviews/${seeded.runId}:${seeded.reviewId}`] = { ...rv, env_rev: 0 };
+    const latest = get("/run", `id=${seeded.runId}`).json;
+    expect(latest.env_rev).toBe(2);
+    expect(latest.env.rooms.map((x: any) => x.id)).toEqual(["A", "O"]);
+    expect(latest.env.items.map((x: any) => x.id)).toEqual(["L-1", "K-1"]);
+    expect(latest.env.cameras).toEqual({ 3: { x: 22, y: 2 } });
+  });
+});
+
+describe("GET files", () => {
+  it("lists the folder live when the page has that folder's scope, and keeps the index", () => {
+    const seeded = seedRun();
+    const live = getWith("/files", "folder=f1", { "x-peckboard-folder-id": "f1" });
+    expect(live.status).toBe(200);
+    expect(live.json).toMatchObject({ folder_id: "f1", available: true, live: true });
+    expect(live.json.files.map((f: any) => [f.path, f.kind])).toContainEqual(["manuscript/ch4.md", "text"]);
+    expect(live.json.dirs).toEqual([{ path: "boards/ch4", images: 5 }]);
+    expect(seeded.host.docs["files/f1"]).toBeTruthy();
+
+    // The sidebar page has no scope: it reads the kept index.
+    const kept = getWith("/files", "folder=f1", {});
+    expect(kept.json).toMatchObject({ available: true, live: false });
+    expect(kept.json.hint).toContain("Folders → book");
+  });
+
+  it("says how to get a list when there is none, and names an unknown folder", () => {
+    seedRun();
+    const none = getWith("/files", "folder=f1", {});
+    expect(none.json).toMatchObject({ folder_id: "f1", available: false, live: false });
+    expect(none.json.hint).toContain("Open Storyboards from Folders → book");
+    const bad = getWith("/files", "folder=nope", {});
+    expect(bad.status).toBe(400);
+    expect(bad.json.error).toContain("is not a Peckboard folder");
+  });
+
+  it("skips hidden and build directories and files that are neither text, image nor PDF", async () => {
+    const { buildIndex } = await import("../src/files");
+    const idx = buildIndex(
+      "f1",
+      {
+        files: [
+          { path: "ms/ch1.md", size: 10 },
+          { path: ".git/x.md", size: 1 },
+          { path: "node_modules/a/readme.md", size: 1 },
+          { path: "boards/a.png", size: 5 },
+          { path: "boards/b.jpg", size: 5 },
+          { path: "book.pdf", size: 50 },
+          { path: "src/main.rs", size: 9 },
+        ],
+        truncated: false,
+      },
+      "2026-12-12T00:00:00.000Z",
+    );
+    expect(idx.files.map((f) => f.path)).toEqual(["boards/a.png", "boards/b.jpg", "book.pdf", "ms/ch1.md"]);
+    expect(idx.dirs).toEqual([{ path: "boards", images: 2 }]);
+  });
+});
+
+describe("GET state scope", () => {
+  it("names the folder the page was opened from", () => {
+    seedRun();
+    expect(getWith("/state", "", { "x-peckboard-folder-id": "f1" }).json.scope_folder).toBe("f1");
+    expect(getWith("/state", "", {}).json.scope_folder).toBe(null);
   });
 });

@@ -1,0 +1,153 @@
+// Preview of the real Storyboards page against the design's scenario
+// (test/fixtures/airlock.mjs), with no Peckboard behind it: a small host page
+// frames the built page in the same sandbox Peckboard uses and answers its
+// postMessage fetch bridge from the fixture. For checking the page's views in
+// a browser (both themes, desktop and 380 px) next to the mockup. Run from the
+// plugin directory after `npm run bundle`:
+//
+//   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
+//
+// Host page query: `at=change|running|noenv|empty` picks the fixture moment,
+// `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`).
+// The page is served with its real Content-Security-Policy (src/page.ts).
+
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { airlockRun, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+/// Read the built page on every request, so a rebuild needs no restart.
+function loadPage() {
+  const bundle = fs.readFileSync(path.join(root, "src/generated/pageBundle.ts"), "utf8");
+  const js = JSON.parse(/export const PAGE_JS: string = (".*");\n/.exec(bundle)[1]);
+  const sha = JSON.parse(/export const PAGE_JS_SHA256: string = (".*");\n/.exec(bundle)[1]);
+  const csp = [
+    "default-src 'none'",
+    `script-src 'sha256-${sha}'`,
+    "style-src 'unsafe-inline'",
+    "img-src data:",
+    "connect-src 'none'",
+    "font-src 'none'",
+    "object-src 'none'",
+    "frame-src 'none'",
+    "worker-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+  const html =
+    '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Storyboards</title></head><body><div id="app"></div><script>' +
+    js +
+    "</script></body></html>\n";
+  return { html, csp };
+}
+
+const HOST = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Storyboards preview</title>
+<style>html,body{margin:0;height:100%;background:#000}iframe{border:0;width:100%;height:100%;display:block}</style></head><body>
+<iframe id="f" sandbox="allow-scripts allow-forms allow-popups allow-downloads"></iframe>
+<script>
+const q=new URLSearchParams(location.search);const at=q.get("at")||"change";const theme=q.get("theme")||"dark";const hash=q.get("hash")||"run/sb18";
+const f=document.getElementById("f");f.src="/page?theme="+theme+"#/"+hash;
+window.opened=[];
+window.addEventListener("message",async e=>{const m=e.data;if(!m||e.source!==f.contentWindow)return;
+ if(m.type==="plugin-ui-open-session"){window.opened.push(m.sessionId);return}
+ if(m.type!=="plugin-ui-fetch")return;
+ const r=await fetch("/bridge?at="+encodeURIComponent(at),{method:"POST",body:JSON.stringify({method:m.method,path:m.path,body:m.body})});
+ f.contentWindow.postMessage({type:"plugin-ui-fetch-result",requestId:m.requestId,status:r.status,body:await r.text()},"*")});
+</script></body></html>`;
+
+const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
+
+function answer(at, method, p, body) {
+  const u = new URL("http://x" + p);
+  const route = method + " " + u.pathname.replace("/api/plugin-ui/storyboarding", "");
+  const data = airlockRun(at);
+  if (route === "GET /state") {
+    return {
+      runs: [data.run],
+      folders: [{ id: "f1", name: "chapter4", path: "/home/me/chapter4" }, { id: "f2", name: "another-book", path: "/home/me/another" }],
+      models: [
+        { id: "claude:claude-opus-5-5", name: "Opus 5.5", provider: "claude", tier: 4 },
+        { id: "claude:claude-sonnet-5-5", name: "Sonnet 5.5", provider: "claude", tier: 3 },
+      ],
+      roles: ROLES,
+      phases: PHASES,
+      defaults: { model: "claude:claude-opus-5-5", batchWindowSec: 60, roundCap: 3 },
+      scope_folder: null,
+    };
+  }
+  if (route === "GET /run") {
+    try {
+      return airlockRun(at, u.searchParams.get("review"));
+    } catch (e) {
+      return [400, { error: e.message }];
+    }
+  }
+  if (route === "GET /files") {
+    return {
+      folder_id: u.searchParams.get("folder"),
+      available: true,
+      live: true,
+      files: [
+        { path: "manuscript/ch4.md", size: 18200, kind: "text" },
+        { path: "manuscript/ch5.md", size: 15400, kind: "text" },
+        { path: "boards/ch4.pdf", size: 4200000, kind: "pdf" },
+        { path: "refs/mara.png", size: 120000, kind: "image" },
+        { path: "refs/ilo.png", size: 118000, kind: "image" },
+      ],
+      dirs: [{ path: "boards/ch4", images: 12 }, { path: "refs", images: 2 }],
+      truncated: false,
+      indexed_at: new Date().toISOString(),
+      hint: "",
+    };
+  }
+  if (route === "GET /image") {
+    const sha = u.searchParams.get("sha") || "";
+    const m = /^fixpane(\d+)$/.exec(sha);
+    const g = /^fixpage(\d+)$/.exec(sha);
+    if (m) return { sha, n: 0, chunks: 1, mime: "image/svg+xml", width: 400, height: 240, base64_len: 0, data: b64(paneSvgText(Number(m[1]))) };
+    if (g) return { sha, n: 0, chunks: 1, mime: "image/svg+xml", width: 800, height: 760, base64_len: 0, data: b64(pageSvgText(Number(g[1]))) };
+    return [400, { error: `image ${sha} is not stored` }];
+  }
+  if (method === "POST") {
+    const b = body ? JSON.parse(body) : {};
+    console.log("POST", u.pathname, JSON.stringify(b));
+    if (route === "POST /start") return { run: { ...data.run, id: "sb19" } };
+    if (route === "POST /change") return { change: { id: "ch3", summary: b.summary }, review: data.reviews[data.reviews.length - 1], joined: true, superseded: null };
+    if (route === "POST /waive") return { entry: { id: b.ledger_id, status: "waived" }, open_findings: 0, run: data.run };
+    if (route === "POST /panes") return { sb_rev: 14, pane_count: 12, adjusted: b.boxes.map((x) => x.index) };
+    if (route === "POST /cancel") return { ok: true };
+  }
+  return [404, { error: "not found" }];
+}
+
+const srv = http.createServer((req, res) => {
+  const u = new URL(req.url, "http://x");
+  if (u.pathname === "/") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    return res.end(HOST);
+  }
+  if (u.pathname === "/page") {
+    const { html, csp } = loadPage();
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
+    return res.end(html);
+  }
+  if (u.pathname === "/bridge" && req.method === "POST") {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const { method, path: p, body } = JSON.parse(raw);
+      let out = answer(u.searchParams.get("at") || "change", method, p, body);
+      let status = 200;
+      if (Array.isArray(out)) [status, out] = out;
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(out));
+    });
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+const port = Number(process.env.PORT) || 20000 + Math.floor(Math.random() * 10000);
+srv.listen(port, "127.0.0.1", () => console.log(`preview http://127.0.0.1:${port}/?at=change&theme=dark`));

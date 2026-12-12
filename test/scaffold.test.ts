@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { docStore, hostCalls, runHost, setHandlers } from "./fakeHost";
 import { dispatch } from "../src/lib";
@@ -35,6 +36,11 @@ describe("manifest", () => {
 
   it("contributes the Storyboards sidebar entry and serves its page", () => {
     expect(m.sidebar_items).toEqual([
+      expect.objectContaining({ id: "storyboarding", label: "Storyboards", path: PAGE_PATH }),
+    ]);
+    // The same page on a folder's Folders-page entry, whose requests carry the
+    // folder's scope (GET files lists it live there).
+    expect(m.folder_items).toEqual([
       expect.objectContaining({ id: "storyboarding", label: "Storyboards", path: PAGE_PATH }),
     ]);
     expect(m.http_routes).toEqual([`GET ${PAGE_PATH}`]);
@@ -115,11 +121,25 @@ describe("page and routes", () => {
     expect(r.status).toBe(200);
     expect(r.text).toContain("<title>Storyboards</title>");
     expect(r.text).toContain("No runs yet");
-    // No CSP header of our own: core stamps none on /plugin-api/*
-    // (peckboard/src/security.rs), so the page runs with no policy and
-    // `data:` images load (PLAN.md, References).
+    // The page's own Content-Security-Policy (core stamps none on
+    // /plugin-api/*): only the inlined bundle runs, by its sha256; images
+    // only as data: URLs; no fetch, no forms, no <base> (PLAN.md, Page).
     const v = JSON.parse(dispatch("http.request.before", { method: "GET", path: PAGE_PATH }));
-    expect(v.payload.headers).toEqual({ "content-type": "text/html; charset=utf-8" });
+    expect(v.payload.headers["content-type"]).toBe("text/html; charset=utf-8");
+    const csp: string = v.payload.headers["content-security-policy"];
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("img-src data:");
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).toContain("form-action 'none'");
+    expect(csp).not.toContain("'unsafe-eval'");
+    expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+    // The script hash is the hash of exactly the script the page inlines.
+    const script = /<script>([\s\S]*)<\/script>/.exec(r.text)![1];
+    const sha = createHash("sha256").update(script, "utf8").digest("base64");
+    expect(csp).toContain(`script-src 'sha256-${sha}'`);
+    expect(script).not.toContain("</script");
+    expect(v.payload.headers["x-content-type-options"]).toBe("nosniff");
   });
 
   it("404s an unknown public path", () => {

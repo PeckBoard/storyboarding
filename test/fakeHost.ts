@@ -107,6 +107,11 @@ export function runHost(
         if (base64 === undefined) return { error: `path '${path}' is outside the folder or missing` };
         return { base64, truncated: false, size: Math.floor((base64.length * 3) / 4) };
       },
+      // Core lists the scoped folder; the fake lists the files it was given.
+      peckboard_list_project_files: () => ({
+        files: Object.entries(files).map(([path, b64]) => ({ path, size: Math.floor((b64.length * 3) / 4) })),
+        truncated: false,
+      }),
       peckboard_list_folders: () => ({ folders: [{ id: "f1", name: "book", path: "/w/book" }] }),
       peckboard_list_models: () => ({
         models: [

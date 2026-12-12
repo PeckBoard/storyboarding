@@ -1,0 +1,361 @@
+// The design's scenario (design/f-reviewer-views.html) as plugin data: the
+// Deck 2 environment model in PLAN.md's shape, twelve panes, round 1 and a
+// change review with findings, and a report per reviewer role. Shared by the
+// page tests and scripts/page-preview.mjs, so the page can be checked against
+// the mockup before (and without) a live run.
+
+import { expShot, normEnv } from "../../page/geo.js";
+
+/// What the drawing shows (reported by vision): the model's expectation,
+/// except S4-05, drawn as a close-up.
+function drawnShot(i) {
+  return i === 4 ? "CU" : expShot(normEnv(airlockEnv()), i) || "MS";
+}
+const ROOMS = [
+  { id: "A", name: "Airlock A", x: 0, y: 0, w: 8, h: 9, level: 2 },
+  { id: "C", name: "Corridor C", x: 8, y: 2, w: 12, h: 5, level: 2 },
+  { id: "O", name: "Ops Room", x: 20, y: 0, w: 10, h: 10, level: 2 },
+  { id: "S", name: "Storage", x: 0, y: 9, w: 8, h: 5, level: 2 },
+];
+const WALLS = [
+  ["W-1", 0, 0, 8, 0], ["W-2", 0, 0, 0, 9], ["W-3", 0, 9, 3, 9], ["W-3", 4.5, 9, 8, 9], ["W-4", 8, 0, 8, 2], ["W-4", 8, 2, 8, 4], ["W-4", 8, 5.5, 8, 7], ["W-4", 8, 7, 8, 9],
+  ["W-5", 8, 2, 20, 2], ["W-6", 8, 7, 20, 7], ["W-7", 20, 0, 20, 3.4], ["W-12", 20, 4.7, 20, 7], ["W-7", 20, 7, 20, 10], ["W-8", 20, 0, 30, 0], ["W-9", 30, 0, 30, 10], ["W-10", 20, 10, 30, 10],
+  ["W-11", 0, 9, 0, 14], ["W-13", 0, 14, 8, 14], ["W-14", 8, 9, 8, 14],
+].map(([id, x1, y1, x2, y2]) => ({ id, x1, y1, x2, y2, height: 2.6 }));
+const DOORS = [
+  ["D-2", "hatch", 8, 4, 8, 5.5],
+  ["D-3", "door", 20, 3.4, 20, 4.7],
+  ["D-4", "door", 3, 9, 4.5, 9],
+].map(([id, kind, x1, y1, x2, y2]) => ({ id, kind, x1, y1, x2, y2 }));
+const OBJ = [
+  ["L-1", "Locker", "A", 0.3, 0.3, 1.2, 0.6, 2], ["B-1", "Bench", "A", 3, 0.4, 2.4, 0.5, 0.45], ["R-1", "Suit rack", "A", 0.3, 6.5, 0.6, 2, 1.9], ["HV-03", "Valve", "A", 7.4, 4.1, 0.3, 0.3, 1.2], ["P-4", "Crate", "A", 5.5, 7.2, 1, 1, 0.8],
+  ["E-1", "Extinguisher", "C", 12, 2.1, 0.25, 0.25, 0.6], ["CT-1", "Cart", "C", 15, 6, 1.2, 0.7, 0.9],
+  ["K-1", "Console", "O", 22, 0.3, 2.5, 0.8, 1.1], ["K-2", "Console", "O", 26, 0.3, 2.5, 0.8, 1.1], ["T-1", "Table", "O", 24, 4.5, 2.5, 1.4, 0.75], ["CH-1", "Chair", "O", 23.3, 4.95, 0.5, 0.5, 0.9], ["CH-2", "Chair", "O", 26.7, 4.95, 0.5, 0.5, 0.9], ["SC-1", "Wall screen", "O", 29.7, 3, 0.2, 3, 2.2],
+  ["S-1", "Shelf", "S", 0.3, 9.4, 0.5, 3.5, 2], ["S-2", "Shelf", "S", 7.2, 9.4, 0.5, 3.5, 2], ["P-9", "Crate", "S", 3, 12, 1.2, 1.2, 1],
+].map(([id, name, room, x, y, w, d, h]) => ({ id, name, room, x, y, w, d, h, rotationDeg: 0, source: room === "S" ? "Manuscript p.39" : "Set sheet " + room, provisional: false }));
+const MR = [[3, 5], [6, 5], [9, 4.7], [12, 4.5], [15, 4.6], [18, 4.4], [21, 4.2], [23, 5], [25, 6], [26, 7], [25, 8], [24, 8]];
+const IR = MR.map(([x, y]) => [x - 1.1, y + 0.6]);
+const CAMDEF = [[20, 2], [300, 3], [160, 3], [270, 2], [200, 4], [180, 4], [300, 3], [250, 3.5], [200, 3], [270, 4], [230, 4], [160, 1.6]];
+const N = 12;
+
+export const LABELS = [...Array(N)].map((_, i) => "S4-" + String(i + 1).padStart(2, "0"));
+
+export function airlockEnv() {
+  const positions = {};
+  const cameras = {};
+  for (let i = 0; i < N; i++) {
+    positions[i] = { mara: { x: MR[i][0], y: MR[i][1], facingDeg: 0 }, ilo: { x: IR[i][0], y: IR[i][1], facingDeg: 180 } };
+    const [a, d] = CAMDEF[i];
+    const mx = (MR[i][0] + IR[i][0]) / 2;
+    const my = (MR[i][1] + IR[i][1]) / 2;
+    const r = (a * Math.PI) / 180;
+    const x = mx + d * Math.cos(r);
+    const y = my + d * Math.sin(r);
+    cameras[i] = { x, y, z: 1.5, yawDeg: (Math.atan2(my - y, mx - x) * 180) / Math.PI, pitchDeg: (Math.atan(-0.1) * 180) / Math.PI, fovDeg: 55, aspect: 400 / 240 };
+  }
+  const by = (f) => Object.fromEntries([...Array(N)].map((_, i) => [i, f(i)]));
+  return {
+    rooms: ROOMS,
+    walls: WALLS,
+    doors: DOORS,
+    items: OBJ,
+    characters: [
+      { id: "mara", name: "Mara", heightM: 1.68, colour: "#5ec8ff" },
+      { id: "ilo", name: "Ilo", heightM: 1.8, colour: "#c38bff" },
+    ],
+    positions,
+    cameras,
+    setStates: [
+      { id: "hatch-d2", label: "Hatch D-2", valuesByPane: by((i) => (i < 2 ? "closed" : i === 2 ? "opening" : "open")), motivatedBy: "S4-03 · Mara goes for the valve" },
+      { id: "lighting", label: "Lighting", valuesByPane: by((i) => (i >= 3 && i <= 7 ? "alert" : "normal")), motivatedBy: "S4-04 · Alarm" },
+      { id: "valve-hv03", label: "Valve HV-03", valuesByPane: by((i) => (i < 5 ? "closed" : "open")), motivatedBy: "S4-06 · the wrench" },
+    ],
+    required: [
+      ...OBJ.map((o) => ({ id: o.id, name: o.name, room: o.room, w: o.id === "T-1" ? 2.4 : o.w, d: o.d, h: o.h, source: o.source })),
+      { id: "CL-1", name: "Wall clock", room: "O", w: 0.15, d: 0.5, h: 0.5, source: "Manuscript p.41" },
+    ],
+  };
+}
+
+const ROLE_OF = ["orchestrator", "dialogue", "anatomy", "character", "environment", "shot_grammar", "coverage", "cold_read", "timing_sound", "geospatial", "framing", "inventory"];
+const REVIEWERS = ROLE_OF.slice(1);
+const ROLE_INFO = {
+  orchestrator: ["Orchestrator", "OR", "#8b9cff"], dialogue: ["Dialogue", "DL", "#5ec8ff"], anatomy: ["Anatomy", "AN", "#ff8fb1"], character: ["Character", "CH", "#c38bff"], environment: ["Environment", "EN", "#37d39a"],
+  shot_grammar: ["Shot grammar", "SG", "#f5b84b"], coverage: ["Story coverage", "SC", "#7ee0d1"], cold_read: ["Cold read", "CR", "#ffd27a"], timing_sound: ["Timing & sound", "TS", "#9fb0ff"], geospatial: ["Geospatial · 2D", "2D", "#ff7a59"],
+  framing: ["Framing · 3D", "3D", "#ff7ad9"], inventory: ["Inventory", "IN", "#b6e36b"], environment_builder: ["Environment builder", "EB", "#8be3ff"], findings_reviewer: ["Findings reviewer", "FR", "#c0c6d4"],
+};
+export const ROLES = Object.entries(ROLE_INFO).map(([id, [name, initials, colour]]) => ({ id, name, initials, colour, text_only: ["dialogue", "coverage", "timing_sound"].includes(id), reviewer: REVIEWERS.includes(id) }));
+export const PHASES = ["intake", "environment", "freeze", "review", "findings", "fixes", "re_review", "close"].map((id) => ({ id, label: { re_review: "Re-review" }[id] || id[0].toUpperCase() + id.slice(1) }));
+
+const EV = [
+  { s: 5, p: 1, sev: "MAJOR", msg: "Camera crosses the 180° line between Mara and Ilo (vs S4-01)", box: [0.52, 0.18, 0.3, 0.62], computed: true },
+  { s: 9, p: 3, sev: "BLOCKER", msg: "Valve HV-03 drawn south of hatch D-2; the plan puts it north", box: [0.08, 0.52, 0.24, 0.3], mp: [7.55, 4.25], obj: "HV-03" },
+  { s: 10, p: 4, sev: "MAJOR", msg: "Drawn as a close-up, but camera 5 is 4.0 m away at 55°: expected a medium shot", box: [0.3, 0.1, 0.42, 0.8], computed: true },
+  { s: 3, p: 5, sev: "MAJOR", msg: "Suit patch missing on Mara's left shoulder (ref S4-01)", box: [0.38, 0.16, 0.2, 0.34] },
+  { s: 1, p: 6, sev: "MAJOR", msg: "Line 218 (Ilo: “Seal's holding.”) has no pane" },
+  { s: 2, p: 6, sev: "MINOR", msg: "Right hand drawn with six fingers", box: [0.6, 0.48, 0.13, 0.2] },
+  { s: 9, p: 7, sev: "BLOCKER", msg: "Ilo's route S4-07 → S4-08 passes through bulkhead W-12", box: [0.62, 0.2, 0.26, 0.6], mp: [20, 4.84], wall: "W-12", computed: true },
+  { s: 10, p: 8, sev: "MAJOR", msg: "Camera 9 is at eye level (1.5 m), but the pane is drawn from a low angle", box: [0.06, 0.06, 0.88, 0.88] },
+  { s: 11, p: 9, sev: "MAJOR", msg: "Wall clock (manuscript p.41) missing from the Ops Room model", mp: [29.82, 1.05], obj: "CL-1" },
+  { s: 7, p: 9, sev: "MAJOR", msg: "Cold read: unclear who opens the hatch", box: [0.3, 0.3, 0.4, 0.45] },
+  { s: 8, p: 10, sev: "MINOR", msg: "Shot is 1.2 s but its line needs about 2.7 s", box: [0.05, 0.82, 0.9, 0.14] },
+];
+
+function finding(e, k, reviewId, extra = {}) {
+  return {
+    id: `fd-${reviewId}-${k}`,
+    ledger_id: "SB-F" + String(k + 1).padStart(3, "0"),
+    role: ROLE_OF[e.s],
+    pane: e.p,
+    box: e.box || null,
+    map_pin: e.mp || null,
+    object_id: e.obj || null,
+    wall_id: e.wall || null,
+    severity: e.sev,
+    message: e.msg,
+    evidence: "fixture",
+    fix: "",
+    computed: !!e.computed,
+    kind: null,
+    created_at: new Date(Date.parse("2026-12-12T10:00:00.000Z") + k * 7000).toISOString(),
+    ...extra,
+  };
+}
+
+const LINES = [[201, "Mara", "Pressure is dropping.", 0], [203, "Ilo", "I see it. Hold the hatch.", 1], [205, "Mara", "Valve first.", 2], [207, "SYSTEM", "Seal breach: Airlock A.", 3], [209, "Ilo", "Go, go!", 3], [211, "Mara", "It won't turn.", 4], [212, "Ilo", "Use the wrench.", 4], [214, "Mara", "Got it.", 5], [216, "Mara", "Corridor's clear.", 6], [218, "Ilo", "Seal's holding.", null], [220, "Mara", "Ops, do you read?", 7], [222, "SYSTEM", "Pressure restored.", 8], [224, "Ilo", "We made it. All of us, alive.", 10], [226, "Mara", "Not yet.", 11]];
+const BEATS = [["Pressure drops", "p.38 ¶1", [0]], ["Ilo spots the breach", "p.38 ¶3", [1]], ["Mara goes for the valve", "p.38 ¶5", [2, 3]], ["Alarm: seal breach", "p.39 ¶1", [3]], ["Valve sticks; the wrench", "p.39 ¶3", [4, 5]], ["Into the corridor", "p.39 ¶6", [6]], ["The seal holds", "p.40 ¶1", [7]], ["Calling Ops", "p.40 ¶2", [7]], ["Entering Ops", "p.40 ¶4", [8]], ["Pressure restored", "p.41 ¶1", [8, 9]], ["Relief", "p.41 ¶3", [10]], ["“Not yet” — the hook", "p.42 ¶1", [11]]];
+const COLD = [["Mara notices the pressure dropping", "A woman in an airlock looks at a gauge, worried"], ["Ilo sees the breach and tells Mara to hold the hatch", "A second crew member points at the hatch"], ["Mara goes for the valve", "She moves to a valve on the wall"], ["Alarm: seal breach", "An alarm goes off; red light"], ["The valve sticks; Ilo hands her a wrench", "She forces the valve with a tool"], ["They move into the corridor", "They hurry down a corridor"], ["Ilo seals the hatch behind them", "The hatch is shown closed"], ["Mara calls Ops on the radio", "She talks into her wrist"], ["They enter the Ops room", "They reach a control room"], ["Ilo opens the inner hatch while Mara holds the valve", "Someone opens a hatch — unclear who"], ["Relief: they made it", "They relax"], ["Mara says “Not yet” — something is still wrong", "She looks back, uneasy"]];
+const DUR = [3, 3, 2, 3.6, 3.6, 3, 2.6, 2.4, 2.4, 3.2, 1.2, 2.8];
+const lineLen = (s) => 0.35 * s.split(/\s+/).length + 0.6;
+
+export function airlockReports() {
+  const fig = (i, k) => {
+    const off = ((i * 29) % 40) - 20;
+    const f2 = (i * 53) % 50;
+    const [fx, fy, sc] = k ? [250 + f2 / 3, 76, 0.88] : [150 + off, 70, 0.95];
+    return [[0, 0], [0, 18], [-16, 24], [16, 24], [-26, 60], [26, 60], [-10, 78], [10, 78], [-10, 118], [10, 118]].map(([x, y]) => [Math.round(((fx + x * sc) / 400) * 1000) / 1000, Math.round(((fy + y * sc) / 240) * 1000) / 1000]);
+  };
+  return {
+    dialogue: { headline: "14 lines · p.38–42", lines: LINES.map(([line, speaker, text, pane]) => ({ line, speaker, text, pane, status: pane === null ? "missing" : "mapped" })) },
+    anatomy: {
+      panes: [...Array(N)].map((_, i) => ({
+        pane: i,
+        figures: [fig(i, 0), fig(i, 1)],
+        boxes: [{ box: [0.27, 0.15, 0.2, 0.25], label: "Face" }, { box: [0.2, 0.45, 0.16, 0.2], label: "Left hand" }, { box: [0.58, 0.46, 0.16, 0.22], label: "Right hand" }, { box: [0.25, 0.75, 0.24, 0.25], label: "Feet" }],
+      })),
+    },
+    character: {
+      references: [
+        { character: "Mara", sheet: "sheet CH-01 r3", notes: ["Red patch, left shoulder", "Scuffed right knee", "Holds the wrench from S4-05"] },
+        { character: "Ilo", sheet: "sheet CH-02 r2", notes: ["Visor up", "Taller than Mara by 12 cm", "No gloves"] },
+      ],
+      panes: [...Array(N)].map((_, i) => ({ pane: i, boxes: [{ character: "Mara", box: [0.28, 0.2, 0.18, 0.75] }, { character: "Ilo", box: [0.55, 0.22, 0.18, 0.75] }] })),
+      states: [
+        { label: "Mara · shoulder patch", valuesByPane: Object.fromEntries([...Array(N)].map((_, i) => [i, i === 5 ? "missing" : "on"])) },
+        { label: "Mara · holds wrench", valuesByPane: Object.fromEntries([...Array(N)].map((_, i) => [i, i >= 4 ? "yes" : "no"])) },
+        { label: "Ilo · visor", valuesByPane: Object.fromEntries([...Array(N)].map((_, i) => [i, "up"])) },
+      ],
+    },
+    environment: { panes: [{ pane: 6, previous: null, differences: [{ box: [0.36, 0.25, 0.16, 0.5], note: "Hatch drawn closed; the set state says open from S4-03" }] }] },
+    // Drawn as the model expects everywhere but S4-05, drawn as a close-up
+    // where the model expects a medium shot (PLAN.md, Testing).
+    shot_grammar: { panes: [...Array(N)].map((_, i) => ({ pane: i, shot: drawnShot(i), side: "left", ...(i === 2 ? { eyeline: "Mara looks frame left at the valve; matches S4-03" } : {}) })) },
+    coverage: {
+      beats: BEATS.map(([beat, ref, panes]) => ({ beat, ref, panes })),
+      checklist: [{ item: "Shot numbers unique and in order", status: "ok" }, { item: "Scene and sequence headers", status: "ok" }, { item: "Transition marks", status: "missing", note: "No transition between S4-08 and S4-09" }, { item: "Camera-move and action arrows", status: "ok" }, { item: "Aspect ratio 2.39:1 and safe areas", status: "ok" }, { item: "Board index matches the boards", status: "n/a" }],
+    },
+    cold_read: {
+      panes: COLD.map(([, c], i) => ({ pane: i, summary: c })),
+      comparison: COLD.map(([m], i) => ({ pane: i, beat: m, match: i === 9 ? "mismatch" : i === 6 ? "partial" : "match" })),
+    },
+    timing_sound: {
+      panes: DUR.map((d, i) => {
+        const need = LINES.filter((l) => l[3] === i).reduce((a, l) => a + lineLen(l[2]), 0);
+        const dl = LINES.filter((l) => l[3] === i).map((l) => l[2]).join(" ");
+        return { pane: i, seconds: d, ...(need ? { needed_seconds: Math.round((need + 0.15) * 10) / 10, dialogue: dl } : {}), sfx: { 0: ["Hiss"], 3: ["Alarm"], 4: ["Clank"], 6: ["Door"], 8: ["Beep"] }[i] || [], music: i <= 7 ? "Tension" : "Release" };
+      }),
+    },
+    geospatial: { note: "Routes and sightlines computed from environment r7" },
+    framing: { panes: [...Array(N)].map((_, i) => ({ pane: i, shot: drawnShot(i), angle: i === 8 ? "low" : "eye" })) },
+    inventory: {
+      audit: [...OBJ.map((o) => ({ id: o.id, status: o.id === "T-1" ? "wrong-size" : "present", ...(o.id === "T-1" ? { note: "Manuscript says 2.4 m; model has 2.5 m (within 5%)" } : {}) })), { id: "CL-1", status: "missing", pane: 9, note: "Manuscript p.41: “the clock above the console read 04:12”" }],
+    },
+  };
+}
+
+function roleState(role, k, scope, o = {}) {
+  const panes = {};
+  for (let i = 0; i < N; i++) panes[i] = scope.includes(i) ? "pending" : "n/a";
+  return { role, model: k % 3 === 0 ? "claude:claude-sonnet-5-5" : "claude:claude-opus-5", session_id: "sess-" + role, status: "queued", current_pane: null, activity: "Queued", panes, findings: 0, reports: 0, progress_seq: 0, seq_at_last_end: 0, idle_ends: 0, briefed_at: null, finished_at: null, ...o };
+}
+
+/// A `GET run` answer. `at` picks the moment: "running" (round 1 half way),
+/// "change" (round 1 done, a change review running), "empty" (intake, no
+/// panes), "noenv" (round 1 running, no environment model).
+export function airlockRun(at = "change", pick = null) {
+  const all = [...Array(N)].map((_, i) => i);
+  const t0 = "2026-12-12T10:00:00.000Z";
+  const run = {
+    id: "sb18",
+    folder_id: "f1",
+    title: "Chapter 4 — Airlock",
+    manuscript: "manuscript/ch4.md",
+    references: ["refs/mara.png"],
+    storyboard_source: "boards/ch4",
+    sb_rev: at === "change" ? 13 : 12,
+    env_rev: at === "noenv" ? 0 : at === "change" ? 8 : 7,
+    status: at === "empty" ? "intake" : "reviewing",
+    phase: at === "empty" ? "intake" : at === "change" ? "re_review" : "review",
+    settings: { batchWindowSec: 60, roundCap: 3, roles: REVIEWERS, models: Object.fromEntries(REVIEWERS.map((r, k) => [r, k % 3 === 0 ? "claude:claude-sonnet-5-5" : "claude:claude-opus-5"])) },
+    model: "claude:claude-opus-5",
+    session_id: "sess-orc",
+    review_ids: [],
+    pane_count: at === "empty" ? 0 : N,
+    open_findings: 0,
+    now: at === "change" ? "Waiting for reviewer reports" : "Spawning 11 reviewer sessions",
+    error: null,
+    started_by: "user:u1",
+    created_at: t0,
+    updated_at: t0,
+    live: at !== "empty" ? true : true,
+    env_session_id: at === "noenv" ? null : "sess-env",
+    change_ids: [],
+    owner_reason: null,
+  };
+  const PAGE_BOXES = [[24, 24, 370, 220], [406, 24, 370, 220], [24, 262, 470, 230], [506, 262, 270, 230], [24, 510, 300, 226], [336, 510, 440, 226]].map(([x, y, w, h]) => [x / 800, y / 760, w / 800, h / 760].map((v) => Math.round(v * 10000) / 10000));
+  const panes =
+    at === "empty"
+      ? []
+      : LABELS.map((label, i) => ({ index: i, label, page: Math.floor(i / 6) + 1, scene: "S4", box: PAGE_BOXES[i % 6], image: "fixpane" + String(i).padStart(2, "0"), page_image: "fixpage" + String(Math.floor(i / 6)).padStart(2, "0"), image_path: `boards/ch4/${label}.png`, page_image_path: `boards/ch4/page${Math.floor(i / 6) + 1}.png`, findings: 0 }));
+
+  const full = { id: "rv1", run_id: run.id, kind: "full", label: "Round 1 · full pass", scope: all, change_ids: [], status: "running", sb_rev: 12, env_rev: at === "noenv" ? 0 : 7, batch_deadline: null, round: 0, roles: {}, tally: { fixed: 0, still: 0, new: 0 }, superseded_by: null, created_at: t0, started_at: t0, finished_at: null, seconds_left: 0, sessions: [], findings: 0 };
+  const fullFindings = EV.map((e, k) => finding(e, k, "rv1"));
+  const reviews = [];
+  let shown = full;
+  let findings = [];
+  const ledger = fullFindings.map((f) => ({ id: f.ledger_id, status: "open", role: f.role, pane: f.pane, severity: f.severity, message: f.message, fingerprint: "", first_review: "rv1", last_review: "rv1", regressions: 0, waiver: null, note: "", updated_at: t0 }));
+  const changes = [];
+  if (at !== "empty") {
+    if (at === "change") {
+      full.status = "done";
+      full.finished_at = t0;
+      full.sessions = REVIEWERS.map((r, k) => {
+        const f = fullFindings.filter((x) => x.role === r);
+        const st = roleState(r, k, all, { status: f.length ? "findings" : "clear", activity: f.length ? `Reported ${f.length} finding${f.length > 1 ? "s" : ""}` : "Clear on all panes", findings: f.length, reports: 1 });
+        for (const i of all) st.panes[i] = f.some((x) => x.pane === i) ? "finding" : "clear";
+        return st;
+      });
+      full.findings = fullFindings.length;
+      reviews.push(full);
+      changes.push(
+        { id: "ch1", run_id: run.id, summary: "S4-05 redrawn as a medium shot", panes: [4], env_touched: false, items: [], set_states: [], sb_rev: 13, env_rev: 7, submitted_by: "user:u1", review_id: "rv2", at: t0 },
+        { id: "ch2", run_id: run.id, summary: "S4-06 suit patch added; S4-07 Ilo now walks through door D-3", panes: [5, 6], env_touched: true, items: [], set_states: [], sb_rev: 13, env_rev: 8, submitted_by: "session:sess-orc", review_id: "rv2", at: t0 },
+      );
+      run.change_ids = ["ch1", "ch2"];
+      const scope = [3, 4, 5, 6, 7];
+      const change = { id: "rv2", run_id: run.id, kind: "change", label: "Change review 1", scope, change_ids: ["ch1", "ch2"], status: "running", sb_rev: 13, env_rev: 8, batch_deadline: null, round: 1, roles: {}, tally: { fixed: 0, still: 0, new: 0 }, superseded_by: null, created_at: t0, started_at: t0, finished_at: null, seconds_left: 0, sessions: [], findings: 0 };
+      findings = [
+        finding(EV[1], 1, "rv2", { kind: "still", message: "Still open: valve HV-03 drawn south of hatch D-2" }),
+        finding(EV[4], 4, "rv2", { kind: "still", message: "Still open: line 218 (Ilo: “Seal's holding.”) has no pane" }),
+        finding({ s: 2, p: 6, sev: "MINOR", msg: "Still open: right hand drawn with six fingers", box: [0.6, 0.48, 0.13, 0.2] }, 5, "rv2", { kind: "still" }),
+        finding({ s: 5, p: 4, sev: "MINOR", msg: "New: S4-04, S4-05 and S4-06 are now three medium shots in a row", box: [0.04, 0.04, 0.92, 0.92] }, 11, "rv2", { kind: "new" }),
+      ];
+      change.sessions = REVIEWERS.map((r, k) => {
+        const f = findings.filter((x) => x.role === r);
+        const done = k % 4 === 0;
+        const st = roleState(r, k, scope, { status: done ? (f.length ? "findings" : "clear") : "live", current_pane: done ? null : scope[k % scope.length], activity: done ? "Clear on the changed panes" : "Checking the changed panes", findings: f.length, reports: done ? 1 : 0 });
+        scope.forEach((i, j) => (st.panes[i] = done || j < k % scope.length ? (f.some((x) => x.pane === i) ? "finding" : "clear") : j === k % scope.length ? "checking" : "pending"));
+        return st;
+      });
+      change.findings = findings.length;
+      reviews.push(change);
+      shown = change;
+      ledger[2].status = "fixed";
+      ledger[3].status = "fixed";
+      ledger.push({ id: "SB-F012", status: "open", role: "shot_grammar", pane: 4, severity: "MINOR", message: findings[3].message, fingerprint: "", first_review: "rv2", last_review: "rv2", regressions: 0, waiver: null, note: "", updated_at: t0 });
+    } else {
+      full.sessions = REVIEWERS.map((r, k) => {
+        const p = (k * 2 + 3) % N;
+        const st = roleState(r, k, all, { status: k === 10 ? "queued" : "live", current_pane: k === 10 ? null : p, activity: k === 10 ? "Queued" : "Checking pane " + LABELS[p] });
+        for (let i = 0; i < p; i++) st.panes[i] = "clear";
+        if (k !== 10) st.panes[p] = "checking";
+        return st;
+      });
+      findings = fullFindings.slice(0, 6);
+      for (const f of findings) {
+        const st = full.sessions.find((x) => x.role === f.role);
+        st.findings++;
+        st.panes[f.pane] = "finding";
+      }
+      full.findings = findings.length;
+      reviews.push(full);
+    }
+    if (at !== "change") findings = findings.length ? findings : [];
+  }
+  const liveId = at === "empty" ? null : shown.id;
+  if (pick && pick !== shown.id) {
+    const r = reviews.find((x) => x.id === pick);
+    if (!r) throw new Error(`review ${pick} is not a review of run sb18`);
+    shown = r;
+    findings = r.id === "rv1" ? fullFindings : findings;
+  }
+  run.review_ids = reviews.map((r) => r.id);
+  run.active_review_id = shown.id;
+  run.open_findings = ledger.filter((e) => e.status === "open").length;
+  for (const p of panes) p.findings = findings.filter((f) => f.pane === p.index).length;
+  const sev = { BLOCKER: 0, MAJOR: 0, MINOR: 0 };
+  for (const f of findings) sev[f.severity]++;
+  return {
+    run,
+    activity: [
+      { at: "2026-12-12T10:05:00.000Z", text: "Change review 1 started on S4-04 – S4-08", status: "info" },
+      { at: "2026-12-12T10:02:00.000Z", text: "Round 1 finished with 11 findings", status: "finding" },
+      { at: t0, text: "Run started: Chapter 4 — Airlock", status: "info" },
+    ],
+    roles: ROLES,
+    phases: PHASES,
+    reviews,
+    review: at === "empty" ? null : shown.id,
+    findings: at === "empty" ? [] : findings,
+    live_review: liveId,
+    ledger: at === "empty" ? [] : ledger,
+    changes,
+    panes,
+    panes_sb_rev: shown.sb_rev || run.sb_rev,
+    env: at === "noenv" || at === "empty" ? null : airlockEnv(),
+    env_rev: at === "noenv" || at === "empty" ? 0 : run.env_rev,
+    reports: at === "empty" ? {} : airlockReports(),
+    counts: { open_findings: run.open_findings, ledger: {}, severity: sev, findings_by_review: Object.fromEntries(reviews.map((r) => [r.id, r.findings])) },
+  };
+}
+
+/// The design's stand-in drawing of pane `i` as an SVG document (the
+/// mockup's `paneSvg`), for the preview's `GET image`.
+export function paneSvgText(i) {
+  const off = ((i * 29) % 40) - 20;
+  const f2 = (i * 53) % 50;
+  const door = i % 3;
+  const ink = "#2c2f36";
+  const soft = "#9aa0ab";
+  const vx = 200 + off * 2;
+  const vy = 96;
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 240" width="400" height="240"><rect width="400" height="240" fill="#efece4"/>`;
+  for (const [x, y] of [[0, 0], [400, 0], [0, 240], [400, 240]]) s += `<line x1="${x}" y1="${y}" x2="${vx + (x ? 60 : -60)}" y2="${vy + (y ? 50 : -40)}" stroke="${soft}" stroke-width="1.2"/>`;
+  s += `<rect x="${vx - 60}" y="${vy - 40}" width="120" height="90" fill="none" stroke="${soft}" stroke-width="1.2"/>`;
+  const dx = door === 0 ? 40 : door === 1 ? 290 : 150;
+  s += `<rect x="${dx}" y="62" width="58" height="118" rx="4" fill="none" stroke="${ink}" stroke-width="2.2"/><circle cx="${dx + 29}" cy="120" r="9" fill="none" stroke="${ink}" stroke-width="2"/>`;
+  const fig = (x, y, sc) => `<g transform="translate(${x} ${y}) scale(${sc})" fill="none" stroke="${ink}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="0" cy="0" r="14"/><path d="M-16 22 Q0 14 16 22 L13 78 L-13 78 Z"/><path d="M-16 26 L-26 60 M16 26 L26 60 M-8 78 L-10 118 M8 78 L10 118"/></g>`;
+  s += fig(150 + off, 70, 0.95) + fig(250 + f2 / 3, 76, 0.88) + `<line x1="0" y1="212" x2="400" y2="212" stroke="${soft}" stroke-width="1"/></svg>`;
+  return s;
+}
+
+/// A whole storyboard page (six panes) as an SVG document.
+export function pageSvgText(pg) {
+  const R = [[24, 24, 370, 220], [406, 24, 370, 220], [24, 262, 470, 230], [506, 262, 270, 230], [24, 510, 300, 226], [336, 510, 440, 226]];
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 760" width="800" height="760"><rect width="800" height="760" fill="#f6f4ee"/>`;
+  R.forEach(([x, y, w, h], j) => {
+    const inner = paneSvgText(pg * 6 + j).replace("<svg ", `<svg x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="none" `).replace(' width="400" height="240"', "");
+    s += inner;
+  });
+  return s + "</svg>";
+}

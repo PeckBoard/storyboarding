@@ -31,16 +31,16 @@ export function jsonResponse(status: number, value: unknown): string {
 
 /// Wrap an HTML body as a `Verdict::Allow` HTTP response.
 ///
-/// No `Content-Security-Policy` header: core stamps none on `/plugin-api/*`
-/// (`src/security.rs`, `security_headers`), so the page runs with no policy
-/// and `data:` images load (PLAN.md, References). Adding a CSP here would
-/// have to list `img-src data:` explicitly.
-export function htmlResponse(status: number, body: string): string {
+/// Core stamps no security headers on `/plugin-api/*` (`src/security.rs`,
+/// `security_headers`) and passes a plugin's own response headers through, so
+/// a page that needs a Content-Security-Policy passes it in `extra` (the
+/// Storyboards page does: `PAGE_CSP` in page.ts).
+export function htmlResponse(status: number, body: string, extra?: Record<string, string>): string {
   return JSON.stringify({
     verdict: "allow",
     payload: {
       status,
-      headers: { "content-type": "text/html; charset=utf-8" },
+      headers: { "content-type": "text/html; charset=utf-8", ...(extra ?? {}) },
       body,
     },
   });
