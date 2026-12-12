@@ -1,0 +1,506 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Storyboard Review — 2D and 3D Environment</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{
+  --bg:#0a0b0f;--s1:rgba(255,255,255,.028);--s2:rgba(255,255,255,.05);--bd:rgba(255,255,255,.07);--bd2:rgba(255,255,255,.12);
+  --tx:#eceef4;--t2:#a3a9b8;--t3:#6b7282;--ac:#8b9cff;--ac2:rgba(139,156,255,.14);
+  --red:#ff5a5f;--red2:rgba(255,90,95,.14);--amb:#f5b84b;--grn:#37d39a;--grn2:rgba(55,211,154,.14);
+  --r:14px;--font:"Inter","SF Pro Text",system-ui,-apple-system,"Segoe UI",sans-serif
+}
+*{box-sizing:border-box;margin:0}html,body{height:100%}
+body{background:radial-gradient(1200px 600px at 20% -10%,rgba(139,156,255,.08),transparent 60%),var(--bg);color:var(--tx);font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased;display:flex;flex-direction:column;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.top{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--bd)}
+.logo{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#8b9cff,#c38bff);display:grid;place-items:center;font-weight:700;font-size:13px;color:#0a0b0f}
+.title{display:flex;flex-direction:column;white-space:nowrap}.title b{font-size:14px;font-weight:600;letter-spacing:-.01em}.title span{font-size:11.5px;color:var(--t3)}
+.pill{font-size:11.5px;color:var(--t2);padding:4px 10px;border-radius:999px;background:var(--s2);border:1px solid var(--bd);white-space:nowrap}
+.phases{display:flex;gap:3px;margin-left:auto;align-items:center}
+.ph{display:flex;flex-direction:column;gap:6px;width:56px}.ph i{height:3px;border-radius:2px;background:var(--s2);overflow:hidden;position:relative}
+.ph i::after{content:"";position:absolute;inset:0;width:var(--w,0%);background:var(--ac);border-radius:2px;transition:width .5s}
+.ph span{font-size:10.5px;color:var(--t3);text-align:center;white-space:nowrap}.ph.on span{color:var(--tx)}.ph.done i::after{background:var(--grn)}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:10px;font-weight:550;font-size:12.5px;transition:.15s;white-space:nowrap}
+.btn.pri{background:var(--tx);color:#0a0b0f}.btn.pri:hover{background:#fff}.btn.ghost{border:1px solid var(--bd2);color:var(--t2)}.btn.ghost:hover{color:var(--tx);background:var(--s2)}
+.wrap{flex:1;display:grid;grid-template-columns:290px minmax(0,1fr) 330px;gap:14px;padding:14px;min-height:0}
+.card{background:var(--s1);border:1px solid var(--bd);border-radius:var(--r);display:flex;flex-direction:column;min-height:0}
+.ch{display:flex;align-items:center;gap:8px;padding:14px 16px 10px}.ch h2{font-size:12px;font-weight:600;color:var(--t2);letter-spacing:.02em;white-space:nowrap}.ch .n{font-size:11px;color:var(--t3);margin-left:auto;white-space:nowrap}
+.scroll{overflow:auto;padding:0 8px 8px}.scroll::-webkit-scrollbar{width:6px}.scroll::-webkit-scrollbar-thumb{background:var(--bd2);border-radius:3px}
+.ss{padding:9px 10px;border-radius:11px;margin-bottom:3px;border:1px solid transparent;cursor:pointer;transition:background .15s,border-color .15s}
+.ss:hover{background:var(--s2)}.ss.sel{background:var(--ac2);border-color:rgba(139,156,255,.3)}.ss .row{display:flex;align-items:center;gap:10px}
+.av{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;font-size:10.5px;font-weight:700;flex:none;position:relative}
+.av.live::after,.av.ok::after,.av.bad::after{content:"";position:absolute;right:-2px;bottom:-2px;width:9px;height:9px;border-radius:50%;border:2px solid #121318}
+.av.live::after{background:var(--amb);animation:pulse 1.4s infinite}.av.ok::after{background:var(--grn)}.av.bad::after{background:var(--red)}
+@keyframes pulse{50%{opacity:.35}}
+.who{flex:1;min-width:0}.who b{font-weight:550;font-size:13px;display:block;white-space:nowrap}.who small{color:var(--t3);font-size:11px}
+.badge{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:999px}.badge.r{background:var(--red2);color:var(--red)}.badge.g{background:var(--grn2);color:var(--grn)}.badge.q{background:var(--s2);color:var(--t3)}
+.open{opacity:0;color:var(--t3);padding:4px;border-radius:6px;transition:.15s}.ss:hover .open{opacity:1}.open:hover{color:var(--tx);background:var(--s2)}
+.act{font-size:11.5px;color:var(--t2);margin:5px 0 0 38px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:17px}.act em{font-style:normal;color:var(--ac)}
+.dots{display:flex;gap:3px;margin:6px 0 0 38px}.dots i{flex:1;height:4px;border-radius:2px;background:var(--s2);transition:background .3s}
+.dots i.w{background:var(--amb)}.dots i.o{background:rgba(55,211,154,.55)}.dots i.x{background:var(--red)}.dots i.na{background:transparent;box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+.rv{padding:9px 10px;border-radius:11px;border:1px solid var(--bd);cursor:pointer;transition:background .15s}.rv:hover{background:var(--s2)}.rv.on{background:var(--ac2);border-color:rgba(139,156,255,.3)}
+.rv .rt{display:flex;justify-content:space-between;align-items:center;gap:6px}.rv b{font-weight:600;font-size:12.5px;white-space:nowrap}.rv small{color:var(--t3);font-size:11px}
+.rv .chg{display:flex;flex-direction:column;gap:2px;margin-top:5px}.rv .chg span{font-size:11px;color:var(--t2)}.rv .chg span::before{content:"✎ ";color:var(--ac)}
+.th.oos{opacity:.28}
+.stage{position:relative;overflow:hidden;min-width:0}
+.seg{display:flex;gap:2px;padding:3px;background:var(--s2);border-radius:10px;margin-left:auto}
+.seg button{padding:5px 11px;border-radius:8px;font-size:12px;color:var(--t3);font-weight:550;white-space:nowrap}.seg button.on{background:rgba(255,255,255,.1);color:var(--tx)}
+.follow{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--t3);margin-left:8px;white-space:nowrap}
+.tg{width:26px;height:15px;border-radius:8px;background:var(--s2);position:relative;transition:.2s;flex:none}.tg::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;background:var(--t3);transition:.2s}
+.tg.on{background:var(--ac)}.tg.on::after{left:13px;background:#fff}
+.view{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:6px 16px 10px;position:relative}
+.view>svg{width:100%;height:100%;display:block}
+.pw{position:relative;width:100%;max-width:calc((100vh - 300px)*1.6667);aspect-ratio:400/240}
+.pw>svg,.pw>canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:8px}
+.pw>canvas{opacity:.42;pointer-events:none;mix-blend-mode:multiply}
+.inset{position:absolute;right:22px;bottom:16px;width:300px;background:rgba(14,15,20,.92);backdrop-filter:blur(8px);border:1px solid var(--bd2);border-radius:12px;padding:8px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+.inset .h{display:flex;justify-content:space-between;font-size:11px;color:var(--t2);margin:0 2px 6px}.inset .h b{color:var(--tx);font-weight:600}
+.inset canvas{display:block;width:100%;aspect-ratio:400/240;border-radius:7px}
+.ovl{position:absolute;left:22px;top:12px;display:flex;gap:6px;flex-wrap:wrap;z-index:2}
+.chip{font-size:11.5px;padding:5px 10px;border-radius:999px;background:rgba(14,15,20,.85);border:1px solid var(--bd2);color:var(--t2);white-space:nowrap;backdrop-filter:blur(6px)}
+.chip.on{background:var(--ac);border-color:var(--ac);color:#0a0b0f;font-weight:600}
+.inv{position:absolute;right:16px;top:12px;bottom:14px;width:250px;background:rgba(14,15,20,.9);border:1px solid var(--bd2);border-radius:12px;overflow:auto;padding:10px}
+.mapwrap{position:absolute;left:16px;right:280px;top:52px;bottom:10px}.mapwrap svg{width:100%;height:100%;display:block}
+.lens{position:absolute;inset:4px 16px 10px;overflow:auto;display:flex;flex-direction:column;gap:12px;padding-bottom:6px}
+.lens::-webkit-scrollbar{width:6px;height:6px}.lens::-webkit-scrollbar-thumb{background:var(--bd2);border-radius:3px}
+.lc{background:rgba(255,255,255,.025);border:1px solid var(--bd);border-radius:12px;padding:12px 14px}
+.lc h3{font-size:12px;font-weight:600;color:var(--t2);margin-bottom:10px;display:flex;gap:8px;align-items:center}.lc h3 span{margin-left:auto;font-weight:500;color:var(--t3)}
+.tb td:first-child{white-space:nowrap}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px}.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.g6{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}.g12{display:grid;grid-template-columns:repeat(12,1fr);gap:5px}.g12 .crop b{font-size:8.5px;padding:0 3px}.g12 .crop i{right:2px;top:2px;transform:scale(.8);transform-origin:top right}
+.tb{width:100%;border-collapse:collapse;font-size:12px}.tb th{color:var(--t3);font-weight:500;text-align:left;padding:4px 6px;border-bottom:1px solid var(--bd);white-space:nowrap}
+.tb td{padding:6px;border-bottom:1px solid rgba(255,255,255,.04);vertical-align:middle}.tb tr.on td{background:rgba(139,156,255,.08)}.tb code{font:600 10.5px ui-monospace,monospace;color:var(--ac)}
+.k{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:999px;white-space:nowrap;display:inline-block}.k.ok{background:var(--grn2);color:var(--grn)}.k.bad{background:var(--red2);color:var(--red)}.k.pend{background:var(--s2);color:var(--t3)}.k.warn{background:rgba(245,184,75,.14);color:var(--amb)}
+.crop{border-radius:8px;overflow:hidden;border:1.5px solid var(--bd);position:relative;background:#efece4}.crop.bad{border-color:var(--red);box-shadow:0 0 0 3px rgba(255,90,95,.18)}.crop.on{border-color:var(--ac)}
+.crop svg{display:block;width:100%;height:auto}.crop b{position:absolute;left:5px;bottom:4px;font-size:10px;color:#3a3d45;background:rgba(255,255,255,.8);padding:0 5px;border-radius:4px}
+.crop i{position:absolute;right:5px;top:5px;font-style:normal}
+.lanes{display:grid;grid-template-columns:150px repeat(12,1fr);gap:3px;font-size:11.5px;align-items:center}.lanes .c{height:20px;border-radius:4px;background:var(--s2);font-size:9.5px;display:grid;place-items:center;color:var(--t2);white-space:nowrap;overflow:hidden}
+.lanes .hd{font-size:10px;color:var(--t3);text-align:center}.lanes .hd.on{color:var(--ac);font-weight:700}.lanes .lb{color:var(--t2)}
+.lhead{display:flex;align-items:center;gap:10px}.lhead p{font-size:12px;color:var(--t3)}.back{font-size:12px;color:var(--t2);padding:5px 10px;border-radius:8px;border:1px solid var(--bd2);white-space:nowrap}.back:hover{color:var(--tx);background:var(--s2)}
+.cut{border:1px solid var(--bd);border-radius:10px;padding:8px;background:rgba(255,255,255,.02)}.cut.bad{border-color:rgba(255,90,95,.6);background:rgba(255,90,95,.05)}.cut svg{display:block;width:100%;height:auto}
+.cut .t{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--t2);margin-bottom:4px}
+.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.kv div{background:var(--s2);border-radius:10px;padding:8px 10px}.kv b{display:block;font-size:16px;font-weight:600}.kv span{font-size:10.5px;color:var(--t3)}
+.l3d{width:100%;aspect-ratio:400/240;display:block;border-radius:8px}
+.inv h4{font-size:11px;font-weight:600;color:var(--t2);display:flex;justify-content:space-between;margin:8px 4px 4px;cursor:pointer}.inv h4:first-child{margin-top:0}
+.it{display:flex;gap:8px;font-size:11.5px;padding:4px 6px;border-radius:6px;cursor:default}.it:hover,.it.hl{background:var(--s2)}
+.it code{font:600 10.5px ui-monospace,monospace;color:var(--ac);width:40px;flex:none}.it span{flex:1;color:var(--tx)}.it small{color:var(--t3);white-space:nowrap}
+.it.miss{background:var(--red2)}.it.miss code,.it.miss span{color:var(--red)}
+.cv3{width:100%;height:100%;display:block;border-radius:10px;cursor:grab}.cv3:active{cursor:grabbing}
+.hint{position:absolute;left:22px;bottom:16px;font-size:11px;color:var(--t3)}
+.cap{display:flex;align-items:center;gap:10px;padding:0 16px 12px;font-size:12px;color:var(--t2);min-height:30px}.cap b{color:var(--tx);font-weight:600}
+.who-chips{display:flex;gap:4px}.who-chips .av{width:20px;height:20px;font-size:8.5px;border-radius:6px}
+.film{display:flex;gap:8px;padding:0 16px 14px;overflow-x:auto}
+.th{flex:0 0 88px;border-radius:9px;overflow:hidden;border:1.5px solid var(--bd);position:relative;cursor:pointer;transition:border-color .2s,transform .2s}
+.th:hover{transform:translateY(-2px)}.th.cur{border-color:var(--ac)}.th.err{border-color:rgba(255,90,95,.6)}
+.th svg{display:block;width:100%;height:auto}.th span{position:absolute;left:6px;bottom:4px;font-size:10px;font-weight:600;color:#3a3d45;background:rgba(255,255,255,.7);padding:0 4px;border-radius:4px}
+.th em{position:absolute;right:5px;top:5px;font-style:normal;font-size:9.5px;font-weight:700;color:#fff;background:var(--red);border-radius:999px;padding:0 5px}
+.th.scan::after{content:"";position:absolute;left:0;right:0;height:30%;background:linear-gradient(transparent,rgba(139,156,255,.35),transparent);animation:scan 1.3s linear infinite}
+@keyframes scan{from{top:-30%}to{top:100%}}
+.vbox{fill:rgba(255,90,95,.07);stroke:var(--red);stroke-width:2.5;rx:6}.vbox.new{animation:pop .9s ease-out 2}
+@keyframes pop{0%{stroke-width:8;stroke-opacity:.2}100%{stroke-width:2.5;stroke-opacity:1}}.vbox.dim{opacity:.18}
+.vlbl rect{fill:var(--red)}.vlbl text{fill:#fff;font:600 11px var(--font)}
+.mpin{fill:rgba(255,90,95,.15);stroke:var(--red);stroke-width:.09}.mpin.new{animation:pop2 .9s ease-out 2}@keyframes pop2{0%{stroke-width:.4}100%{stroke-width:.09}}
+.map svg{width:100%;height:auto;display:block}
+.feed .f{display:flex;gap:10px;padding:10px;border-radius:11px;cursor:pointer;transition:background .15s}.feed .f.new{animation:in .35s ease-out}
+.feed .f:hover{background:var(--s2)}@keyframes in{from{opacity:0;transform:translateY(-6px)}}
+.f .av{width:24px;height:24px;font-size:9px;border-radius:7px}.f .body{flex:1;min-width:0}
+.f .l1{display:flex;gap:6px;align-items:center;font-size:12px}.f .l1 b{font-weight:550}.f .l1 time{margin-left:auto;font-size:10.5px;color:var(--t3);white-space:nowrap}
+.f p{font-size:12px;color:var(--t2);margin-top:2px}
+.sev{font-size:9.5px;font-weight:700;letter-spacing:.04em;padding:1px 6px;border-radius:5px}.sev.BLOCKER{background:var(--red);color:#fff}.sev.MAJOR{background:var(--red2);color:var(--red)}.sev.MINOR{background:rgba(245,184,75,.14);color:var(--amb)}
+.empty{color:var(--t3);font-size:12px;padding:12px}
+.stats{display:flex;gap:8px;padding:0 16px 12px}.stats div{flex:1;padding:8px 10px;border-radius:10px;background:var(--s2)}.stats b{display:block;font-size:17px;font-weight:600;letter-spacing:-.02em}.stats span{font-size:10.5px;color:var(--t3)}
+</style></head><body>
+<header class="top">
+  <div class="logo">S</div>
+  <div class="title"><b>Chapter 4 — Airlock</b><span>Storyboard Review · run #18</span></div>
+  <span class="pill" id="pSB">Storyboard r12</span><span class="pill" id="pEN">Environment r7</span><span class="pill" id="round">Round 1 · full pass</span>
+  <div class="phases" id="phases"></div>
+  <button class="btn ghost">Orchestrator ↗</button>
+  <button class="btn ghost" id="chg" style="display:none">＋ Simulate change</button>
+  <button class="btn pri" id="play">▶ Simulate run</button>
+</header>
+<div class="wrap">
+  <section class="card"><div class="ch"><h2>Reviews</h2><span class="n" id="revN"></span></div><div id="revs" style="padding:0 8px 8px;display:flex;flex-direction:column;gap:4px"></div><div class="ch" style="padding-top:2px"><h2>Sessions</h2><span class="n" id="sessN"></span></div><div class="scroll" id="sess"></div></section>
+  <section class="card stage">
+    <div class="ch"><h2 id="viewT">Pane</h2>
+      <div class="seg" id="seg"><button data-v="pane" class="on">Pane</button><button data-v="page">Page</button><button data-v="2d">2D map</button><button data-v="3d">3D map</button></div>
+      <div class="follow"><span>Follow live</span><button class="tg on" id="follow"></button></div></div>
+    <div class="view" id="view"></div>
+    <div class="cap" id="cap"></div>
+    <div class="film" id="film"></div>
+  </section>
+  <section class="card">
+    <div class="ch"><h2>Environment · Deck 2</h2><span class="n">4 rooms · 30 × 14 m</span></div>
+    <div class="map" id="mini" style="padding:0 14px 10px;cursor:pointer" title="Open the 2D map"></div>
+    <div class="stats" id="stats"></div>
+    <div class="ch" style="padding-top:4px"><h2>Live findings</h2><span class="n" id="fN"></span></div>
+    <div class="scroll feed" id="feed"></div>
+  </section>
+</div>
+<script>
+/* ---------- helpers ---------- */
+const NS="http://www.w3.org/2000/svg";
+const el=(t,a={},kids=[])=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);kids.forEach(c=>e.append(c));return e};
+const txt=(s,a)=>{const e=el("text",a);e.textContent=s;return e};
+const $=id=>document.getElementById(id);
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{const l=Math.hypot(...a)||1;return mul(a,1/l)};
+const W3=(x,y,z)=>[x,-y,z]; // map metres (y down) -> right-handed 3D (z up)
+
+/* ---------- environment model (metres) ---------- */
+const ROOMS=[{id:"A",name:"Airlock A",x:0,y:0,w:8,h:9},{id:"C",name:"Corridor C",x:8,y:2,w:12,h:5},{id:"O",name:"Ops Room",x:20,y:0,w:10,h:10},{id:"S",name:"Storage",x:0,y:9,w:8,h:5}];
+const WALLS=[["W-1",0,0,8,0],["W-2",0,0,0,9],["W-3",0,9,3,9],["W-3",4.5,9,8,9],["W-4",8,0,8,2],["W-4",8,2,8,4],["W-4",8,5.5,8,7],["W-4",8,7,8,9],
+ ["W-5",8,2,20,2],["W-6",8,7,20,7],["W-7",20,0,20,3.4],["W-12",20,4.7,20,7],["W-7",20,7,20,10],["W-8",20,0,30,0],["W-9",30,0,30,10],["W-10",20,10,30,10],
+ ["W-11",0,9,0,14],["W-13",0,14,8,14],["W-14",8,9,8,14]];
+const DOORS=[["D-2","Hatch",8,4,8,5.5],["D-3","Door",20,3.4,20,4.7],["D-4","Door",3,9,4.5,9]];
+const OBJ=[["L-1","Locker","A",.3,.3,1.2,.6,2],["B-1","Bench","A",3,.4,2.4,.5,.45],["R-1","Suit rack","A",.3,6.5,.6,2,1.9],["HV-03","Valve","A",7.4,4.1,.3,.3,1.2],["P-4","Crate","A",5.5,7.2,1,1,.8],
+ ["E-1","Extinguisher","C",12,2.1,.25,.25,.6],["CT-1","Cart","C",15,6,1.2,.7,.9],
+ ["K-1","Console","O",22,.3,2.5,.8,1.1],["K-2","Console","O",26,.3,2.5,.8,1.1],["T-1","Table","O",24,4.5,2.5,1.4,.75],["CH-1","Chair","O",23.3,4.95,.5,.5,.9],["CH-2","Chair","O",26.7,4.95,.5,.5,.9],["SC-1","Wall screen","O",29.7,3,.2,3,2.2],
+ ["S-1","Shelf","S",.3,9.4,.5,3.5,2],["S-2","Shelf","S",7.2,9.4,.5,3.5,2],["P-9","Crate","S",3,12,1.2,1.2,1]].map(o=>({id:o[0],name:o[1],room:o[2],x:o[3],y:o[4],w:o[5],d:o[6],h:o[7]}));
+const MISSING={id:"CL-1",name:"Wall clock",room:"O",x:29.75,y:.8,w:.15,d:.5,h:.5,src:"manuscript p.41"};
+const MR=[[3,5],[6,5],[9,4.7],[12,4.5],[15,4.6],[18,4.4],[21,4.2],[23,5],[25,6],[26,7],[25,8],[24,8]];
+let IR=MR.map(([x,y])=>[x-1.1,y+.6]);
+const CAMDEF=[[20,2],[300,3],[160,3],[270,2],[200,4],[180,4],[300,3],[250,3.5],[200,3],[270,4],[230,4],[160,1.6]];
+const N=12,FOV=55*Math.PI/180;
+const CAMS=CAMDEF.map(([a,d],i)=>{const mx=(MR[i][0]+IR[i][0])/2,my=(MR[i][1]+IR[i][1])/2,r=a*Math.PI/180;const x=mx+d*Math.cos(r),y=my+d*Math.sin(r);return{x,y,mx,my,dist:d,yaw:Math.atan2(my-y,mx-x)}});
+const PANE=[...Array(N)].map((_,i)=>({id:"S4-"+String(i+1).padStart(2,"0"),off:(i*29)%40-20,f2:(i*53)%50,door:i%3}));
+
+/* ---------- sessions and simulated events ---------- */
+const PHASES=["Intake","Environment","Freeze","Review","Findings","Fixes","Re-review","Close"];
+const SDEF=[
+ {role:"Orchestrator",model:"Opus 5",c:"#8b9cff",i:"OR",acts:["Freezing storyboard r12 + environment r7","Spawning 11 reviewer sessions","Waiting for reviewer reports"]},
+ {role:"Dialogue",model:"Sonnet 5",c:"#5ec8ff",i:"DL",acts:["Matching line 212 to its pane","Checking speaker order","Comparing wording with manuscript"]},
+ {role:"Anatomy",model:"Opus 5",c:"#ff8fb1",i:"AN",acts:["Tracing hands and joints","Checking suit seals","Counting fingers"]},
+ {role:"Character",model:"Opus 5",c:"#c38bff",i:"CH",acts:["Comparing Mara with ref sheet","Checking suit patch and scuffs","Checking held props"]},
+ {role:"Environment",model:"Opus 5",c:"#37d39a",i:"EN",acts:["Checking hatch state","Comparing lighting with prior pane","Checking set fixtures"]},
+ {role:"Shot grammar",model:"Opus 5",c:"#f5b84b",i:"SG",acts:["Checking the 180° line","Checking eyeline match","Checking shot-size progression"]},
+ {role:"Story coverage",model:"Sonnet 5",c:"#7ee0d1",i:"SC",acts:["Mapping beat 14 to panes","Checking index and shot numbers","Checking transitions"]},
+ {role:"Cold read",model:"Opus 5",c:"#ffd27a",i:"CR",acts:["Reading panes without the script","Summarising beat 6","Marking confusing panes"]},
+ {role:"Timing & sound",model:"Sonnet 5",c:"#9fb0ff",i:"TS",acts:["Checking shot length vs dialogue","Placing SFX cues","Checking animatic sync"]},
+ {role:"Geospatial · 2D",model:"Opus 5",c:"#ff7a59",i:"2D",acts:["Checking routes against walls","Checking object positions vs pane","Checking sightlines on the plan"]},
+ {role:"Framing · 3D",model:"Opus 5",c:"#ff7ad9",i:"3D",acts:["Rendering the pane camera","Comparing expected vs drawn boxes","Checking shot size vs camera distance"]},
+ {role:"Inventory",model:"Opus 5",c:"#b6e36b",i:"IN",acts:["Listing Ops Room items from manuscript","Checking dimensions of T-1","Matching the item index"]}
+];
+function mkS(scope){return SDEF.map((s,k)=>({...s,k,st:k?"queued":"live",pane:null,done:PANE.map((_,i)=>scope.includes(i)?"":"na"),f:0,act:k?"Queued":"Starting",start:k?3+k*.55:0,spd:.45+((k*37)%10)/40}))}
+const ALL=PANE.map((_,i)=>i);let S=mkS(ALL);
+const EV=[
+ {t:7,s:5,p:1,sev:"MAJOR",msg:"Camera crosses the 180° line between Mara and Ilo (vs S4-01)",box:[.52,.18,.3,.62]},
+ {t:9,s:9,p:3,sev:"BLOCKER",msg:"Valve HV-03 drawn south of hatch D-2; the plan puts it north",box:[.08,.52,.24,.3],mp:[7.55,4.25],obj:"HV-03"},
+ {t:11,s:10,p:4,sev:"MAJOR",msg:"Drawn as a close-up, but camera 5 is 4.0 m away at 55°: expected a medium shot",box:[.3,.1,.42,.8]},
+ {t:12,s:3,p:5,sev:"MAJOR",msg:"Suit patch missing on Mara's left shoulder (ref S4-01)",box:[.38,.16,.2,.34]},
+ {t:13,s:1,p:6,sev:"MAJOR",msg:"Line 218 (Ilo: “Seal's holding.”) has no pane"},
+ {t:15,s:2,p:6,sev:"MINOR",msg:"Right hand drawn with six fingers",box:[.6,.48,.13,.2]},
+ {t:17,s:9,p:7,sev:"BLOCKER",msg:"Ilo's route S4-07 → S4-08 passes through bulkhead W-12",box:[.62,.2,.26,.6],mp:[20,4.84],wall:"W-12"},
+ {t:19,s:10,p:8,sev:"MAJOR",msg:"Camera 9 is at eye level (1.5 m), but the pane is drawn from a low angle",box:[.06,.06,.88,.88]},
+ {t:21,s:11,p:9,sev:"MAJOR",msg:"Wall clock (manuscript p.41) missing from the Ops Room model",miss:1,mp:[29.82,1.05]},
+ {t:22,s:7,p:9,sev:"MAJOR",msg:"Cold read: unclear who opens the hatch",box:[.3,.3,.4,.45]},
+ {t:24,s:8,p:10,sev:"MINOR",msg:"Shot is 1.2 s but its line needs about 2.7 s",box:[.05,.82,.9,.14]}
+];
+let F=[],t=0,tm=null,view="pane",cur=0,follow=true,sel=null,nb=null,phase=2,ghost=false,room="all",hl=null,mode3="orbit",cut=true,REVS=[],act=0,A=null;
+const orbit={yaw:-1.85,pitch:.9,dist:40};
+const ago=ft=>{const d=Math.max(0,Math.round((t-ft)*.6));return d<2?"now":d+"s ago"};
+const av=(s,cls="")=>`<div class="av ${cls}" style="background:${s.c}22;color:${s.c}">${s.i}</div>`;
+
+/* ---------- pane drawing (stand-in for the uploaded board art) ---------- */
+function paneSvg(i,big){
+  const p=PANE[i],s=el("svg",big?{viewBox:"0 0 400 240"}:{viewBox:"0 0 400 240",width:"100%"}),ink="#2c2f36",soft="#9aa0ab";
+  s.append(el("rect",{width:400,height:240,fill:"#efece4"}));
+  const vx=200+p.off*2,vy=96;
+  [[0,0],[400,0],[0,240],[400,240]].forEach(([x,y])=>s.append(el("line",{x1:x,y1:y,x2:vx+(x?60:-60),y2:vy+(y?50:-40),stroke:soft,"stroke-width":1.2})));
+  s.append(el("rect",{x:vx-60,y:vy-40,width:120,height:90,fill:"none",stroke:soft,"stroke-width":1.2}));
+  const dx=p.door==0?40:p.door==1?290:150;
+  s.append(el("rect",{x:dx,y:62,width:58,height:118,rx:4,fill:"none",stroke:ink,"stroke-width":2.2}),el("circle",{cx:dx+29,cy:120,r:9,fill:"none",stroke:ink,"stroke-width":2}));
+  const fig=(x,y,sc)=>{const g=el("g",{transform:`translate(${x} ${y}) scale(${sc})`,fill:"none",stroke:ink,"stroke-width":2.4,"stroke-linecap":"round","stroke-linejoin":"round"});
+    g.append(el("circle",{cx:0,cy:0,r:14}),el("path",{d:"M-16 22 Q0 14 16 22 L13 78 L-13 78 Z"}),el("path",{d:"M-16 26 L-26 60 M16 26 L26 60 M-8 78 L-10 118 M8 78 L10 118"}));return g};
+  s.append(fig(150+p.off,70,.95),fig(250+p.f2/3,76,.88),el("line",{x1:0,y1:212,x2:400,y2:212,stroke:soft,"stroke-width":1}));
+  if(big)F.filter(f=>f.p==i&&f.box).forEach(f=>{const [x,y,w2,h]=f.box.map((v,j)=>v*(j%2?240:400)),dim=sel!=null&&sel!==f.s;
+    s.append(el("rect",{x,y,width:w2,height:h,class:"vbox"+(f===nb?" new":"")+(dim?" dim":"")}));
+    if(!dim){const lab=f.sev+" · "+S[f.s].role,lw=lab.length*6.3+14,lx=Math.min(x,400-lw-2),ly=y>22?y-22:Math.min(y+h+4,220);
+      s.append(el("g",{class:"vlbl"},[el("rect",{x:lx,y:ly,width:lw,height:18,rx:5}),txt(lab,{x:lx+7,y:ly+12.5})]))}});
+  return s}
+
+/* ---------- 2D map ---------- */
+function map2d(small){
+  let vb="-1 -1.4 32 16.8";if(!small&&room!="all"){const r=ROOMS.find(r=>r.id==room);vb=`${r.x-1.5} ${r.y-1.5} ${r.w+3} ${r.h+3}`}
+  const m=el("svg",{viewBox:vb});
+  m.append(el("defs",{},[el("pattern",{id:"gp"+(small?0:1),width:1,height:1,patternUnits:"userSpaceOnUse"},[el("path",{d:"M1 0H0V1",fill:"none",stroke:"rgba(255,255,255,.04)","stroke-width":.03})])]));
+  m.append(el("rect",{x:-5,y:-5,width:60,height:30,fill:`url(#gp${small?0:1})`}));
+  ROOMS.forEach(r=>{m.append(el("rect",{x:r.x,y:r.y,width:r.w,height:r.h,fill:room==r.id?"rgba(139,156,255,.07)":"rgba(255,255,255,.03)"}));
+    m.append(txt(r.name.toUpperCase(),{x:r.x+.35,y:r.y+.7,fill:"#6b7282","font-size":small?.55:.42,"font-weight":700,"letter-spacing":".06"}))});
+  const wallBad=new Set(F.filter(f=>f.wall).map(f=>f.wall));
+  WALLS.forEach(([id,x1,y1,x2,y2])=>m.append(el("line",{x1,y1,x2,y2,stroke:wallBad.has(id)?"#ff5a5f":"rgba(255,255,255,.55)","stroke-width":wallBad.has(id)?.22:.16,"stroke-linecap":"square"})));
+  DOORS.forEach(([id,k,x1,y1,x2,y2])=>{m.append(el("line",{x1,y1,x2,y2,stroke:"#f5b84b","stroke-width":.12,"stroke-dasharray":".25 .15"}));
+    if(!small)m.append(txt(id,{x:(x1+x2)/2+(x1==x2?.25:-.3),y:(y1+y2)/2+(x1==x2?.1:-.25),fill:"#f5b84b","font-size":.3,"font-weight":600}))});
+  const badObj=new Set(F.filter(f=>f.obj).map(f=>f.obj));
+  OBJ.forEach(o=>{const on=hl==o.id,bad=badObj.has(o.id);m.append(el("rect",{x:o.x,y:o.y,width:o.w,height:o.d,rx:.06,fill:on?"rgba(139,156,255,.35)":"rgba(255,255,255,.09)",stroke:bad?"#ff5a5f":on?"#8b9cff":"rgba(255,255,255,.3)","stroke-width":bad||on?.08:.03}));
+    if(!small)m.append(txt(o.id,{x:o.x+o.w/2,y:o.y+o.d/2+.1,fill:on?"#fff":"#a3a9b8","font-size":Math.min(.3,Math.max(.18,o.w*.3)),"text-anchor":"middle","font-weight":600}))});
+  if(F.some(f=>f.miss)){const o=MISSING;m.append(el("rect",{x:o.x-.1,y:o.y-.1,width:o.w+.2,height:o.d+.2,fill:"none",stroke:"#ff5a5f","stroke-width":.07,"stroke-dasharray":".15 .1"}));
+    if(!small)m.append(txt("CL-1 ?",{x:o.x-.2,y:o.y+o.d+.45,fill:"#ff5a5f","font-size":.28,"text-anchor":"end","font-weight":700}))}
+  const pl=pts=>pts.map(p=>p.join(",")).join(" ");
+  m.append(el("polyline",{points:pl(MR),fill:"none",stroke:"#5ec8ff","stroke-width":.07,"stroke-dasharray":".05 .25","stroke-linecap":"round"}),
+           el("polyline",{points:pl(IR),fill:"none",stroke:"#c38bff","stroke-width":.07,"stroke-dasharray":".05 .25","stroke-linecap":"round"}));
+  CAMS.forEach((c,i)=>{const on=i==cur,L=on?3.2:1,h=FOV/2,bad=F.some(f=>f.p==i);
+    const g=el("g",{opacity:on?1:.5,style:"cursor:pointer"});g.addEventListener("click",e=>{e.stopPropagation();cur=i;follow=false;render()});
+    g.append(el("path",{d:`M${c.x} ${c.y}L${c.x+L*Math.cos(c.yaw-h)} ${c.y+L*Math.sin(c.yaw-h)}A${L} ${L} 0 0 1 ${c.x+L*Math.cos(c.yaw+h)} ${c.y+L*Math.sin(c.yaw+h)}Z`,fill:on?"rgba(139,156,255,.18)":"none",stroke:bad?"#ff5a5f":on?"#8b9cff":"rgba(255,255,255,.35)","stroke-width":.04}));
+    g.append(el("circle",{cx:c.x,cy:c.y,r:on?.34:.26,fill:bad?"#ff5a5f":on?"#8b9cff":"#2a2d36",stroke:"#0a0b0f","stroke-width":.06}));
+    if(!small||on)g.append(txt(String(i+1),{x:c.x,y:c.y+.11,fill:"#fff","font-size":.3,"font-weight":700,"text-anchor":"middle"}));m.append(g)});
+  m.append(el("circle",{cx:MR[cur][0],cy:MR[cur][1],r:.28,fill:"#5ec8ff",stroke:"#0a0b0f","stroke-width":.06}),el("circle",{cx:IR[cur][0],cy:IR[cur][1],r:.28,fill:"#c38bff",stroke:"#0a0b0f","stroke-width":.06}));
+  if(!small){m.append(txt("Mara",{x:MR[cur][0]+.4,y:MR[cur][1]+.1,fill:"#5ec8ff","font-size":.3,"font-weight":600}),txt("Ilo",{x:IR[cur][0]+.4,y:IR[cur][1]+.1,fill:"#c38bff","font-size":.3,"font-weight":600}))}
+  F.filter(f=>f.mp).forEach(f=>m.append(el("rect",{x:f.mp[0]-.45,y:f.mp[1]-.45,width:.9,height:.9,rx:.15,class:"mpin"+(f===nb?" new":"")})));
+  if(!small){const sx=room=="all"?0:ROOMS.find(r=>r.id==room).x-1,sy=room=="all"?15:ROOMS.find(r=>r.id==room).y+ROOMS.find(r=>r.id==room).h+1.1;
+    m.append(el("line",{x1:sx,y1:sy,x2:sx+5,y2:sy,stroke:"#a3a9b8","stroke-width":.06}),el("line",{x1:sx,y1:sy-.15,x2:sx,y2:sy+.15,stroke:"#a3a9b8","stroke-width":.06}),el("line",{x1:sx+5,y1:sy-.15,x2:sx+5,y2:sy+.15,stroke:"#a3a9b8","stroke-width":.06}),txt("5 m",{x:sx+5.3,y:sy+.12,fill:"#a3a9b8","font-size":.32}))}
+  return m}
+
+/* ---------- 3D renderer (canvas, painter's algorithm) ---------- */
+const CL={floor:[205,200,190],floor2:[198,193,183],wall:[232,228,220],obj:[178,171,158],bad:[255,110,110],mara:[94,200,255],ilo:[195,139,255]};
+function boxQ(q,x,y,z,w,d,h,col){const P=(a,b,c)=>W3(a,b,c);
+  q.push({p:[P(x,y,z+h),P(x+w,y,z+h),P(x+w,y+d,z+h),P(x,y+d,z+h)],c:col,s:1,e:1},{p:[P(x,y,z),P(x+w,y,z),P(x+w,y,z+h),P(x,y,z+h)],c:col,s:.66,e:1},
+   {p:[P(x,y+d,z),P(x+w,y+d,z),P(x+w,y+d,z+h),P(x,y+d,z+h)],c:col,s:.82,e:1},{p:[P(x,y,z),P(x,y+d,z),P(x,y+d,z+h),P(x,y,z+h)],c:col,s:.72,e:1},
+   {p:[P(x+w,y,z),P(x+w,y+d,z),P(x+w,y+d,z+h),P(x+w,y,z+h)],c:col,s:.9,e:1})}
+function scene(wallH){const q=[];
+  ROOMS.forEach(r=>{for(let i=0;i<r.w;i++)for(let j=0;j<r.h;j++)q.push({p:[W3(r.x+i,r.y+j,0),W3(r.x+i+1,r.y+j,0),W3(r.x+i+1,r.y+j+1,0),W3(r.x+i,r.y+j+1,0)],c:(i+j)%2?CL.floor:CL.floor2,s:1})});
+  WALLS.forEach(([id,x1,y1,x2,y2])=>{const L=Math.hypot(x2-x1,y2-y1),n=Math.ceil(L),bad=F.some(f=>f.wall==id);
+    for(let k=0;k<n;k++){const a=k/n,b=(k+1)/n,ax=x1+(x2-x1)*a,ay=y1+(y2-y1)*a,bx=x1+(x2-x1)*b,by=y1+(y2-y1)*b;
+      q.push({p:[W3(ax,ay,0),W3(bx,by,0),W3(bx,by,wallH),W3(ax,ay,wallH)],c:bad?CL.bad:CL.wall,s:x1==x2?.86:.74,e:1})}});
+  const badObj=new Set(F.filter(f=>f.obj).map(f=>f.obj));
+  OBJ.forEach(o=>boxQ(q,o.x,o.y,0,o.w,o.d,o.h,badObj.has(o.id)||hl==o.id?CL.bad:CL.obj));
+  [[MR[cur],CL.mara],[IR[cur],CL.ilo]].forEach(([p,c])=>{boxQ(q,p[0]-.22,p[1]-.15,0,.44,.3,1.42,c);boxQ(q,p[0]-.13,p[1]-.13,1.48,.26,.26,.27,c)});
+  return q}
+function lookAt(e,t){const f=norm(sub(t,e)),r=norm(cross(f,[0,0,1])),u=cross(r,f);return{e,f,r,u}}
+function proj(cam,W,H,fov,p){const d=sub(p,cam.e),z=dot(d,cam.f),fl=(W/2)/Math.tan(fov/2);return[W/2+fl*dot(d,cam.r)/z,H/2-fl*dot(d,cam.u)/z,z]}
+function paneCam(i){const c=CAMS[i];return lookAt(W3(c.x,c.y,1.5),W3(c.mx,c.my,1.5-.1*c.dist))}
+function orbitCam(){const T=W3(15,7,0),cp=Math.cos(orbit.pitch);return lookAt(add(T,mul([cp*Math.cos(orbit.yaw),cp*Math.sin(orbit.yaw),Math.sin(orbit.pitch)],orbit.dist)),T)}
+function draw3d(cv,W,H,cam,fov,opt={}){
+  const dpr=window.devicePixelRatio||1;cv.width=W*dpr;cv.height=H*dpr;const g=cv.getContext("2d");g.setTransform(dpr,0,0,dpr,0,0);
+  g.fillStyle=opt.bg||"#d9d5cc";g.fillRect(0,0,W,H);
+  const q=scene(opt.wallH||2.6),out=[];
+  for(const f of q){const pp=f.p.map(p=>proj(cam,W,H,fov,p));if(pp.some(p=>p[2]<.08))continue;out.push({pp,z:pp.reduce((a,p)=>a+p[2],0)/4,f})}
+  out.sort((a,b)=>b.z-a.z);
+  for(const o of out){const c=o.f.c.map(v=>Math.round(v*o.f.s*(opt.dark?.82:1)));g.beginPath();o.pp.forEach((p,k)=>k?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();
+    g.fillStyle=`rgb(${c})`;g.fill();g.strokeStyle=o.f.e?"rgba(40,42,50,.35)":`rgb(${c})`;g.lineWidth=o.f.e?.8:.6;g.stroke()}
+  if(opt.frustum!=null){const pc=paneCam(opt.frustum),tx=Math.tan(FOV/2),ty=tx*.6,L=3.2,cs=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,b])=>add(pc.e,mul(add(pc.f,add(mul(pc.r,a*tx),mul(pc.u,b*ty))),L)));
+    const e=proj(cam,W,H,fov,pc.e),P=cs.map(c=>proj(cam,W,H,fov,c));if(e[2]>.08&&P.every(p=>p[2]>.08)){g.strokeStyle="#8b9cff";g.lineWidth=1.6;g.fillStyle="rgba(139,156,255,.16)";
+      g.beginPath();P.forEach((p,k)=>k?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fill();g.stroke();P.forEach(p=>{g.beginPath();g.moveTo(e[0],e[1]);g.lineTo(p[0],p[1]);g.stroke()});
+      g.fillStyle="#8b9cff";g.beginPath();g.arc(e[0],e[1],5,0,7);g.fill();g.fillStyle="#fff";g.font="600 10px Inter,system-ui";g.textAlign="center";g.fillText(String(opt.frustum+1),e[0],e[1]+3.5)}}
+  if(opt.expect){g.setLineDash([5,4]);g.lineWidth=1.6;g.font="600 11px Inter,system-ui";g.textAlign="left";
+    [[MR[cur],"Mara","#2f8fd0"],[IR[cur],"Ilo","#8a4fd6"]].forEach(([p,n,c])=>{const cs=[];for(const dx of[-.22,.22])for(const dy of[-.15,.15])for(const z of[0,1.75])cs.push(W3(p[0]+dx,p[1]+dy,z));
+      const P=cs.map(c2=>proj(cam,W,H,fov,c2));if(P.some(p2=>p2[2]<.08))return;const xs=P.map(p2=>p2[0]),ys=P.map(p2=>p2[1]);const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+      if(x1<0||x0>W)return;g.strokeStyle=c;g.strokeRect(x0,y0,x1-x0,y1-y0);g.fillStyle=c;g.fillText(n+" · expected",Math.max(2,x0),Math.max(12,y0-4))});g.setLineDash([])}
+}
+
+/* ---------- page view ---------- */
+function pageSvg(){const pg=Math.floor(cur/6),s=el("svg",{viewBox:"0 0 800 760"});s.append(el("rect",{width:800,height:760,rx:12,fill:"#f6f4ee"}));
+  const R=[[24,24,370,220],[406,24,370,220],[24,262,470,230],[506,262,270,230],[24,510,300,226],[336,510,440,226]];
+  R.forEach((r,j)=>{const i=pg*6+j,[x,y,w,h]=r,inner=paneSvg(i,true);inner.setAttribute("x",x);inner.setAttribute("y",y);inner.setAttribute("width",w);inner.setAttribute("height",h);inner.setAttribute("preserveAspectRatio","none");
+    const g=el("g",{style:"cursor:pointer"});g.addEventListener("click",()=>{cur=i;follow=false;render()});g.append(inner,el("rect",{x,y,width:w,height:h,rx:4,fill:"none",stroke:i==cur?"#8b9cff":"#2c2f36","stroke-width":i==cur?5:2}),txt(PANE[i].id,{x:x+10,y:y+20,fill:"#5b606b","font-size":12,"font-weight":700}));s.append(g)});
+  return s}
+
+/* ---------- persistent 3D canvas with orbit controls ---------- */
+const cv3=document.createElement("canvas");cv3.className="cv3";let drag=null;
+cv3.addEventListener("pointerdown",e=>{if(mode3!="orbit")return;drag=[e.clientX,e.clientY,orbit.yaw,orbit.pitch];cv3.setPointerCapture(e.pointerId)});
+cv3.addEventListener("pointermove",e=>{if(!drag)return;orbit.yaw=drag[2]-(e.clientX-drag[0])*.008;orbit.pitch=Math.max(.15,Math.min(1.45,drag[3]+(e.clientY-drag[1])*.006));paint3d()});
+cv3.addEventListener("pointerup",()=>drag=null);
+cv3.addEventListener("wheel",e=>{if(mode3!="orbit")return;e.preventDefault();orbit.dist=Math.max(12,Math.min(55,orbit.dist*(e.deltaY>0?1.08:.93)));paint3d()},{passive:false});
+function paint3d(){const r=cv3.getBoundingClientRect();if(!r.width)return;
+  if(mode3=="orbit")draw3d(cv3,r.width,r.height,orbitCam(),45*Math.PI/180,{bg:"#101218",wallH:cut?1:2.6,frustum:cur,dark:1});
+  else{draw3d(cv3,r.width,r.height,paneCam(cur),FOV,{expect:1})}}
+
+/* ---------- reviewer views ---------- */
+const K=(c,s)=>`<span class="k ${c}">${s}</span>`;
+const reached=(k,i)=>S[k].done[i]=="o"||S[k].done[i]=="x";
+const checking=(k,i)=>S[k].done[i]=="w";
+const hasF=(k,p)=>F.some(f=>f.s==k&&f.p==p);
+const lensPane=k=>S[k].pane!=null?S[k].pane:cur;
+const stat=(k,i,bad,okTxt="✓",badTxt="Problem")=>bad?K("bad",badTxt):reached(k,i)?K("ok",okTxt):checking(k,i)?K("warn","Checking"):K("pend","—");
+const roomOf=([x,y])=>ROOMS.find(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h);
+const FIG=i=>{const p=PANE[i];return[{x:150+p.off,y:70,s:.95},{x:250+p.f2/3,y:76,s:.88}]};
+function cropSvg(i,vb,boxes){const s=paneSvg(i,!!boxes);if(!boxes)s.removeAttribute("width");s.setAttribute("viewBox",vb.join(" "));return s.outerHTML}
+function charBox(cam,p,W,H){const cs=[];for(const dx of[-.22,.22])for(const dy of[-.15,.15])for(const z of[0,1.75])cs.push(W3(p[0]+dx,p[1]+dy,z));
+  const P=cs.map(c=>proj(cam,W,H,FOV,c));if(P.some(q=>q[2]<.08))return null;const xs=P.map(q=>q[0]),ys=P.map(q=>q[1]);return[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]}
+function expShot(i){const cam=paneCam(i);let fr=0;[MR[i],IR[i]].forEach(p=>{const b=charBox(cam,p,400,240);if(b)fr=Math.max(fr,(b[3]-b[1])/240)});return fr>=1.6?"CU":fr>=1.1?"MCU":fr>=.72?"MS":"WS"}
+const SHOT_EXP=PANE.map((_,i)=>expShot(i)),SHOT0=SHOT_EXP.slice();SHOT0[4]="CU";let SHOT=SHOT0;
+const ANG=PANE.map(()=>"Eye level");ANG[8]="Low angle";
+function sideOf(i){const ax=IR[i][0]-MR[i][0],ay=IR[i][1]-MR[i][1],cx=CAMS[i].x-MR[i][0],cy=CAMS[i].y-MR[i][1];return Math.sign(ax*cy-ay*cx)}
+function segHit(a,b){const o=(p,q,r)=>Math.sign((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]));
+  for(const [id,x1,y1,x2,y2] of WALLS){const c=[x1,y1],d=[x2,y2];if(o(a,b,c)*o(a,b,d)<0&&o(c,d,a)*o(c,d,b)<0)return id}return null}
+const LINES=[[201,"Mara","Pressure is dropping.",0],[203,"Ilo","I see it. Hold the hatch.",1],[205,"Mara","Valve first.",2],[207,"SYSTEM","Seal breach: Airlock A.",3],[209,"Ilo","Go, go!",3],
+  [211,"Mara","It won't turn.",4],[212,"Ilo","Use the wrench.",4],[214,"Mara","Got it.",5],[216,"Mara","Corridor's clear.",6],[218,"Ilo","Seal's holding.",null],
+  [220,"Mara","Ops, do you read?",7],[222,"SYSTEM","Pressure restored.",8],[224,"Ilo","We made it. All of us, alive.",10],[226,"Mara","Not yet.",11]];
+const lineLen=s=>.35*s.split(/\s+/).length+.6;
+const DUR=[3,3,2,3.6,3.6,3,2.6,2.4,2.4,3.2,1.2,2.8];
+const SFX=[[0,.3,"Hiss"],[3,.1,"Alarm"],[4,1.2,"Clank"],[6,.4,"Door"],[8,.5,"Beep"]],MUSIC=[["Tension",0,7],["Release",8,11]];
+const BEATS=[["Pressure drops","p.38 ¶1",[0]],["Ilo spots the breach","p.38 ¶3",[1]],["Mara goes for the valve","p.38 ¶5",[2,3]],["Alarm: seal breach","p.39 ¶1",[3]],["Valve sticks; the wrench","p.39 ¶3",[4,5]],["Into the corridor","p.39 ¶6",[6]],
+  ["The seal holds","p.40 ¶1",[7]],["Calling Ops","p.40 ¶2",[7]],["Entering Ops","p.40 ¶4",[8]],["Pressure restored","p.41 ¶1",[8,9]],["Relief","p.41 ¶3",[10]],["“Not yet” — the hook","p.42 ¶1",[11]]];
+const COLD=[["Mara notices the pressure dropping","A woman in an airlock looks at a gauge, worried"],["Ilo sees the breach and tells Mara to hold the hatch","A second crew member points at the hatch"],["Mara goes for the valve","She moves to a valve on the wall"],["Alarm: seal breach","An alarm goes off; red light"],
+  ["The valve sticks; Ilo hands her a wrench","She forces the valve with a tool"],["They move into the corridor","They hurry down a corridor"],["Ilo seals the hatch behind them","The hatch is shown closed"],["Mara calls Ops on the radio","She talks into her wrist"],
+  ["They enter the Ops room","They reach a control room"],["Ilo opens the inner hatch while Mara holds the valve","Someone opens a hatch — unclear who"],["Relief: they made it","They relax"],["Mara says “Not yet” — something is still wrong","She looks back, uneasy"]];
+const ROUTE={1:[1,8,6],2:[2,3],3:[3,2],4:[4,9],5:[5,10,9],6:[6],7:[7,6],8:[8],9:[9,4,11],10:[10,5],11:[11,9]};
+function lanes(rows,lp){let h=`<div class="lanes"><span></span>${PANE.map((_,i)=>`<span class="hd ${i==lp?"on":""}">${i+1}</span>`).join("")}`;
+  rows.forEach(([lb,cells])=>{h+=`<span class="lb">${lb}</span>`+cells.map(c=>`<span class="c" style="${c.bg?`background:${c.bg};`:""}${c.fg?`color:${c.fg};`:""}">${c.t||""}</span>`).join("")});return h+"</div>"}
+function lensHead(k,desc){const s=S[k],cls=s.st=="live"?"live":s.st=="ok"?"ok":s.st=="bad"?"bad":"";
+  const st=s.st=="queued"?K("pend","Queued"):s.st=="live"&&s.pane!=null?K("warn","On "+PANE[s.pane].id):s.f?K("bad",s.f+" finding"+(s.f>1?"s":"")):s.st=="ok"?K("ok","Clear"):K("warn","Running");
+  return `<div class="lhead"><button class="back" id="lback">← Overview</button>${av(s,cls)}<div><b style="font-size:14px">${s.role}</b><p>${desc}</p></div><span style="margin-left:auto;display:flex;gap:6px;align-items:center">${st}<button class="back">Open session ↗</button></span></div>`}
+
+const LENS={
+0:()=>{const fs=F.slice();let h=lensHead(0,"Runs the flow: freezes revisions, batches changes, starts every reviewer on each change")+changeCard();
+  h+=`<div class="kv"><div><b>${A?A.name.replace(" · full pass",""):"Round 1"}</b><span>${PHASES[phase]}</span></div><div><b>${S.filter(s=>s.st=="live").length-(S[0].st=="live"?1:0)}</b><span>Reviewers running</span></div><div><b>${fs.length}</b><span>Open findings</span></div><div><b>${A?A.pills.map(p=>p.split(" ")[1]).join(" · "):"r12 · r7"}</b><span>Storyboard · environment</span></div></div>`;
+  h+=`<div class="lc"><h3>Reviewer sessions<span>${S.length-1} sessions</span></h3><table class="tb"><tr><th>Session</th><th>Model</th><th>Panes</th><th>Findings</th><th>Status</th></tr>${S.slice(1).map(s=>`<tr><td>${s.role}</td><td style="color:var(--t3)">${s.model}</td><td>${s.done.filter(d=>d=="o"||d=="x").length}/${s.done.filter(d=>d!="na").length}</td><td>${s.f||"—"}</td><td>${s.st=="queued"?K("pend","Queued"):s.st=="live"?K("warn",s.pane!=null?"On "+PANE[s.pane].id:"Running"):s.f?K("bad","Findings"):K("ok","Clear")}</td></tr>`).join("")}</table></div>`;
+  h+=`<div class="lc"><h3>Findings ledger<span>stable IDs across rounds</span></h3>${fs.length?`<table class="tb"><tr><th>ID</th><th>Severity</th><th>Pane</th><th>Reviewer</th><th>Finding</th><th>Status</th></tr>${fs.map((f,j)=>`<tr><td><code>SB-F${String(j+1).padStart(3,"0")}</code></td><td><span class="sev ${f.sev}">${f.sev}</span></td><td>${PANE[f.p].id}</td><td>${S[f.s].role}</td><td style="color:var(--t2)">${f.msg}</td><td>${K("warn","open")}</td></tr>`).join("")}</table>`:`<p style="color:var(--t3)">No findings yet.</p>`}</div>`;
+  h+=`<div class="lc"><h3>Change reviews<span>every change gets all 11 reviewers on the changed panes ± 1</span></h3>${REVS.map(R=>`<div style="display:flex;gap:10px;align-items:center;margin:5px 0"><b style="font-weight:550;width:150px">${R.name}</b><span style="color:var(--t2);flex:1">${scopeLabel(R)}</span>${R.state=="done"?K(R.F.length?"bad":"ok",R.F.length+" findings"):R.state=="batching"?K("warn","Batching"):K("warn","Running")}</div>`).join("")||`<p style="color:var(--t3)">No reviews yet.</p>`}<p style="font-size:11.5px;color:var(--t3);margin-top:6px">Changes that arrive within the batching window join the same review. A newer change to the same panes cancels a review still running on the older version.</p></div>`;return h},
+1:()=>{let h=lensHead(1,"Every manuscript line mapped to its pane: wording, speaker and order");const missF=hasF(1,6);
+  h+=`<div class="lc"><h3>Script → panes<span>${LINES.length} lines · p.38–42</span></h3><table class="tb"><tr><th>Line</th><th>Speaker</th><th>Text</th><th>Pane</th><th>Status</th></tr>${LINES.map(([n,sp,tx,p])=>{const on=p!=null&&S[1].pane==p;
+    const st=p==null?(missF?K("bad","No pane"):reached(1,6)||checking(1,6)?K("warn","Searching"):K("pend","—")):stat(1,p,false,"Matched");
+    return `<tr class="${on?"on":""}"><td><code>${n}</code></td><td style="color:${sp=="Mara"?"#5ec8ff":sp=="Ilo"?"#c38bff":"var(--amb)"}">${sp}</td><td>${tx}</td><td>${p==null?"—":PANE[p].id}</td><td>${st}</td></tr>`}).join("")}</table></div>`;return h},
+2:()=>{const lp=lensPane(2),[f1]=FIG(lp),s=f1.s;let h=lensHead(2,"Hands, joints, posture and suit seals, pane by pane");
+  const bad6=hasF(2,lp)&&lp==6;const crops=[["Face",[f1.x-40,f1.y-30,80,60]],["Left hand",[f1.x-26*s-32,f1.y+60*s-24,64,48]],["Right hand",[f1.x+26*s-32,f1.y+60*s-24,64,48]],["Feet",[f1.x-48,f1.y+88*s,96,72]]];
+  h+=`<div class="g2"><div class="lc"><h3>${PANE[lp].id} · pose overlay<span>joints traced by the session</span></h3><div class="crop" id="anBig"></div></div><div class="lc"><h3>Close-ups · Mara<span>${reached(2,lp)?"checked":checking(2,lp)?"checking…":"not reached"}</span></h3><div class="g2">${crops.map(([n,vb])=>{const b=bad6&&n=="Right hand";return `<div class="crop ${b?"bad":""}">${cropSvg(lp,vb)}<b>${n}</b><i>${b?K("bad","6 fingers"):reached(2,lp)?K("ok","✓"):checking(2,lp)?K("warn","…"):""}</i></div>`}).join("")}</div></div></div>`;
+  h+=`<div class="lc"><h3>All panes</h3><div class="g6">${PANE.map((p,i)=>`<div class="crop ${hasF(2,i)?"bad":i==lp?"on":""}">${cropSvg(i,[0,0,400,240])}<b>${p.id}</b><i>${stat(2,i,hasF(2,i),"✓","!")}</i></div>`).join("")}</div></div>`;
+  return h},
+3:()=>{const lp=lensPane(3);let h=lensHead(3,"Each character against the reference sheet and their last appearance");
+  const ref=(n,c,notes)=>`<div style="display:flex;gap:12px"><svg viewBox="-40 -24 80 150" width="70"><g fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"><circle cx="0" cy="0" r="14"/><path d="M-16 22 Q0 14 16 22 L13 78 L-13 78 Z"/><path d="M-16 26 L-26 60 M16 26 L26 60 M-8 78 L-10 118 M8 78 L10 118"/></g>${n=="Mara"?`<circle cx="-11" cy="30" r="5" fill="#ff5a5f"/>`:`<rect x="-10" y="-6" width="20" height="6" rx="2" fill="${c}"/>`}</svg><div><b>${n}</b><ul style="margin:6px 0 0 16px;padding:0;color:var(--t2);font-size:11.5px;line-height:1.7">${notes.map(x=>`<li>${x}</li>`).join("")}</ul></div></div>`;
+  h+=`<div class="g2"><div class="lc"><h3>Reference · Mara<span>sheet CH-01 r3</span></h3>${ref("Mara","#5ec8ff",["Red patch, left shoulder","Scuffed right knee","Holds the wrench from S4-05"])}</div><div class="lc"><h3>Reference · Ilo<span>sheet CH-02 r2</span></h3>${ref("Ilo","#c38bff",["Visor up","Taller than Mara by 12 cm","No gloves"])}</div></div>`;
+  [0,1].forEach(c=>{const nm=c?"Ilo":"Mara";h+=`<div class="lc"><h3>${nm} in every pane</h3><div class="g12">${PANE.map((p,i)=>{const f=FIG(i)[c],b=c==0&&hasF(3,i);return `<div class="crop ${b?"bad":i==lp?"on":""}">${cropSvg(i,[f.x-36*f.s,f.y-22*f.s,72*f.s,150*f.s])}<b>${i+1}</b><i>${stat(3,i,b,"✓","!")}</i></div>`}).join("")}</div></div>`});
+  const G="rgba(55,211,154,.35)",R="rgba(255,90,95,.6)";
+  h+=`<div class="lc"><h3>State timeline<span>a state may only change when the story causes it</span></h3>${lanes([["Mara · shoulder patch",PANE.map((_,i)=>({t:hasF(3,i)?"missing":"",bg:hasF(3,i)?R:reached(3,i)?G:""}))],["Mara · holds wrench",PANE.map((_,i)=>({t:i==4?"picks up":"",bg:i>=4?"rgba(139,156,255,.35)":""}))],["Ilo · visor",PANE.map(()=>({t:"up",bg:"rgba(255,255,255,.06)"}))]],lp)}</div>`;return h},
+4:()=>{const lp=lensPane(4),rm=roomOf(MR[lp]);let prev=-1;for(let j=lp-1;j>=0;j--)if(roomOf(MR[j])===rm){prev=j;break}
+  let h=lensHead(4,"Set geography, fixtures and set states compared with the previous pane in the same room");
+  h+=`<div class="g2"><div class="lc"><h3>${prev>=0?"Before · "+PANE[prev].id:"Before"}<span>${rm.name}</span></h3>${prev>=0?`<div class="crop">${cropSvg(prev,[0,0,400,240])}</div>`:`<p style="color:var(--t3);padding:40px 0;text-align:center">First pane in ${rm.name}</p>`}</div><div class="lc"><h3>Now · ${PANE[lp].id}<span>${stat(4,lp,false,"Consistent")}</span></h3><div class="crop on">${cropSvg(lp,[0,0,400,240])}</div></div></div>`;
+  const st=(a,b,c)=>i=>i<a?b:c;
+  h+=`<div class="lc"><h3>Set states<span>each change is checked against the beat that causes it</span></h3>${lanes([["Hatch D-2",PANE.map((_,i)=>({t:i<2?"closed":i==2?"opening":"open",bg:i==2?"rgba(245,184,75,.35)":"rgba(255,255,255,.06)"}))],["Lighting",PANE.map((_,i)=>({t:i>=3&&i<=7?"alert":"normal",bg:i>=3&&i<=7?"rgba(255,90,95,.25)":"rgba(255,255,255,.06)"}))],["Valve HV-03",PANE.map((_,i)=>({t:i<5?"closed":"open",bg:i==5?"rgba(245,184,75,.35)":"rgba(255,255,255,.06)"}))],["Checked",PANE.map((_,i)=>({t:reached(4,i)?"✓":checking(4,i)?"…":"",bg:reached(4,i)?"rgba(55,211,154,.3)":""}))]],lp)}
+  <p style="font-size:11.5px;color:var(--t3);margin-top:8px">Hatch opens at S4-03 (beat: “Mara goes for the valve”) · lights go to alert at S4-04 (beat: “Alarm”) · valve opens at S4-06 (beat: “the wrench”).</p></div>`;return h},
+5:()=>{let h=lensHead(5,"The 180° line, eyelines and shot-size progression at every cut, worked out from the cameras in the environment model");
+  h+=`<div class="lc"><h3>Shot sizes<span>drawn</span></h3>${lanes([["Shot size",PANE.map((_,i)=>({t:SHOT[i],bg:"rgba(255,255,255,.06)"}))],["Screen side",PANE.map((_,i)=>({t:sideOf(i)>0?"Mara L":"Mara R",bg:i&&sideOf(i)!=sideOf(i-1)&&reached(5,i)?"rgba(255,90,95,.5)":"rgba(255,255,255,.04)"}))]],S[5].pane)}</div>`;
+  h+=`<div class="lc"><h3>Every cut on the plan<span>blue = this camera · grey = previous camera · line = axis between Mara and Ilo</span></h3><div class="g4">`;
+  for(let i=1;i<N;i++){const cr=sideOf(i)!=sideOf(i-1),bad=cr&&(reached(5,i)||hasF(5,i)),mx=(MR[i][0]+IR[i][0])/2,my=(MR[i][1]+IR[i][1])/2,sc=11,X=x=>70+(x-mx)*sc,Y=y=>45+(y-my)*sc;
+    const ax=IR[i][0]-MR[i][0],ay=IR[i][1]-MR[i][1],al=Math.hypot(ax,ay),ux=ax/al,uy=ay/al;const cam=(c,col)=>`<line x1="${X(c.x)}" y1="${Y(c.y)}" x2="${X(c.x+Math.cos(c.yaw)*1.2)}" y2="${Y(c.y+Math.sin(c.yaw)*1.2)}" stroke="${col}" stroke-width="2"/><circle cx="${X(c.x)}" cy="${Y(c.y)}" r="4" fill="${col}"/>`;
+    h+=`<div class="cut ${bad?"bad":""}"><div class="t"><span>${PANE[i-1].id} → ${PANE[i].id}</span>${bad?K("bad","Crosses line"):reached(5,i)?K("ok","✓"):checking(5,i)?K("warn","…"):K("pend","—")}</div><svg viewBox="0 0 140 90"><rect width="140" height="90" rx="6" fill="rgba(255,255,255,.03)"/><line x1="${X(MR[i][0]-ux*6)}" y1="${Y(MR[i][1]-uy*6)}" x2="${X(MR[i][0]+ux*7)}" y2="${Y(MR[i][1]+uy*7)}" stroke="${bad?"#ff5a5f":"rgba(255,255,255,.35)"}" stroke-dasharray="3 3"/>${cam(CAMS[i-1],"#6b7282")}${cam(CAMS[i],"#8b9cff")}<circle cx="${X(MR[i][0])}" cy="${Y(MR[i][1])}" r="4" fill="#5ec8ff"/><circle cx="${X(IR[i][0])}" cy="${Y(IR[i][1])}" r="4" fill="#c38bff"/></svg><div class="t" style="margin:4px 0 0"><span>${SHOT[i-1]} → ${SHOT[i]}</span><span style="color:var(--t3)">cams ${i} → ${i+1}</span></div></div>`}
+  return h+`</div></div>`},
+6:()=>{let h=lensHead(6,"Every manuscript beat accounted for in the panes, plus board format checks");
+  h+=`<div class="lc"><h3>Beats → panes<span>${BEATS.length} beats · chapter 4</span></h3>${lanes(BEATS.map(([b,ref,ps])=>[`${b}`,PANE.map((_,i)=>({t:ps.includes(i)?(reached(6,i)?"✓":"•"):"",bg:ps.includes(i)?(reached(6,i)?"rgba(55,211,154,.35)":"rgba(139,156,255,.25)"):""}))]),S[6].pane)}</div>`;
+  const fmt=[["Shot numbers unique and in order",3],["Scene and sequence headers",5],["Transition marks",7],["Camera-move and action arrows",9],["Aspect ratio 2.39:1 and safe areas",11],["Board index matches the boards",11]];
+  h+=`<div class="lc"><h3>Format checklist</h3><table class="tb">${fmt.map(([n,at])=>`<tr><td>${n}</td><td style="text-align:right">${S[6].done.filter(d=>d=="o").length>at?K("ok","✓"):S[6].st=="live"?K("warn","Checking"):S[6].st=="ok"?K("ok","✓"):K("pend","—")}</td></tr>`).join("")}</table></div>`;return h},
+7:()=>{let h=lensHead(7,"Reads only the boards, never the script, then compares its summary with the manuscript");
+  h+=`<div class="lc"><h3>Summary vs manuscript<span>the summary is written before the comparison</span></h3><table class="tb"><tr><th>Pane</th><th>Manuscript beat</th><th>Cold reader's summary (boards only)</th><th>Match</th></tr>${COLD.map(([m,c],i)=>{const r=reached(7,i)||hasF(7,i);
+    return `<tr class="${S[7].pane==i?"on":""}"><td>${PANE[i].id}</td><td style="color:var(--t2)">${m}</td><td>${r||checking(7,i)?c:"<span style='color:var(--t3)'>…</span>"}</td><td>${hasF(7,i)?K("bad","Unclear"):i==6&&r?K("warn","Partial"):stat(7,i,false,"Match")}</td></tr>`}).join("")}</table></div>`;return h},
+8:()=>{let h=lensHead(8,"Shot lengths against dialogue, sound effects and music on the animatic timeline");
+  const sc=30,st=[];let acc=0;DUR.forEach(d=>{st.push(acc);acc+=d});const Wt=acc*sc+20,prog=S[8].done.filter(d=>d=="o"||d=="x").length;const ph=prog>=N?acc:(st[Math.min(prog,N-1)]+(S[8].st=="live"?DUR[Math.min(prog,N-1)]*.5:0));
+  let sv=`<svg viewBox="0 0 ${Wt} 190" width="${Wt}" height="190" style="display:block">`;const lane=(y,n)=>sv+=`<text x="0" y="${y-6}" fill="#6b7282" font-size="10" font-weight="600">${n}</text>`;
+  lane(18,"SHOTS");DUR.forEach((d,i)=>{sv+=`<rect x="${st[i]*sc}" y="18" width="${d*sc-3}" height="30" rx="5" fill="${i==S[8].pane?"rgba(139,156,255,.35)":"rgba(255,255,255,.07)"}"/><text x="${st[i]*sc+5}" y="31" fill="#eceef4" font-size="10" font-weight="600">${PANE[i].id}</text><text x="${st[i]*sc+5}" y="43" fill="#a3a9b8" font-size="9.5">${d.toFixed(1)} s</text>`});
+  lane(72,"DIALOGUE");const used=Array(N).fill(0);LINES.forEach(([n,sp,tx,p])=>{if(p==null)return;const L=lineLen(tx),x0=st[p]+.15+used[p];used[p]+=L;const over=x0+L>st[p]+DUR[p]+.01;const bad=over&&(hasF(8,p)||reached(8,p));
+    sv+=`<rect x="${x0*sc}" y="72" width="${L*sc}" height="22" rx="5" fill="${bad?"rgba(255,90,95,.55)":sp=="Mara"?"rgba(94,200,255,.35)":sp=="Ilo"?"rgba(195,139,255,.35)":"rgba(245,184,75,.3)"}" ${bad?'stroke="#ff5a5f"':""}/><text x="${x0*sc+4}" y="87" fill="#eceef4" font-size="9.5">${tx.length>18?tx.slice(0,17)+"…":tx}</text>`});
+  lane(118,"SFX");SFX.forEach(([p,o,n])=>{const x=(st[p]+o)*sc;sv+=`<path d="M${x} 118 l6 8 l-6 8 l-6 -8z" fill="#f5b84b"/><text x="${x+9}" y="130" fill="#a3a9b8" font-size="9.5">${n}</text>`});
+  lane(156,"MUSIC");MUSIC.forEach(([n,a,b])=>{sv+=`<rect x="${st[a]*sc}" y="156" width="${(st[b]+DUR[b]-st[a])*sc-3}" height="18" rx="5" fill="rgba(55,211,154,.2)"/><text x="${st[a]*sc+5}" y="168" fill="#37d39a" font-size="9.5" font-weight="600">${n}</text>`});
+  sv+=`<line x1="${ph*sc}" y1="10" x2="${ph*sc}" y2="184" stroke="#8b9cff" stroke-width="2"/></svg>`;
+  h+=`<div class="lc"><h3>Animatic timeline<span>total ${acc.toFixed(1)} s · target 30 s</span></h3><div style="overflow-x:auto" id="tsScroll">${sv}</div></div>`;
+  h+=`<div class="lc"><h3>Shots that are too short</h3><table class="tb"><tr><th>Pane</th><th>Shot</th><th>Dialogue needs</th><th>Status</th></tr>${PANE.map((p,i)=>{const need=LINES.filter(l=>l[3]==i).reduce((a,l)=>a+lineLen(l[2]),0);return need?`<tr><td>${p.id}</td><td>${DUR[i].toFixed(1)} s</td><td>${(need+.15).toFixed(1)} s</td><td>${stat(8,i,need+.15>DUR[i]&&(reached(8,i)||hasF(8,i)),"Fits","Too short")}</td></tr>`:""}).join("")}</table></div>`;return h},
+9:()=>{const lp=lensPane(9);let h=lensHead(9,"Routes, positions and sightlines checked on the 2D plan, pane by pane");
+  const rm=roomOf(MR[lp]),c=CAMS[lp],camRoom=roomOf([c.x,c.y]);const rows=[];
+  if(lp>0){const a=segHit(MR[lp-1],MR[lp]),b=segHit(IR[lp-1],IR[lp]);rows.push([`Mara's route ${PANE[lp-1].id} → ${PANE[lp].id}`,a?"Crosses "+a:"Clear of walls",!!a],[`Ilo's route ${PANE[lp-1].id} → ${PANE[lp].id}`,b?"Crosses "+b:"Clear of walls",!!b])}
+  const sl=segHit(MR[lp],IR[lp]);rows.push(["Sightline Mara ↔ Ilo",sl?"Blocked by "+sl:"Clear",!!sl],[`Camera ${lp+1} position`,camRoom?"Inside "+camRoom.name:"Outside the set",!camRoom],["Objects in pane match the plan",lp==3?"HV-03 on the wrong side of D-2":"Match",lp==3]);
+  h+=`<div class="g2" style="grid-template-columns:1.4fr 1fr"><div class="lc"><h3>Plan at ${PANE[lp].id}<span>${rm.name}</span></h3><div id="geoMap"></div></div><div class="lc"><h3>Checks for ${PANE[lp].id}<span>computed from the plan</span></h3><table class="tb">${rows.map(([n,v,b])=>`<tr><td>${n}<div style="font-size:11px;color:var(--t3)">${v}</div></td><td style="text-align:right">${b&&(reached(9,lp)||hasF(9,lp))?K("bad","Violation"):stat(9,lp,false,"✓")}</td></tr>`).join("")}</table></div></div>`;
+  h+=`<div class="lc"><h3>All panes</h3>${lanes([["Routes",PANE.map((_,i)=>{const b=i>0&&(segHit(MR[i-1],MR[i])||segHit(IR[i-1],IR[i]));return{t:b&&reached(9,i)?"wall":reached(9,i)?"✓":"",bg:b&&reached(9,i)?"rgba(255,90,95,.5)":reached(9,i)?"rgba(55,211,154,.3)":""}})],["Objects",PANE.map((_,i)=>({t:i==3&&reached(9,i)?"HV-03":reached(9,i)?"✓":"",bg:i==3&&reached(9,i)?"rgba(255,90,95,.5)":reached(9,i)?"rgba(55,211,154,.3)":""}))]],lp)}</div>`;return h},
+10:()=>{const lp=lensPane(10),c=CAMS[lp];let h=lensHead(10,"The drawn pane against what its camera sees in the 3D environment model");
+  const sizeBad=SHOT[lp]!=SHOT_EXP[lp],angBad=ANG[lp]!="Eye level",show=reached(10,lp)||hasF(10,lp);
+  h+=`<div class="g2"><div class="lc"><h3>Drawn · ${PANE[lp].id}</h3><div class="crop">${cropSvg(lp,[0,0,400,240],1)}</div></div><div class="lc"><h3>Camera ${lp+1} in 3D<span>dashed = expected position</span></h3><canvas class="l3d" id="frCv"></canvas></div></div>`;
+  h+=`<div class="lc"><h3>Framing checks</h3><table class="tb"><tr><th>Check</th><th>Drawn</th><th>3D model</th><th>Status</th></tr>
+   <tr><td>Shot size</td><td>${SHOT[lp]}</td><td>${SHOT_EXP[lp]}</td><td>${show?(sizeBad?K("bad","Mismatch"):K("ok","✓")):checking(10,lp)?K("warn","Checking"):K("pend","—")}</td></tr>
+   <tr><td>Camera angle</td><td>${ANG[lp]}</td><td>Eye level · 1.5 m</td><td>${show?(angBad?K("bad","Mismatch"):K("ok","✓")):checking(10,lp)?K("warn","Checking"):K("pend","—")}</td></tr>
+   <tr><td>Characters in frame</td><td>Mara, Ilo</td><td>Mara, Ilo</td><td>${show?K("ok","✓"):K("pend","—")}</td></tr>
+   <tr><td>Camera distance</td><td>—</td><td>${c.dist.toFixed(1)} m · 55° lens</td><td>${K("pend","info")}</td></tr></table></div>`;
+  h+=`<div class="lc"><h3>All panes</h3>${lanes([["Shot size (drawn / 3D)",PANE.map((_,i)=>({t:SHOT[i]+(SHOT[i]!=SHOT_EXP[i]?"/"+SHOT_EXP[i]:""),bg:SHOT[i]!=SHOT_EXP[i]&&reached(10,i)?"rgba(255,90,95,.5)":reached(10,i)?"rgba(55,211,154,.3)":""}))],["Angle",PANE.map((_,i)=>({t:ANG[i]=="Eye level"?"eye":"low",bg:ANG[i]!="Eye level"&&reached(10,i)?"rgba(255,90,95,.5)":reached(10,i)?"rgba(55,211,154,.3)":""}))]],lp)}</div>`;return h},
+11:()=>{let h=lensHead(11,"Every required item: present in the model, right room, right size");const prog=S[11].done.filter(d=>d=="o"||d=="x").length/N,miss=F.some(f=>f.miss);
+  const rows=OBJ.map(o=>({...o,exp:o.id=="T-1"?[2.4,1.4,.75]:[o.w,o.d,o.h],src:o.room=="S"?"Manuscript p.39":"Set sheet "+o.room}));
+  h+=`<div class="kv"><div><b>${OBJ.length}</b><span>Items in model</span></div><div><b>${OBJ.length+1}</b><span>Items required</span></div><div><b style="color:${miss?"var(--red)":"inherit"}">${miss?1:0}</b><span>Missing</span></div><div><b>${Math.round(prog*100)}%</b><span>Checked</span></div></div>`;
+  ROOMS.forEach(r=>{const rs=rows.filter(o=>o.room==r.id);h+=`<div class="lc"><h3>${r.name}<span>${r.w} × ${r.h} m</span></h3><table class="tb"><tr><th>ID</th><th>Item</th><th>Required by</th><th>Expected</th><th>In model</th><th>Status</th></tr>${rs.map((o,j)=>{const done=(rows.indexOf(o)+1)/rows.length<=prog,dev=Math.abs(o.w-o.exp[0])/o.exp[0];
+    return `<tr><td><code>${o.id}</code></td><td>${o.name}</td><td style="color:var(--t3)">${o.src}</td><td>${o.exp.join(" × ")} m</td><td>${o.w} × ${o.d} × ${o.h} m</td><td>${done?(dev>0?K("ok","✓ within 5%"):K("ok","✓")):K("pend","—")}</td></tr>`}).join("")}${r.id=="O"&&miss?`<tr><td><code style="color:var(--red)">CL-1</code></td><td>Wall clock</td><td style="color:var(--t3)">Manuscript p.41</td><td>0.15 × 0.5 × 0.5 m</td><td>—</td><td>${K("bad","Missing")}</td></tr>`:""}</table></div>`});return h}
+};
+function renderLens(v,k){const old=$("lens"),top=old?old.scrollTop:0,tsx=$("tsScroll")?$("tsScroll").scrollLeft:0;
+  v.innerHTML=`<div class="lens" id="lens">${LENS[k]()}</div>`;$("lens").scrollTop=top;if($("tsScroll"))$("tsScroll").scrollLeft=tsx;
+  $("lback").onclick=()=>{sel=null;render()};
+  if(k==2){const lp=lensPane(2),s=paneSvg(lp,true);FIG(lp).forEach(f=>{const J=[[0,0],[0,18],[-16,24],[16,24],[-26,60],[26,60],[-10,78],[10,78],[-10,118],[10,118]].map(([x,y])=>[f.x+x*f.s,f.y+y*f.s]);
+    [[0,1],[1,2],[1,3],[2,4],[3,5],[1,6],[1,7],[6,8],[7,9]].forEach(([a,b])=>s.append(el("line",{x1:J[a][0],y1:J[a][1],x2:J[b][0],y2:J[b][1],stroke:"#14b8a6","stroke-width":2,opacity:.85})));
+    J.forEach(([x,y])=>s.append(el("circle",{cx:x,cy:y,r:3.2,fill:"#14b8a6"})))});$("anBig").append(s)}
+  if(k==9){const lp=lensPane(9),sv=cur;cur=lp;const m=map2d(false);cur=sv;$("geoMap").append(m)}
+  if(k==10)requestAnimationFrame(()=>{const cv=$("frCv");if(cv){const r=cv.getBoundingClientRect(),sv=cur;cur=lensPane(10);draw3d(cv,r.width,r.height,paneCam(cur),FOV,{expect:1});cur=sv}})}
+/* ---------- render ---------- */
+const EV2=[
+ {t:3,s:9,p:3,sev:"BLOCKER",msg:"Still open: valve HV-03 drawn south of hatch D-2",box:[.08,.52,.24,.3],mp:[7.55,4.25],obj:"HV-03",kind:"still"},
+ {t:4,s:1,p:6,sev:"MAJOR",msg:"Still open: line 218 (Ilo: “Seal's holding.”) has no pane",kind:"still"},
+ {t:5,s:2,p:6,sev:"MINOR",msg:"Still open: right hand drawn with six fingers",box:[.6,.48,.13,.2],kind:"still"},
+ {t:7,s:5,p:4,sev:"MINOR",msg:"New: S4-04, S4-05 and S4-06 are now three medium shots in a row",box:[.04,.04,.92,.92],kind:"new"}];
+function mkReview(kind,name,scope,o){return Object.assign({kind,name,scope,S:mkS(scope),F:[],t:0,phase:2,state:"idle",EV:kind=="full"?EV:EV2,evBase:0,IR:IR.map(p=>p.slice()),SHOT:SHOT0.slice(),pills:["Storyboard r12","Environment r7"],label:"Round 1 · full pass",changes:[]},o||{})}
+function syncA(){A=REVS[act]||null;if(!A)return;S=A.S;F=A.F;t=A.t;phase=A.phase;IR=A.IR;SHOT=A.SHOT;$("pSB").textContent=A.pills[0];$("pEN").textContent=A.pills[1];$("round").textContent=A.label}
+const scopeLabel=R=>R.scope.length==N?"all 12 panes":PANE[R.scope[0]].id+" – "+PANE[R.scope[R.scope.length-1]].id+" ("+R.scope.length+" panes)";
+function tally(R){if(R.kind!="change"||R.state!="done")return null;const prev=REVS[0].F.filter(f=>R.scope.includes(f.p)).length,still=R.F.filter(f=>f.kind=="still").length,nw=R.F.filter(f=>f.kind=="new").length;return{fixed:prev-still,still,nw}}
+function changeCard(){if(!A||A.kind!="change")return"";const ty=tally(A);
+  return `<div class="lc"><h3>What changed<span>${A.pills.join(" · ")} · ${scopeLabel(A)}</span></h3>${A.changes.map(c=>`<div style="margin:3px 0">✎ ${c}</div>`).join("")}<p style="font-size:11.5px;color:var(--t3);margin-top:6px">All 11 reviewers re-check the changed panes plus one pane either side. A full pass of every pane still runs before the storyboard can close.</p>${ty?`<div class="kv" style="margin-top:10px"><div><b style="color:var(--grn)">${ty.fixed}</b><span>Fixed</span></div><div><b>${ty.still}</b><span>Still open</span></div><div><b style="color:var(--red)">${ty.nw}</b><span>New</span></div><div><b>${A.scope.length}</b><span>Panes re-checked</span></div></div>`:""}</div>`}
+function renderRevs(){$("revN").textContent=REVS.length?REVS.length+" review"+(REVS.length>1?"s":""):"";
+  $("revs").innerHTML=REVS.length?REVS.map((R,i)=>{const ty=tally(R),done=R.S.slice(1).filter(s=>s.st=="ok"||s.st=="bad").length;
+    const st=R.state=="batching"?K("warn","Batching · "+R.cd+"s"):R.state=="running"?K("warn","Running "+done+"/11"):R.state=="done"?(ty?K(ty.still+ty.nw?"bad":"ok",`${ty.fixed} fixed · ${ty.still} open · ${ty.nw} new`):K(R.F.length?"bad":"ok",R.F.length+" findings")):K("pend","Idle");
+    return `<div class="rv ${i==act?"on":""}" data-i="${i}"><div class="rt"><b>${R.name}</b>${st}</div><small>All 11 reviewers · ${scopeLabel(R)}</small>${R.changes.length?`<div class="chg">${R.changes.map(c=>`<span>${c}</span>`).join("")}</div>`:""}</div>`}).join(""):`<div class="empty" style="padding:2px 8px">No reviews yet.</div>`;
+  document.querySelectorAll(".rv").forEach(d=>d.onclick=()=>{act=+d.dataset.i;sel=null;render()});
+  $("chg").style.display=REVS.length&&REVS[0].state=="done"&&!REVS.some(R=>R.kind=="change")?"":"none"}
+function render(){
+  syncA();renderRevs();
+  $("phases").innerHTML=PHASES.map((p,i)=>`<div class="ph ${i<phase?"done":i==phase?"on":""}"><i style="--w:${i<phase?100:i==phase?(phase==3?Math.min(100,t/27*100):45):0}%"></i><span>${p}</span></div>`).join("");
+  $("sessN").textContent=`${S.filter(s=>s.st=="live").length} running · ${S.length} total`;
+  $("sess").innerHTML=S.map(s=>{const cls=s.st=="live"?"live":s.st=="ok"?"ok":s.st=="bad"?"bad":"";
+    const badge=s.f?`<span class="badge r">${s.f}</span>`:s.st=="ok"?`<span class="badge g">Clear</span>`:s.st=="queued"?`<span class="badge q">Queued</span>`:"";
+    const act=s.st=="live"&&s.pane!=null?`<em>${PANE[s.pane].id}</em> · ${s.act}`:s.act;
+    return `<div class="ss ${sel===s.k?"sel":""}" data-k="${s.k}"><div class="row">${av(s,cls)}<div class="who"><b>${s.role}</b><small>${s.model} · ${s.k?"reviewer":"coordinator"}</small></div>${badge}<button class="open" title="Open session">↗</button></div><div class="act">${act}</div>${s.k?`<div class="dots">${s.done.map(d=>`<i class="${d}"></i>`).join("")}</div>`:""}</div>`}).join("");
+  document.querySelectorAll(".ss").forEach(d=>d.onclick=e=>{if(e.target.classList.contains("open"))return;const k=+d.dataset.k;sel=sel===k?null:k;render()});
+  document.querySelectorAll("#seg button").forEach(b=>b.classList.toggle("on",sel==null&&b.dataset.v==view));$("follow").classList.toggle("on",follow);
+  const v=$("view");v.innerHTML="";const c=CAMS[cur];
+  if(sel!=null){renderLens(v,sel)}else if(view=="pane"){
+    const pw=document.createElement("div");pw.className="pw";pw.append(paneSvg(cur,true));v.append(pw);
+    if(ghost){const gc=document.createElement("canvas");pw.append(gc);requestAnimationFrame(()=>{const r=pw.getBoundingClientRect();draw3d(gc,r.width,r.height,paneCam(cur),FOV,{expect:1})})}
+    v.insertAdjacentHTML("beforeend",`<div class="ovl"><button class="chip ${ghost?"on":""}" id="gh">Ghost 3D over pane</button></div><div class="inset"><div class="h"><span><b>Camera ${cur+1}</b> · 3D view</span><span>${c.dist.toFixed(1)} m · 55° · 1.5 m high</span></div><canvas id="ic"></canvas></div>`);
+    $("gh").onclick=()=>{ghost=!ghost;render()};
+    requestAnimationFrame(()=>{const ic=$("ic");if(ic){const r=ic.getBoundingClientRect();draw3d(ic,r.width,r.height,paneCam(cur),FOV,{expect:1})}});
+  }else if(view=="page")v.append(pageSvg());
+  else if(view=="2d"){const mw=document.createElement("div");mw.className="mapwrap";mw.append(map2d(false));v.append(mw);
+    const rooms=[["all","All rooms"],...ROOMS.map(r=>[r.id,r.name])];
+    v.insertAdjacentHTML("beforeend",`<div class="ovl">${rooms.map(([id,n])=>`<button class="chip ${room==id?"on":""}" data-room="${id}">${n}</button>`).join("")}</div>`);
+    const missing=F.some(f=>f.miss);
+    v.insertAdjacentHTML("beforeend",`<div class="inv">${ROOMS.map(r=>{const items=OBJ.filter(o=>o.room==r.id);const extra=missing&&r.id=="O"?`<div class="it miss"><code>CL-1</code><span>Wall clock · missing</span><small>${MISSING.src}</small></div>`:"";
+      return `<h4 data-room="${r.id}"><span>${r.name}</span><span style="color:var(--t3)">${items.length+(extra?1:0)} items · ${r.w}×${r.h} m</span></h4>${items.map(o=>`<div class="it ${hl==o.id?"hl":""}" data-id="${o.id}"><code>${o.id}</code><span>${o.name}</span><small>${o.w}×${o.d}×${o.h} m</small></div>`).join("")}${extra}`}).join("")}</div>`);
+    v.querySelectorAll("[data-room]").forEach(b=>b.onclick=()=>{room=b.dataset.room;render()});
+    v.querySelectorAll(".it[data-id]").forEach(d=>{d.onmouseenter=()=>{hl=d.dataset.id;render()};d.onmouseleave=()=>{hl=null;render()}});
+  }else{v.append(cv3);
+    v.insertAdjacentHTML("beforeend",`<div class="ovl"><button class="chip ${mode3=="orbit"?"on":""}" data-m="orbit">Orbit</button><button class="chip ${mode3=="cam"?"on":""}" data-m="cam">Through camera ${cur+1}</button>${mode3=="orbit"?`<button class="chip ${cut?"on":""}" id="cut">Cutaway walls</button>`:""}</div><div class="hint">${mode3=="orbit"?"Drag to orbit · scroll to zoom · blue cone = camera "+(cur+1):"Dashed boxes = where the 3D model puts each character in this camera"}</div>`);
+    v.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{mode3=b.dataset.m;render()});if($("cut"))$("cut").onclick=()=>{cut=!cut;render()};
+    requestAnimationFrame(paint3d)}
+  $("viewT").textContent=sel!=null?S[sel].role+" · reviewer view":view=="pane"?"Pane "+PANE[cur].id:view=="page"?"Page "+(Math.floor(cur/6)+1):view=="2d"?"2D map · "+(room=="all"?"whole environment":ROOMS.find(r=>r.id==room).name):"3D map · "+(mode3=="orbit"?"orbit":"camera "+(cur+1));
+  const on=S.filter(s=>s.st=="live"&&s.pane==cur),fc=F.filter(f=>f.p==cur).length;
+  const tag=A&&A.kind=="change"?`<span class="k warn" style="margin-right:2px">${A.name} · ${scopeLabel(A)}</span>`:"";
+  $("cap").innerHTML=tag+(on.length?`<div class="who-chips">${on.map(s=>av(s)).join("")}</div><span><b>${on.length}</b> session${on.length>1?"s":""} inspecting ${PANE[cur].id}</span>${fc?`<span style="margin-left:auto;color:var(--red)">${fc} violation${fc>1?"s":""}</span>`:""}`:`<span>${fc?`<b style="color:var(--red)">${fc}</b> violation${fc>1?"s":""} on ${PANE[cur].id}`:A&&!A.scope.includes(cur)?"Outside this change's scope":"No session on this pane right now"}</span>`);
+  const film=$("film");film.innerHTML="";PANE.forEach((p,i)=>{const n=F.filter(f=>f.p==i).length,scan=S.some(s=>s.st=="live"&&s.pane==i);
+    const d=document.createElement("div");d.className="th"+(i==cur?" cur":"")+(n?" err":"")+(scan?" scan":"")+(A&&!A.scope.includes(i)?" oos":"");d.append(paneSvg(i,false));
+    d.insertAdjacentHTML("beforeend",`<span>${p.id}</span>${n?`<em>${n}</em>`:""}`);d.onclick=()=>{cur=i;follow=false;render()};film.append(d)});
+  const mini=$("mini");mini.innerHTML="";mini.append(map2d(true));mini.onclick=()=>{view="2d";render()};
+  const sc=A?A.scope:ALL,cnt=k=>F.filter(f=>f.sev==k).length,clear=sc.filter(i=>S.slice(1).every(s=>s.done[i]=="o")).length;
+  $("stats").innerHTML=`<div><b style="color:var(--red)">${cnt("BLOCKER")}</b><span>Blockers</span></div><div><b>${cnt("MAJOR")}</b><span>Major</span></div><div><b>${cnt("MINOR")}</b><span>Minor</span></div><div><b>${clear}<span style="font-size:12px;color:var(--t3)">/${sc.length}</span></b><span>Panes clear</span></div>`;
+  const shown=F.filter(f=>sel==null||sel===0||f.s===sel);$("fN").textContent=shown.length?shown.length+" open":"";
+  $("feed").innerHTML=shown.length?shown.slice().reverse().map(f=>`<div class="f${f===nb&&f.t===t?" new":""}" data-p="${f.p}" data-map="${f.mp&&!f.box?1:""}">${av(S[f.s])}<div class="body"><div class="l1"><span class="sev ${f.sev}">${f.sev}</span><b>${PANE[f.p].id}</b>${f.kind?K(f.kind=="new"?"bad":"warn",f.kind=="new"?"new":"still open"):`<span style="color:var(--t3)">${S[f.s].role}</span>`}<time>${ago(f.t)}</time></div><p>${f.msg}</p></div></div>`).join(""):`<div class="empty">${sel!=null&&S[sel].st!="queued"?`No findings from ${S[sel].role} yet.`:tm?"No violations yet — sessions are inspecting panes.":t?"No findings.":"Press Simulate run to watch sessions work."}</div>`;
+  document.querySelectorAll(".f").forEach(d=>d.onclick=()=>{cur=+d.dataset.p;follow=false;sel=null;view=d.dataset.map?"2d":"pane";render()});
+}
+function tickR(R){R.t++;const S=R.S,F=R.F,o=S[0],t=R.t;
+  if(R.state=="batching"){R.cd--;o.act=`Batching changes · starts in ${R.cd}s`;
+    if(R.cd==3&&R.changes.length==1){R.changes.push("S4-06 suit patch added; S4-07 Ilo now walks through door D-3");R.IR[6]=[19.9,4.3];R.scope=[3,4,5,6,7];R.S=mkS(R.scope);R.S[0].act="A second change joined this batch"}
+    if(R.cd<=0){R.state="running";R.phase=3;R.evBase=R.t;R.S.slice(1).forEach(s=>s.start=R.t+1+s.k*.3);R.S[0].act="Starting all 11 reviewers on the changed panes";R.pills=["Storyboard r13","Environment r8"];R.label=R.name+" · review"}
+    return}
+  const L=R.scope;
+  if(R.kind=="full"){o.act=t<3?o.acts[0]:t<9?o.acts[1]:o.acts[2];if(t>=3&&R.phase<3)R.phase=3}else o.act="Waiting for reviewer reports";
+  S.slice(1).forEach(s=>{if(s.st=="queued"&&t>=s.start){s.st="live";s.act=s.acts[0]}if(s.st!="live")return;const p=Math.min(L.length,Math.floor((t-s.start)*s.spd));
+    L.forEach((i,j)=>{if(j<p&&s.done[i]!="x")s.done[i]="o";if(j==p&&s.done[i]!="x")s.done[i]="w"});
+    if(p>=L.length){s.st=s.f?"bad":"ok";s.pane=null;s.act=s.f?`Reported ${s.f} finding${s.f>1?"s":""}`:R.kind=="full"?"Clear on all panes":"Clear on the changed panes"}else{s.pane=L[p];s.act=s.acts[t%s.acts.length]}});
+  const evs=R.EV.filter(e=>e.t+R.evBase==t);evs.forEach(e=>{const f={...e,t};F.push(f);nb=f;const s=S[e.s];s.f++;s.done[e.p]="x";s.pane=e.p;if(follow&&REVS[act]===R)cur=e.p});
+  if(follow&&REVS[act]===R&&!evs.length&&t%3==0){const l=S.filter(s=>s.st=="live"&&s.pane!=null);if(l.length)cur=l[(t/3)%l.length|0].pane}
+  if(S.slice(1).every(s=>s.st=="ok"||s.st=="bad")){R.phase=4;R.state="done";o.act=F.length?"Starting findings reviewer":"All clear on this change";R.label=R.kind=="full"?"Round 1 · findings review":R.name+" · done"}}
+function loop(){const R=REVS.find(r=>r.state=="running"||r.state=="batching");if(!R){clearInterval(tm);tm=null;$("play").textContent="↻ Replay";render();return}tickR(R);render()}
+$("play").onclick=()=>{if(tm)return;const R=mkReview("full","Round 1 · full pass",ALL,{state:"running"});REVS=[R];act=0;nb=null;cur=0;sel=null;follow=true;$("play").textContent="■ Running";tm=setInterval(loop,600);render()};
+$("chg").onclick=()=>{if(tm)return;const R=mkReview("change","Change 1",[3,4,5],{state:"batching",cd:6,label:"Change 1 · batching",changes:["S4-05 redrawn as a medium shot"]});R.SHOT[4]="MS";R.S[0].act="Batching changes";
+  REVS.push(R);act=REVS.length-1;sel=null;follow=true;cur=4;$("play").textContent="■ Running";tm=setInterval(loop,600);render()};
+$("seg").onclick=e=>{const v=e.target.dataset.v;if(v){view=v;sel=null;render()}};
+$("follow").onclick=()=>{follow=!follow;render()};
+window.addEventListener("resize",()=>render());
+render();
+</script></body></html>

@@ -1,0 +1,61 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Storyboard Review — C: Page and Matrix</title><style>
+:root{--bg:#0f1115;--pn:#171a21;--ln:#2a2f3a;--tx:#e6e8ee;--mu:#8a93a6;--ok:#3fb950;--run:#d29922;--bad:#f85149;--ac:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:13px system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--ln)}header b{font-size:15px}
+.chip{padding:2px 8px;border:1px solid var(--ln);border-radius:10px;color:var(--mu)}button{margin-left:auto;background:var(--ac);border:0;border-radius:4px;padding:5px 12px;font-weight:600;cursor:pointer}
+main{flex:1;display:grid;grid-template-columns:420px 1fr 300px;gap:8px;padding:8px;min-height:0}
+.p{background:var(--pn);border:1px solid var(--ln);border-radius:6px;padding:10px;overflow:auto}h3{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mu)}
+table{border-collapse:collapse;width:100%}th{font-weight:500;color:var(--mu);font-size:10px;padding:2px}th.r{text-align:left;font-size:12px;color:var(--tx);white-space:nowrap;padding-right:6px}
+td{padding:1px;text-align:center}.c{width:18px;height:18px;border-radius:4px;background:#222733;display:inline-block;cursor:pointer}
+.c.run{background:var(--run);animation:pl 1s infinite}.c.ok{background:#1f4d2b}.c.bad{background:var(--bad)}.c.sel{outline:2px solid var(--ac)}@keyframes pl{50%{opacity:.4}}
+th.cur{color:var(--ac)}
+.pages{display:flex;gap:6px;margin-bottom:10px}.pg{padding:4px 10px;border:1px solid var(--ln);border-radius:4px;color:var(--mu)}.pg.on{border-color:var(--ac);color:var(--tx)}
+#pageWrap{display:flex;justify-content:center}#pageWrap svg{max-height:calc(100vh - 150px);width:auto;max-width:100%}
+.box{fill:none;stroke:var(--bad);stroke-width:4}.box.new{animation:bx .6s 3}@keyframes bx{50%{stroke-width:9;stroke-opacity:.4}}
+.scan{fill:rgba(88,166,255,.18)}.curP{fill:none;stroke:var(--ac);stroke-width:5}
+.lbl{fill:#fff;font:bold 13px system-ui}.lblbg{fill:var(--bad)}
+.det div{border-left:3px solid var(--bad);padding:6px 8px;margin:8px 0;background:#1e1416;border-radius:0 4px 4px 0}.sev{font-size:10px;font-weight:700;color:var(--bad)}.det small{color:var(--mu);display:block}
+.sum{display:flex;gap:10px;margin-bottom:10px}.sum span{flex:1;background:#11141a;border:1px solid var(--ln);border-radius:4px;padding:6px;text-align:center}.sum b{display:block;font-size:18px}
+</style></head><body>
+<header><b>Storyboard Review</b><span class="chip">Option C · Page and matrix</span><span class="chip">Ch. 4 — Airlock</span><span class="chip">SB r12 · Map r7</span><span class="chip" id="phase">Review · round 1</span><button id="play">▶ Play</button></header>
+<main>
+<section class="p"><h3>Check × pane matrix</h3><div class="sum"><span><b id="sB">0</b>Blockers</span><span><b id="sM">0</b>Major</span><span><b id="sN">0</b>Minor</span><span><b id="sC">0/12</b>Panes clear</span></div><table id="mx"></table></section>
+<section class="p"><div class="pages"><span class="pg on">Page 1 · panes 1–6</span><span class="pg">Page 2 · panes 7–12</span><span class="pg" style="margin-left:auto;border-style:dashed">Pane split: auto · 6 found ✎</span></div><div id="pageWrap"></div></section>
+<section class="p"><h3>Map · current camera</h3><div id="map"></div><h3 style="margin-top:12px">Findings on this pane</h3><div class="det" id="det"></div></section>
+</main>
+<script>
+const NS="http://www.w3.org/2000/svg";function el(t,a={}){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);return e}
+const CK=["Dialogue","Anatomy","Character","Environment","Shot grammar","Coverage","Cold read","Timing & sound","Geospatial","Inventory"];
+const N=12,ST=CK.map(()=>Array(N).fill("idle"));
+const RECT=[[30,30,340,220],[390,30,380,220],[30,270,500,240],[550,270,220,240],[30,530,260,250],[310,530,460,250]];
+const F=[];let cur=0,t=0,tm=null,nb=null,sel=null;
+const EV=[[3,1,4,"MAJOR","Camera crosses the 180° line vs pane 1",[.5,.2,.3,.6]],[5,2,8,"BLOCKER","Valve HV-03 moved 2.1 m without a state change",[.1,.5,.2,.35]],
+[7,3,2,"MAJOR","Suit patch missing on Mara's left shoulder",[.35,.15,.3,.4]],[9,5,1,"MINOR","Right hand has six fingers",[.6,.45,.12,.2]],[10,5,8,"BLOCKER","Route pane 5→6 crosses bulkhead W-12",[.05,.1,.25,.75]]];
+function render(){
+const mx=document.getElementById("mx");let h="<tr><th></th>"+[...Array(N)].map((_,i)=>`<th class="${i==cur?"cur":""}">${i+1}</th>`).join("")+"</tr>";
+CK.forEach((c,r)=>{h+=`<tr><th class="r">${c}</th>`+ST[r].map((s,i)=>`<td><span class="c ${s} ${sel&&sel[0]==r&&sel[1]==i?"sel":""}" data-r="${r}" data-i="${i}" title="${c} · pane ${i+1}: ${s}"></span></td>`).join("")+"</tr>"});
+mx.innerHTML=h;mx.querySelectorAll(".c").forEach(e=>e.onclick=()=>{sel=[+e.dataset.r,+e.dataset.i];cur=Math.min(5,sel[1]);render()});
+document.getElementById("sB").textContent=F.filter(f=>f.sev=="BLOCKER").length;document.getElementById("sM").textContent=F.filter(f=>f.sev=="MAJOR").length;document.getElementById("sN").textContent=F.filter(f=>f.sev=="MINOR").length;
+document.getElementById("sC").textContent=[...Array(N)].filter((_,i)=>ST.every(r=>r[i]=="ok")).length+"/"+N;
+const s=el("svg",{viewBox:"0 0 800 810"});s.append(el("rect",{width:800,height:810,fill:"#f4f1ea"}));
+RECT.forEach((r,i)=>{const[x,y,w,hh]=r;s.append(el("rect",{x,y,width:w,height:hh,fill:"#e9e4d8",stroke:"#222","stroke-width":3}),
+el("line",{x1:x,y1:y+hh*.78,x2:x+w,y2:y+hh*.78,stroke:"#aaa","stroke-width":2}),el("circle",{cx:x+w*.4,cy:y+hh*.38,r:16,fill:"none",stroke:"#333","stroke-width":3}),el("line",{x1:x+w*.4,y1:y+hh*.38+16,x2:x+w*.4,y2:y+hh*.75,stroke:"#333","stroke-width":3}),
+el("circle",{cx:x+w*.68,cy:y+hh*.42,r:14,fill:"none",stroke:"#333","stroke-width":3}),el("line",{x1:x+w*.68,y1:y+hh*.42+14,x2:x+w*.68,y2:y+hh*.75,stroke:"#333","stroke-width":3}));
+const n=el("text",{x:x+8,y:y+20,fill:"#555","font-size":14,"font-weight":"bold"});n.textContent=i+1;s.append(n);
+if(i==cur&&tm){const sc=el("rect",{x,y,width:w,height:12,class:"scan"});sc.append(el("animate",{attributeName:"y",values:`${y};${y+hh-12};${y}`,dur:"1.4s",repeatCount:"indefinite"}));s.append(sc)}
+if(i==cur)s.append(el("rect",{x:x-4,y:y-4,width:w+8,height:hh+8,class:"curP"}))});
+F.filter(f=>f.p<6).forEach(f=>{const[x,y,w,hh]=RECT[f.p],b=f.box;const bx=x+b[0]*w,by=y+b[1]*hh;s.append(el("rect",{x:bx,y:by,width:b[2]*w,height:b[3]*hh,class:"box"+(f===nb?" new":"")}),el("rect",{x:bx,y:by-20,width:(f.sev+" · "+f.ck).length*8.6+10,height:20,class:"lblbg"}));
+const l=el("text",{x:bx+4,y:by-5,class:"lbl"});l.textContent=f.sev+" · "+f.ck;s.append(l)});
+const pw=document.getElementById("pageWrap");pw.innerHTML="";pw.append(s);
+const m=el("svg",{viewBox:"0 0 300 220",width:"100%"});m.append(el("rect",{x:10,y:10,width:150,height:200,fill:"#1d2230",stroke:"#6b7590","stroke-width":3}),el("rect",{x:160,y:50,width:130,height:120,fill:"#1d2230",stroke:"#6b7590","stroke-width":3}),el("rect",{x:156,y:95,width:8,height:30,fill:"#d29922"}));
+const cams=[[50,150,-30],[120,50,70],[140,170,200],[90,190,-80],[230,90,170],[250,150,200]];cams.forEach(([x,y,a],i)=>{a*=Math.PI/180;const L=i==cur?60:20,bad=F.some(f=>f.p==i);
+m.append(el("path",{d:`M${x} ${y}L${x+L*Math.cos(a-.4)} ${y+L*Math.sin(a-.4)}L${x+L*Math.cos(a+.4)} ${y+L*Math.sin(a+.4)}Z`,fill:i==cur?"rgba(88,166,255,.25)":"none",stroke:bad?"#f85149":"#58a6ff",opacity:i==cur?1:.5}),el("circle",{cx:x,cy:y,r:4,fill:bad?"#f85149":"#e6e8ee"}))});
+if(F.some(f=>f.p==2&&f.ck=="Geospatial"))m.append(el("rect",{x:150,y:100,width:20,height:20,class:"box"}));if(F.some(f=>f.p==5&&f.ck=="Geospatial"))m.append(el("line",{x1:200,y1:50,x2:200,y2:170,stroke:"#f85149","stroke-width":3,"stroke-dasharray":"4 3"}));
+const mp=document.getElementById("map");mp.innerHTML="";mp.append(m);
+const fs=F.filter(f=>f.p==cur);document.getElementById("det").innerHTML=fs.length?fs.map(f=>`<div><span class="sev">${f.sev}</span> ${f.ck}<small>${f.msg}</small></div>`).join(""):`<small style="color:var(--mu)">No violations on pane ${cur+1} yet.</small>`}
+function tick(){t++;cur=Math.min(5,Math.floor(t/2));CK.forEach((_,r)=>{for(let i=0;i<6;i++){if(i<cur&&ST[r][i]=="run")ST[r][i]="ok";if((i==cur||i==cur+(r%3))&&ST[r][i]=="idle")ST[r][i]="run"}});
+EV.filter(e=>e[0]==t).forEach(e=>{const f={p:e[1],ck:CK[e[2]],sev:e[3],msg:e[4],box:e[5]};F.push(f);nb=f;cur=e[1];ST[e[2]][e[1]]="bad"});
+if(t>=13){CK.forEach((_,r)=>{for(let i=0;i<6;i++)if(ST[r][i]!="bad")ST[r][i]="ok";for(let i=6;i<N;i++)ST[r][i]="run"});document.getElementById("phase").textContent="Review · page 2";clearInterval(tm);tm=null;document.getElementById("play").textContent="↻ Replay"}render()}
+document.getElementById("play").onclick=()=>{if(tm)return;t=0;cur=0;nb=null;sel=null;F.length=0;ST.forEach(r=>r.fill("idle"));tm=setInterval(tick,700);render()};
+render();
+</script></body></html>

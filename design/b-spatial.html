@@ -1,0 +1,61 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Storyboard Review — B: Map First</title><style>
+:root{--bg:#0f1115;--pn:#171a21;--ln:#2a2f3a;--tx:#e6e8ee;--mu:#8a93a6;--ok:#3fb950;--run:#d29922;--bad:#f85149;--ac:#58a6ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:13px system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--ln)}header b{font-size:15px}
+.chip{padding:2px 8px;border:1px solid var(--ln);border-radius:10px;color:var(--mu)}button{margin-left:auto;background:var(--ac);border:0;border-radius:4px;padding:5px 12px;font-weight:600;cursor:pointer}
+#checks{display:flex;gap:6px;padding:8px 14px;border-bottom:1px solid var(--ln);flex-wrap:wrap}
+.ck{display:flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--ln);border-radius:14px;background:var(--pn)}
+.ck.bad{border-color:var(--bad)}.dot{width:8px;height:8px;border-radius:50%;background:#444}.dot.run{background:var(--run);animation:pl 1s infinite}.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
+@keyframes pl{50%{opacity:.35}}.cnt{color:var(--bad);font-weight:700}
+main{flex:1;display:grid;grid-template-columns:1fr 320px;gap:8px;padding:8px;min-height:0}
+#mapP{position:relative;background:var(--pn);border:1px solid var(--ln);border-radius:6px;overflow:hidden}
+#mapP h3,.p h3{margin:0;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mu)}#mapP h3{position:absolute;left:12px;top:10px;z-index:1}
+#map svg{width:100%;height:100%}#map{position:absolute;inset:0}
+#inset{position:absolute;right:12px;bottom:12px;width:340px;background:#0b0d11;border:2px solid var(--ac);border-radius:6px;padding:6px}
+#inset div{font-size:11px;color:var(--mu);margin-bottom:4px}.box{fill:none;stroke:var(--bad);stroke-width:3}.box.new{animation:bx .6s 3}@keyframes bx{50%{stroke-width:7;stroke-opacity:.4}}
+.legend{position:absolute;left:12px;bottom:12px;font-size:11px;color:var(--mu);line-height:1.7}.legend i{display:inline-block;width:10px;height:10px;margin-right:6px;vertical-align:middle}
+.p{background:var(--pn);border:1px solid var(--ln);border-radius:6px;padding:10px;overflow:auto}
+.feed div{border-left:3px solid var(--bad);padding:6px 8px;margin:8px 0;background:#1e1416;border-radius:0 4px 4px 0;cursor:pointer}.sev{font-size:10px;font-weight:700;color:var(--bad)}.feed small{color:var(--mu);display:block}
+#film{display:flex;gap:6px;padding:0 8px 8px;overflow-x:auto}.th{flex:0 0 96px;height:30px;border:2px solid var(--ln);border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--mu);cursor:pointer}
+.th.cur{border-color:var(--ac);color:var(--tx)}.th.err{border-color:var(--bad);color:var(--bad)}
+</style></head><body>
+<header><b>Storyboard Review</b><span class="chip">Option B · Map first</span><span class="chip">Ch. 4 — Airlock</span><span class="chip">SB r12 · Map r7</span><span class="chip" id="phase">Review · round 1</span><button id="play">▶ Play</button></header>
+<div id="checks"></div>
+<main><section id="mapP"><h3>Continuity map · Airlock A + Corridor C</h3><div id="map"></div>
+<div class="legend"><div><i style="background:#58a6ff"></i>Mara route</div><div><i style="background:#a371f7"></i>Ilo route</div><div><i style="border:2px solid #f85149"></i>Violation</div><div><i style="background:rgba(88,166,255,.3)"></i>Current camera</div></div>
+<div id="inset"><div id="insetT"></div><div id="pane"></div></div></section>
+<section class="p feed"><h3>Live violations</h3><div id="feed"></div></section></main>
+<div id="film"></div>
+<script>
+const NS="http://www.w3.org/2000/svg";function el(t,a={}){const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);return e}
+const CK=["Dialogue","Anatomy","Character","Environment","Shot grammar","Story coverage","Cold read","Timing & sound","Geospatial rules","Map inventory"].map(n=>({n,s:"idle",f:0}));
+const P=[...Array(10)].map((_,i)=>({id:"S4-"+String(i+1).padStart(2,"0"),b:[],cam:[[150,330],[300,140],[420,330],[260,420],[560,200],[220,200],[640,380],[380,250],[700,240],[500,420]][i],a:[-30,70,200,-80,170,20,220,95,180,-100][i]}));
+const EV=[[3,1,"Shot grammar","MAJOR","Camera crosses the 180° line vs S4-01",[.5,.2,.3,.6]],[5,3,"Geospatial rules","BLOCKER","Hatch valve HV-03 moved 2.1 m without a state change",[.1,.55,.25,.3],[400,300]],
+[8,5,"Character","MAJOR","Suit patch missing on Mara's left shoulder",[.4,.15,.2,.35]],[11,7,"Geospatial rules","BLOCKER","Route S4-07→S4-08 crosses bulkhead W-12",[.65,.3,.25,.5],[470,260]],[13,8,"Anatomy","MINOR","Right hand has six fingers",[.6,.5,.12,.2]]];
+let cur=0,t=0,tm=null,nb=null;
+function pane(p){const s=el("svg",{viewBox:"0 0 400 240",width:"100%"});s.append(el("rect",{width:400,height:240,fill:"#e9e4d8"}),el("line",{x1:0,y1:180,x2:400,y2:180,stroke:"#999","stroke-width":2}),el("rect",{x:60,y:50,width:90,height:130,fill:"none",stroke:"#666","stroke-width":3}),el("circle",{cx:200,cy:95,r:15,fill:"none",stroke:"#333","stroke-width":3}),el("line",{x1:200,y1:110,x2:200,y2:175,stroke:"#333","stroke-width":3}),el("circle",{cx:290,cy:100,r:14,fill:"none",stroke:"#333","stroke-width":3}),el("line",{x1:290,y1:114,x2:290,y2:175,stroke:"#333","stroke-width":3}));
+p.b.forEach(b=>s.append(el("rect",{x:b.box[0]*400,y:b.box[1]*240,width:b.box[2]*400,height:b.box[3]*240,class:"box"+(b===nb?" new":"")})));return s}
+function render(){
+document.getElementById("checks").innerHTML=CK.map(c=>`<span class="ck ${c.s=="bad"?"bad":""}"><span class="dot ${c.s}"></span>${c.n}${c.f?` <span class="cnt">${c.f}</span>`:""}</span>`).join("");
+const m=el("svg",{viewBox:"0 0 800 520",preserveAspectRatio:"xMidYMid meet"});
+for(let x=0;x<800;x+=40)m.append(el("line",{x1:x,y1:0,x2:x,y2:520,stroke:"#1c212b"}));for(let y=0;y<520;y+=40)m.append(el("line",{x1:0,y1:y,x2:800,y2:y,stroke:"#1c212b"}));
+m.append(el("rect",{x:100,y:80,width:340,height:380,fill:"#1d2230",stroke:"#6b7590","stroke-width":4}),el("rect",{x:440,y:160,width:300,height:240,fill:"#1d2230",stroke:"#6b7590","stroke-width":4}),el("rect",{x:434,y:250,width:12,height:60,fill:"#d29922"}),
+el("rect",{x:150,y:110,width:80,height:30,fill:"#2b3244",stroke:"#55607a"}),el("rect",{x:330,y:380,width:60,height:50,fill:"#2b3244",stroke:"#55607a"}),el("circle",{cx:400,cy:300,r:8,fill:"#e3b341"}));
+[["Airlock A",112,104],["Corridor C",452,184],["Locker L-1",152,130],["Crate P-4",332,375],["Valve HV-03",410,296],["Hatch D-2",452,246]].forEach(([s,x,y])=>{const tx=el("text",{x,y,fill:"#8a93a6","font-size":12});tx.textContent=s;m.append(tx)});
+m.append(el("path",{d:"M200 300 L300 260 L420 280 L560 300 L680 280",fill:"none",stroke:"#58a6ff","stroke-width":3,"stroke-dasharray":"8 6"}),el("path",{d:"M260 360 L340 330 L470 330 L600 340",fill:"none",stroke:"#a371f7","stroke-width":3,"stroke-dasharray":"8 6"}),el("circle",{cx:200,cy:300,r:9,fill:"#58a6ff"}),el("circle",{cx:260,cy:360,r:9,fill:"#a371f7"}));
+if(P[7].b.length)m.append(el("line",{x1:470,y1:160,x2:470,y2:400,stroke:"#f85149","stroke-width":5,"stroke-dasharray":"6 4"}));
+P.forEach((p,i)=>{const[x,y]=p.cam,a=p.a*Math.PI/180,L=i==cur?120:40,s=.4,bad=p.b.length;const g=el("g",{opacity:i==cur?1:.5,style:"cursor:pointer"});g.onclick=()=>{cur=i;render()};
+g.append(el("path",{d:`M${x} ${y}L${x+L*Math.cos(a-s)} ${y+L*Math.sin(a-s)}L${x+L*Math.cos(a+s)} ${y+L*Math.sin(a+s)}Z`,fill:i==cur?"rgba(88,166,255,.25)":"none",stroke:bad?"#f85149":"#58a6ff","stroke-width":2}),el("circle",{cx:x,cy:y,r:7,fill:bad?"#f85149":"#e6e8ee"}));
+const n=el("text",{x:x+10,y:y-10,fill:"#e6e8ee","font-size":13,"font-weight":"bold"});n.textContent=i+1;g.append(n);m.append(g)});
+P.forEach(p=>p.b.filter(b=>b.mp).forEach(b=>m.append(el("rect",{x:b.mp[0]-16,y:b.mp[1]-16,width:32,height:32,class:"box"+(b===nb?" new":"")}))));
+const mp=document.getElementById("map");mp.innerHTML="";mp.append(m);
+document.getElementById("insetT").textContent=`Camera ${cur+1} · pane ${P[cur].id}`+(P[cur].b.length?` · ${P[cur].b.length} violation(s)`:"");const pn=document.getElementById("pane");pn.innerHTML="";pn.append(pane(P[cur]));
+document.getElementById("film").innerHTML=P.map((p,i)=>`<div class="th ${i==cur?"cur":""} ${p.b.length?"err":""}" data-i="${i}">${p.id}${p.b.length?" ■".repeat(p.b.length):""}</div>`).join("");
+document.querySelectorAll(".th").forEach(d=>d.onclick=()=>{cur=+d.dataset.i;render()})}
+function tick(){t++;cur=Math.min(9,Math.floor(t/1.5));CK.forEach((c,i)=>{if(c.s=="idle"&&t>i*.4)c.s="run"});
+EV.filter(e=>e[0]==t).forEach(e=>{const b={box:e[5],mp:e[6]};P[e[1]].b.push(b);nb=b;cur=e[1];CK.find(c=>c.n==e[2]).f++;
+document.getElementById("feed").insertAdjacentHTML("afterbegin",`<div onclick="cur=${e[1]};render()"><span class="sev">${e[3]}</span> ${P[e[1]].id} · ${e[2]}<small>${e[4]}</small></div>`)});
+if(t>=16){CK.forEach(c=>c.s=c.f?"bad":"ok");document.getElementById("phase").textContent="Findings review · 2 blockers";clearInterval(tm);tm=null;document.getElementById("play").textContent="↻ Replay"}render()}
+document.getElementById("play").onclick=()=>{if(tm)return;t=0;cur=0;nb=null;P.forEach(p=>p.b=[]);CK.forEach(c=>{c.s="idle";c.f=0});document.getElementById("feed").innerHTML="";document.getElementById("phase").textContent="Review · round 1";tm=setInterval(tick,700);render()};
+render();
+</script></body></html>
