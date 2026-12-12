@@ -194,6 +194,20 @@ export const LIMITS = {
   reportBytes: 200000,
   /// Turns a session may end without an accepted tool call before it is
   /// failed (one nudge, then fail), as in release-testing.
+  /// Environment model: entries per committed revision (PLAN.md,
+  /// Environment Model). Positions and cameras are capped by `panes`.
+  rooms: 200,
+  walls: 2000,
+  doors: 400,
+  items: 2000,
+  characters: 60,
+  setStates: 200,
+  required: 500,
+  /// Characters of an environment id (`W-12`, `HV-03`) and of a name.
+  envId: 80,
+  envName: 160,
+  /// Computed geometry results cached per environment revision.
+  geoChecks: 4000,
   idleEnds: 2,
 } as const;
 
@@ -412,6 +426,10 @@ export interface Finding {
   fix: string;
   /// Reported by the geometry engine rather than by a reviewer's judgement.
   computed: boolean;
+  /// The geometry engine's stable id for the fact behind a computed finding
+  /// (`line_180:2:mara|ilo`), so the same fact is never recorded twice in one
+  /// review. Null for a reviewer's own finding.
+  computed_id?: string | null;
   /// Change and final reviews: `new` or `still` against the ledger.
   kind: FindingKind | null;
   created_at: string;
@@ -488,4 +506,166 @@ export interface ReportDoc {
   data: Record<string, unknown>;
   reported_by: string | null;
   updated_at: string;
+}
+
+// ── The environment model ───────────────────────────────────────────────────
+// PLAN.md, Environment Model. Units are metres, map coordinates `x` east and
+// `y` south (SVG orientation), `z` up. One model per connected environment,
+// versioned: `env/<run>:<envRev>` for a committed revision and
+// `env/<run>:<run.env_rev + 1>` for the draft the environment builder is
+// still editing (`committed` says which).
+
+export const DOOR_KINDS = ["door", "hatch", "window"] as const;
+export type DoorKind = (typeof DOOR_KINDS)[number];
+
+export interface EnvRoom {
+  id: string;
+  name: string;
+  /// Top-left corner and size of the room's rectangle, in metres.
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /// Deck or storey, so two rooms may share a footprint.
+  level: number;
+}
+
+/// A wall segment. An opening is a GAP between segments, which is why a route
+/// through a door is clear without the doors being consulted.
+export interface EnvWall {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  height: number;
+}
+
+export interface EnvDoor {
+  id: string;
+  kind: DoorKind;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  /// Pane index (as a string key) → the state the door is in from that pane
+  /// on (`open`, `closed`, `sealed`), when the storyboard says so.
+  statesByPane: Record<string, string>;
+}
+
+export interface EnvItem {
+  id: string;
+  name: string;
+  /// Room id it stands in.
+  room: string;
+  x: number;
+  y: number;
+  w: number;
+  d: number;
+  h: number;
+  rotationDeg: number;
+  /// Where the item came from (`manuscript p.41`, `reference CH-01`).
+  source: string;
+  /// True while the builder is not sure the item is really there.
+  provisional: boolean;
+  /// Pane index (as a string key) → where the item stands in that pane, when
+  /// it is moved during the scene. The object-jump check reads these.
+  positionsByPane?: Record<string, { x: number; y: number }> | null;
+}
+
+export interface EnvCharacter {
+  id: string;
+  name: string;
+  heightM: number;
+  colour: string;
+}
+
+export interface EnvPosition {
+  x: number;
+  y: number;
+  facingDeg: number;
+}
+
+/// The pane camera: eye position, where it looks (yaw east-to-south, pitch up)
+/// and its lens.
+export interface EnvCamera {
+  x: number;
+  y: number;
+  z: number;
+  yawDeg: number;
+  pitchDeg: number;
+  fovDeg: number;
+  aspect: number;
+}
+
+export interface EnvSetState {
+  id: string;
+  label: string;
+  /// Pane index (as a string key) → the value the state takes from that pane
+  /// on. A pane with no entry carries the previous pane's value.
+  valuesByPane: Record<string, string>;
+  /// The beat that causes the change, when there is one.
+  motivatedBy: string | null;
+}
+
+/// One row of the inventory reviewer's independently derived list.
+export interface EnvRequired {
+  id: string;
+  name: string;
+  room: string;
+  w: number;
+  d: number;
+  h: number;
+  source: string;
+}
+
+/// `env/<run>:<envRev>` (plus `env/<run>:<envRev>:<room>` for the items and
+/// required rows of one room, when the whole model would pass the document
+/// budget).
+export interface EnvModel {
+  run_id: string;
+  env_rev: number;
+  /// False while this is the draft the builder is still editing.
+  committed: boolean;
+  rooms: EnvRoom[];
+  walls: EnvWall[];
+  doors: EnvDoor[];
+  items: EnvItem[];
+  characters: EnvCharacter[];
+  /// Pane index (as a string key) → character id → where it stands.
+  positions: Record<string, Record<string, EnvPosition>>;
+  /// Pane index (as a string key) → that pane's camera.
+  cameras: Record<string, EnvCamera>;
+  setStates: EnvSetState[];
+  required: EnvRequired[];
+  /// Room ids whose items and required rows live in their own documents.
+  split_rooms: string[];
+  /// Every session that edited this revision, oldest first. The inventory
+  /// reviewer must not be one of them for the revision it audits.
+  edited_by: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+/// An empty model, so a first `sbr_env_get` answers with a shape rather than
+/// a null.
+export function emptyEnv(runId: string, envRev: number, at: string): EnvModel {
+  return {
+    run_id: runId,
+    env_rev: envRev,
+    committed: false,
+    rooms: [],
+    walls: [],
+    doors: [],
+    items: [],
+    characters: [],
+    positions: {},
+    cameras: {},
+    setStates: [],
+    required: [],
+    split_rooms: [],
+    edited_by: [],
+    created_at: at,
+    updated_at: at,
+  };
 }

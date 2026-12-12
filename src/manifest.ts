@@ -6,6 +6,7 @@
 // version makes the registry's "upgrade available" chip permanent.
 import { version as VERSION } from "../package.json";
 import { PAGE_PATH, UI_ROUTES } from "./http";
+import { ENV_TOOL_SCHEMAS } from "./envTools";
 import { SESSION_TOOL_SCHEMAS } from "./sessionTools";
 import { RUN_TOOL_SCHEMAS } from "./tools";
 
@@ -68,7 +69,7 @@ export function manifestObject(): Record<string, unknown> {
 
     ui_routes: UI_ROUTES,
 
-    mcp_tools: [...RUN_TOOL_SCHEMAS, ...SESSION_TOOL_SCHEMAS],
+    mcp_tools: [...RUN_TOOL_SCHEMAS, ...SESSION_TOOL_SCHEMAS, ...ENV_TOOL_SCHEMAS],
   };
 }
 

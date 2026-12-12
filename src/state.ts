@@ -14,10 +14,14 @@
 // makes the batching window work without a timer in the plugin.
 
 import { type Folder, type ModelChoice, listFolders } from "./host";
+import { envAnswer } from "./env";
+import { type GeoFact } from "./geometry";
+import { geoForReview, geoForRevision } from "./geo";
 import { tick } from "./flow";
 import { countBySeverity, countByStatus, openCount } from "./rules";
 import {
   getActivity,
+  getEnv,
   getFindings,
   getImageChunk,
   getImageMeta,
@@ -157,6 +161,35 @@ function reviewView(run: Run, review: Review): ReviewView {
     findings: getFindings(run.id, review.id).length,
   };
 }
+/// The computed geometry of the revision the shown review froze, grouped by
+/// pane for the page's 2D and 3D views (PLAN.md, HTTP Routes).
+export interface GeoView {
+  env_rev: number;
+  problems: number;
+  missing: string[];
+  /// Pane index (as a string key) → the shot size the camera implies.
+  expected_shot: Record<string, string>;
+  /// Pane index (as a string key) → every computed check about that pane.
+  by_pane: Record<string, GeoFact[]>;
+}
+
+function geoView(run: Run, review: Review | null, envRev: number): GeoView | null {
+  if (envRev <= 0) return null;
+  const out = review && review.env_rev === envRev ? geoForReview(run, review) : geoForRevision(run, envRev);
+  const by_pane: Record<string, GeoFact[]> = {};
+  for (const f of out.facts) {
+    const k = String(f.pane);
+    by_pane[k] = [...(by_pane[k] ?? []), f];
+  }
+  return {
+    env_rev: out.env_rev,
+    problems: out.problems,
+    missing: out.missing,
+    expected_shot: out.expected_shot,
+    by_pane,
+  };
+}
+
 
 /// The run page: everything one run's screen needs in one answer. It can be
 /// opened straight from a `#/run/<id>` URL, with no `GET state` behind it, so
@@ -173,6 +206,11 @@ export function runDetail(id: unknown): {
   changes: Change[];
   panes: PaneView[];
   panes_sb_rev: number;
+  /// The environment model of the revision the shown review froze (null
+  /// until the first commit), and its computed checks per pane.
+  env: Record<string, unknown> | null;
+  env_rev: number;
+  geo: GeoView | null;
   reports: Record<string, Record<string, unknown>>;
   counts: {
     open_findings: number;
@@ -208,6 +246,11 @@ export function runDetail(id: unknown): {
     page_image_path: p.page_image_path,
     findings: perPane.get(p.index) ?? 0,
   }));
+  // The environment model and the computed checks of the revision the shown
+  // review froze, so the 2D plan and the 3D view draw what was reviewed.
+  const envRev = shown && shown.env_rev > 0 ? shown.env_rev : (Number(run.env_rev) || 0);
+  const model = envRev > 0 ? getEnv(run.id, envRev) : null;
+
 
   const reports: Record<string, Record<string, unknown>> = {};
   if (shown) {
@@ -229,6 +272,9 @@ export function runDetail(id: unknown): {
     changes: listChanges(run),
     panes,
     panes_sb_rev: sbRev,
+    env: model ? envAnswer(model) : null,
+    env_rev: envRev,
+    geo: geoView(run, shown, envRev),
     reports,
     counts: {
       open_findings: openCount(ledger),
@@ -236,6 +282,50 @@ export function runDetail(id: unknown): {
       severity: countBySeverity(findings),
       findings_by_review: Object.fromEntries(reviews.map((r) => [r.id, r.findings])),
     },
+  };
+}
+
+/// `GET env`: one revision of the environment model with its computed checks,
+/// so the page can show an earlier revision beside the one under review.
+export function envDetail(
+  id: unknown,
+  rev: unknown,
+): {
+  run_id: string;
+  env_rev: number;
+  committed_rev: number;
+  draft_rev: number | null;
+  env: Record<string, unknown> | null;
+  geo: GeoView | null;
+  panes: { pane: number; label: string; scene: string }[];
+} {
+  const found = requireRun(id);
+  tick(found);
+  const run = requireRun(found.id);
+  const committed = Number(run.env_rev) || 0;
+  const draft = committed + 1;
+  const want = rev === undefined || rev === null || rev === "" ? committed : Number(rev);
+  if (!Number.isInteger(want) || want < 0) throw new Error("rev must be a whole number of 0 or more");
+  if (want > draft) {
+    throw new Error(
+      `environment revision r${want} does not exist: this run's committed revisions are ` +
+        `1…${committed} and its draft is r${draft}`,
+    );
+  }
+  const model = want > 0 ? getEnv(run.id, want) : null;
+  if (want > 0 && !model) throw new Error(`environment revision r${want} was never written`);
+  return {
+    run_id: run.id,
+    env_rev: want,
+    committed_rev: committed,
+    draft_rev: getEnv(run.id, draft) ? draft : null,
+    env: model ? envAnswer(model) : null,
+    geo: geoView(run, null, want),
+    panes: getPanes(run.id, run.sb_rev).map((p) => ({
+      pane: p.index,
+      label: p.label,
+      scene: p.scene,
+    })),
   };
 }
 

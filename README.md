@@ -17,7 +17,7 @@ is `design/f-reviewer-views.html` (open it in a browser and click **Simulate
 run**, then **Simulate change**).
 
 ## What Works Today
-Cards 1 (skeleton) and 2 (flow engine):
+Cards 1 (skeleton), 2 (flow engine) and 3 (environment and geometry):
 
 - the **Storyboards** sidebar page: a runs list and a run view (header with the
   storyboard and environment revision pills, the phase bar, the reviews and
@@ -37,13 +37,18 @@ Cards 1 (skeleton) and 2 (flow engine):
   `sbr_ledger_update`, plus `sbr_phase` and `sbr_submit_change`;
 - the orchestrator's prompt and the `session.agent.ended` watchdog;
 - the page's data routes: `GET run` (reviews, per-role state, findings,
-  ledger, changes, panes), `GET findings`, and the owner's `POST change`,
-  `POST panes` (pane-box adjustment) and `POST waive`.
+  ledger, changes, panes, the environment model and its computed checks),
+  `GET findings`, `GET env` (one environment revision), and the owner's
+  `POST change`, `POST panes` (pane-box adjustment) and `POST waive`;
+  `sbr_env_upsert` (patch by id on a draft revision) and `sbr_env_commit`
+  (freeze it as a revision, split per room when it would not fit), the pure
+  `src/geometry/` checks — the 180° line, routes against walls, sightlines,
+  the camera's room, object jumps, the expected shot size by projection, the
+  in-frame check and the drawn-vs-expected comparison — the **computed**
+  findings they write for the geospatial and framing reviewers, and
+  `sbr_geo_checks`.
 
-The environment model and the computed geometry checks are card 3 (the
-extension points are `envScope` in `src/flow.ts` and `geoBrief` in
-`src/sessionTools.ts`), and the designed page with a view per reviewer is
-card 4.
+The designed page with a view per reviewer is card 4.
 
 ```bash
 npm install
@@ -101,12 +106,16 @@ suite for this plugin: its checks are `npm test` and `./build.sh`.
 | --- | --- |
 | `src/manifest.ts` | Identity, hooks, permissions, sidebar entry, routes, tool schemas |
 | `src/lib.ts` | Hook and tool dispatch |
-| `src/http.ts` | Page shell and the authed `/api/plugin-ui/storyboarding/*` routes |
+| `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET env`, `GET image` |
 | `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET image` |
 | `src/userActions.ts` | The owner's page actions: record change, adjust pane boxes, waive |
 | `src/runs.ts` | Start (validation, orchestrator session) and cancel |
 | `src/tools.ts` | The run-control MCP tools and their schemas |
 | `src/sessionTools.ts` | The tools a run's own sessions report through, and their schemas |
+| `src/envTools.ts` | `sbr_env_get` / `_upsert` / `_commit` and `sbr_geo_checks`, and their schemas |
+| `src/env.ts` | Reading an `sbr_env_upsert` call into the environment model (pure) |
+| `src/geometry/` | The geometry engine: vectors, the 2D plan, the camera, the checks (pure) |
+| `src/geo.ts` | The engine joined to the store: computed findings and the brief's `geo` block |
 | `src/flow.ts` | Reviews, batching, superseding, findings, the ledger, closing, the tick |
 | `src/rules.ts` | The pure flow rules: scope, fingerprints, reconcile, round cap, closing |
 | `src/schemas.ts` | The per-role `sbr_report` schemas and their validator |
@@ -120,8 +129,7 @@ suite for this plugin: its checks are `npm test` and `./build.sh`.
 | `page/` | The page: style, DOM helpers, pure helpers, views, bridge (bundled into the wasm) |
 | `test/` | vitest: scaffold, FFI, store, rules, flow, schemas, images, tools, page routes |
 | `test/` | vitest: scaffold, FFI, store and image chunks, tool validation, page |
-| `scripts/` | Scratch Peckboard and the MCP smoke check |
-| `docs/PLAN.md` | Build plan and contracts (source of truth) |
+| `test/` | vitest: scaffold, FFI, store, rules, flow, schemas, images, tools, page routes, geometry, environment tools |
 
 Every `hostCall("peckboard_*")` must also be declared in `src/index.d.ts`, or
 it fails at runtime with "not a function" while vitest passes;

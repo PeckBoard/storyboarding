@@ -9,6 +9,7 @@
 // A deadline that passed while nothing happened is therefore acted on by the
 // next thing that happens, whatever that is.
 
+import { computedFindings, geoForReview } from "./geo";
 import { orchestrateSend, orchestrateTerminate } from "./host";
 import { changeMessage, findingsReviewerMessage, reviewDoneMessage, spawnMessage } from "./prompt";
 import {
@@ -31,6 +32,7 @@ import {
 import {
   appendActivity,
   clip,
+  getEnv,
   getFindings,
   getLedger,
   getPanes,
@@ -175,6 +177,9 @@ export function createReview(
   run.review_ids = [...(run.review_ids ?? []), review.id];
   run.active_review_id = review.id;
   touchRun(run);
+  // A review that starts at once (the full and final reviews) gets its
+  // computed findings here, before any reviewer is briefed.
+  if (deadline === null) recordComputedFindings(run, review);
   return review;
 }
 
@@ -210,6 +215,7 @@ export function startReview(run: Run, review: Review): Review {
   );
   touchRun(run);
   appendActivity(run.id, `${review.label} started on ${review.scope.length} panes`, "info");
+  recordComputedFindings(run, review);
   tell(run, spawnMessage(run, review));
   return review;
 }
@@ -254,6 +260,9 @@ export interface FindingInput {
   object_id?: string | null;
   wall_id?: string | null;
   computed?: boolean;
+  /// The geometry engine's stable id for the fact behind a computed finding,
+  /// so one fact is recorded once per review.
+  computed_id?: string | null;
   ledger_id?: string | null;
 }
 
@@ -348,6 +357,7 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
     evidence: clip(input.evidence ?? "", LIMITS.evidence),
     fix: clip(input.fix ?? "", LIMITS.fix),
     computed: input.computed === true,
+    computed_id: input.computed_id ?? null,
     kind,
     created_at: ts,
   };
@@ -358,7 +368,10 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
   const role = review.roles[input.role];
   if (role) {
     role.findings = (Number(role.findings) || 0) + 1;
-    role.panes[String(input.pane)] = "finding";
+    // A COMPUTED finding is not a pane RESULT: the engine records it before
+    // the reviewer has looked at the pane, and a pane that already had a
+    // result would let the role finish without checking it (`settleRole`).
+    if (!finding.computed) role.panes[String(input.pane)] = "finding";
   }
   if (kind === "new") review.tally.new = (Number(review.tally.new) || 0) + 1;
   putReview(review);
@@ -373,6 +386,44 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
   );
   return finding;
 }
+/// Run the geometry engine on the revisions a review froze and record every
+/// problem it finds as a COMPUTED finding (PLAN.md, Geometry Engine). Called
+/// when a review starts and on every environment commit.
+///
+/// IDEMPOTENT: a fact already recorded in this review is skipped by its
+/// `computed_id`, so running it again never opens a second ledger id for the
+/// same computed fact.
+export function recordComputedFindings(run: Run, review: Review): Finding[] {
+  if (review.status !== "running") return [];
+  const out = geoForReview(run, review);
+  const have = new Set(
+    getFindings(run.id, review.id)
+      .map((f) => f.computed_id)
+      .filter((id): id is string => !!id),
+  );
+  const written: Finding[] = [];
+  for (const input of computedFindings(out, Object.keys(review.roles))) {
+    if (have.has(input.computed_id)) continue;
+    have.add(input.computed_id);
+    try {
+      written.push(recordFinding(run, review, input));
+    } catch (_e) {
+      // The findings limit for one review: the rest wait for the next round
+      // rather than failing the call that started the review.
+      break;
+    }
+  }
+  if (written.length) {
+    appendActivity(
+      run.id,
+      `Geometry engine: ${written.length} computed finding${written.length === 1 ? "" : "s"} in ` +
+        `${review.label} (environment r${review.env_rev})`,
+      "finding",
+    );
+  }
+  return written;
+}
+
 
 /// Set a ledger entry's status (the orchestrator and the findings reviewer;
 /// `waived` is the user's alone, through the page).
@@ -575,11 +626,19 @@ export interface ChangeInput {
   set_states: string[];
 }
 
-/// What the environment model contributes to the scope. Card 3 fills this in
-/// from `env/<run>:<envRev>`; until then there is no model and a touched item
-/// or set state is taken to persist to the end of the storyboard.
-export function envScope(_run: Run): EnvScope | null {
-  return null;
+/// What the environment model contributes to the scope (PLAN.md, Scope when
+/// there is no environment model yet). The set states are what narrows it: a
+/// touched set state persists into each later pane UNTIL the pane that gives
+/// it a new value, which the model now says. An item has no "appears in"
+/// list, so it still persists to the end of the storyboard — too wide rather
+/// than too narrow. With no model committed yet, both persist to the end.
+export function envScope(run: Run): EnvScope | null {
+  const model = getEnv(run.id, run.env_rev);
+  if (!model) return null;
+  return {
+    setStates: model.setStates.map((s) => ({ id: s.id, valuesByPane: s.valuesByPane })),
+    items: model.items.map((i) => ({ id: i.id, panes: null })),
+  };
 }
 
 /// Record a change and put it in a change review (PLAN.md, Change review):

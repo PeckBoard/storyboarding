@@ -13,6 +13,11 @@
 // Part 2 (a full mock run): start → set panes → round 1 with findings → two
 // changes inside one batch window → the change review → the ledger settled →
 // the final review → closed, with the page's answers checked at each step.
+// Part 3 (the environment and the geometry): an environment builder session
+// builds a draft, commits it as a revision, and round 1 of that run carries
+// the computed findings the engine wrote; `sbr_geo_checks`, the briefs and
+// the page's `GET run` / `GET env` are checked against them, as are the
+// inventory reviewer's write rules.
 // `--status-only` checks only that the tools are listed and that sbr_list and
 // sbr_get answer (for a registry install). Prints one line per check and
 // exits non-zero on a failure.
@@ -141,6 +146,10 @@ const TOOLS = [
   "sbr_finding",
   "sbr_report",
   "sbr_ledger_update",
+  "sbr_env_get",
+  "sbr_env_upsert",
+  "sbr_env_commit",
+  "sbr_geo_checks",
 ];
 
 const user = await openSession("sb-mcp-smoke");
@@ -148,7 +157,7 @@ console.log("user session", user.sid);
 const listed = await mcpRaw(user.token, "tools/list", {});
 const names = new Set((listed.result?.tools ?? []).map((t) => t.name));
 const missing = TOOLS.filter((n) => !names.has(n));
-check("tools/list has every run-control tool", missing.length === 0, `missing ${missing.join(", ")}`);
+check("tools/list has every tool the plugin declares", missing.length === 0, `missing ${missing.join(", ")}`);
 
 if (statusOnly) {
   const l = await tool(user.token, "sbr_list", {});
@@ -356,7 +365,7 @@ check("round 1: the dialogue brief carries the panes, their paths and the manusc
 check("round 1: the dialogue report is accepted and the role is done", r1dialogue.report?.status === "findings", JSON.stringify(r1dialogue.report).slice(0, 300));
 await doReview(fullId, "anatomy", 1);
 const r1geo = await doReview(fullId, "geospatial", 1);
-check("round 1: geospatial is told the computed checks are not in this build", r1geo.brief.geo?.available === false, JSON.stringify(r1geo.brief.geo));
+check("round 1: geospatial is told this run has no environment model", r1geo.brief.geo?.available === false && /No environment model has been committed/.test(r1geo.brief.geo?.note ?? ""), JSON.stringify(r1geo.brief.geo));
 
 const afterFull = await api("GET", `${API}/run?id=${rid}`);
 const fullReview = afterFull.reviews.find((r) => r.id === fullId);
@@ -402,6 +411,102 @@ check("the run closes when every reviewer is clear in the final review", closed.
 check("the page's reviews list holds all three reviews with their tallies", closed.reviews.length === 3 && same(closed.reviews.map((r) => r.kind), ["full", "change", "final"]), JSON.stringify(closed.reviews.map((r) => [r.kind, r.status, r.findings])));
 const closedTools = await tool(user.token, "sbr_get", { id: rid });
 check("sbr_get agrees with the page", closedTools.run?.status === "closed", JSON.stringify(closedTools.run).slice(0, 200));
+
+// ═════════════════════════════════════════════════════════════════════════
+// Part 3: the environment model and the computed geometry checks — an
+// environment builder session, a draft, a commit, and the computed findings a
+// review carries. Its own run, so part 2's ledger is untouched.
+// ═════════════════════════════════════════════════════════════════════════
+
+const ENV_ROLES = ["geospatial", "framing", "inventory"];
+const run3 = await tool(user.token, "sbr_start", {
+  folder_id: info.folder_id,
+  title: "Chapter 4 — environment and geometry",
+  manuscript: "manuscript/ch4.md",
+  storyboard_source: "boards/ch4",
+  model,
+  settings: { roles: ENV_ROLES, batchWindowSec: WINDOW, roundCap: 3 },
+});
+const eid = run3.run.id;
+const orc3 = await orchestratorToken(run3.run.session_id);
+await tool(orc3, "sbr_set_panes", {
+  panes: ["S4-01", "S4-02", "S4-03"].map((label) => ({ label, image: `boards/ch4/${label}.png` })),
+});
+
+// A fresh session becomes the run's environment builder on its first read.
+const envTok = await reviewerSession("env", 9);
+const envFirst = await tool(envTok, "sbr_env_get", { run_id: eid });
+check("env_get: a fresh session becomes the environment builder", envFirst.role === "environment_builder" && envFirst.env_rev === 0 && envFirst.pane_count === 3 && envFirst.env?.rooms?.length === 0, JSON.stringify({ role: envFirst.role, env_rev: envFirst.env_rev, error: envFirst.error }).slice(0, 300));
+check("env_get: the builder is now a run session and cannot start runs", /environment_builder/.test((await tool(envTok, "sbr_start", GOOD)).error ?? ""), "");
+
+// Two rooms with a wall between them and a door-sized gap in it (y 4–6), two
+// characters and a camera per pane. Ilo walks S4-02 → S4-03 straight through
+// the wall at y = 2; Mara walks through the opening.
+const upserted = await tool(envTok, "sbr_env_upsert", {
+  note: "Airlock A, Ops and the bulkhead between them",
+  rooms: [
+    { id: "A", name: "Airlock A", x: 0, y: 0, w: 10, h: 10 },
+    { id: "O", name: "Ops Room", x: 12, y: 0, w: 10, h: 10 },
+  ],
+  walls: [
+    { id: "W-1", x1: 11, y1: 0, x2: 11, y2: 4 },
+    { id: "W-1", x1: 11, y1: 6, x2: 11, y2: 10 },
+  ],
+  doors: [{ id: "D-1", kind: "door", x1: 11, y1: 4, x2: 11, y2: 6 }],
+  items: [{ id: "HV-03", name: "Valve", room: "A", x: 9.4, y: 5, w: 0.3, d: 0.3, h: 1.2, source: "manuscript p.38" }],
+  characters: [
+    { id: "mara", name: "Mara" },
+    { id: "ilo", name: "Ilo", heightM: 1.87 },
+  ],
+  positions: {
+    "0": { mara: { x: 5, y: 5 }, ilo: { x: 4, y: 5.6 } },
+    "1": { mara: { x: 8, y: 5 }, ilo: { x: 7, y: 2 } },
+    "2": { mara: { x: 13, y: 5 }, ilo: { x: 13, y: 2 } },
+  },
+  cameras: {
+    "0": { x: 5, y: 2, yawDeg: 90 },
+    "1": { x: 5, y: 2, yawDeg: 90 },
+    "2": { x: 14, y: 8, yawDeg: -120 },
+  },
+});
+check("env_upsert: the draft holds the set, and says what it touched", upserted.env_rev === 1 && upserted.committed === false && upserted.counts?.walls === 2 && upserted.counts?.cameras === 3 && upserted.counts?.positions === 6 && same(upserted.touched?.rooms, ["A", "O"]), JSON.stringify({ counts: upserted.counts, touched: upserted.touched, error: upserted.error }).slice(0, 400));
+const badItem = await tool(envTok, "sbr_env_upsert", { items: [{ id: "X-1", name: "Crate", room: "Z", x: 1, y: 1, w: 1, d: 1, h: 1 }] });
+check("env_upsert: an item in an unknown room is refused by name", /names room 'Z', which is not in the model/.test(badItem.error ?? ""), JSON.stringify(badItem).slice(0, 200));
+
+const committed = await tool(envTok, "sbr_env_commit", { summary: "the airlock and Ops" });
+check("env_commit: r1 is frozen and the engine reports what it found", committed.env_rev === 1 && committed.checks?.by_check?.route_wall === 1 && same(committed.checks?.missing, []), JSON.stringify(committed.checks ?? committed).slice(0, 400));
+
+// Round 1 on this run carries the computed findings.
+const envPhase = await tool(orc3, "sbr_phase", { phase: "review", note: "Freezing r1 + environment r1" });
+const envReview = envPhase.review.id;
+const envPage = await api("GET", `${API}/run?id=${eid}`);
+const routeFinding = (envPage.findings ?? []).find((f) => f.computed && f.wall_id === "W-1");
+check("round 1: the route through the bulkhead is a computed BLOCKER finding", !!routeFinding && routeFinding.pane === 2 && routeFinding.severity === "BLOCKER" && routeFinding.role === "geospatial" && /Ilo's route/.test(routeFinding.message), JSON.stringify(routeFinding ?? envPage.findings).slice(0, 400));
+check("page: GET run carries the environment model and the per-pane checks", envPage.env_rev === 1 && envPage.env?.walls?.length === 2 && envPage.env?.doors?.length === 1 && envPage.geo?.problems >= 1 && Object.keys(envPage.geo?.by_pane ?? {}).length === 3 && envPage.geo.by_pane["2"].some((c) => c.check === "route_wall" && !c.ok), JSON.stringify({ env_rev: envPage.env_rev, problems: envPage.geo?.problems }).slice(0, 300));
+check("page: GET env opens the revision on its own", await (async () => { const e = await api("GET", `${API}/env?id=${eid}&rev=1`); return e.env_rev === 1 && e.committed_rev === 1 && e.draft_rev === null && e.env.committed === true && e.panes.length === 3; })(), "");
+
+const geoTok = await reviewerSession("geospatial", 9);
+const geoBriefed = await tool(geoTok, "sbr_brief", { review_id: envReview, role: "geospatial" });
+check("brief: the geospatial reviewer is given the computed results to confirm", geoBriefed.geo?.available === true && geoBriefed.geo.env_rev === 1 && geoBriefed.geo.problems >= 1 && geoBriefed.geo.checks.some((c) => c.check === "route_wall" && !c.ok), JSON.stringify(geoBriefed.geo ?? geoBriefed).slice(0, 300));
+const checksOne = await tool(geoTok, "sbr_geo_checks", { pane: 2 });
+check("geo_checks: one pane's results, with the numbers behind them", checksOne.from === 2 && checksOne.to === 2 && checksOne.checks.every((c) => c.pane === 2) && checksOne.checks.some((c) => c.check === "route_wall" && c.wall_id === "W-1" && c.map_pin?.[0] === 11), JSON.stringify(checksOne).slice(0, 400));
+
+const framingTok = await reviewerSession("framing", 9);
+const framingBriefed = await tool(framingTok, "sbr_brief", { review_id: envReview, role: "framing" });
+check("brief: the framing reviewer is given the expected shot size per pane", framingBriefed.geo?.expected_shot?.["0"] && framingBriefed.geo.checks.every((c) => c.role === "framing"), JSON.stringify(framingBriefed.geo?.expected_shot ?? framingBriefed).slice(0, 300));
+const drawn = await tool(framingTok, "sbr_report", { review_id: envReview, data: { panes: [{ pane: 0, shot: "CU", angle: "eye" }] } });
+check("report: the drawn shot size is compared with the camera", !drawn.error, JSON.stringify(drawn).slice(0, 200));
+
+const invTok = await reviewerSession("inventory", 9);
+await tool(invTok, "sbr_brief", { review_id: envReview, role: "inventory" });
+const invItems = await tool(invTok, "sbr_env_upsert", { items: [{ id: "HV-03", x: 1 }] });
+check("env_upsert: the inventory reviewer may not move an item", /may not write items/.test(invItems.error ?? ""), JSON.stringify(invItems).slice(0, 200));
+const invReq = await tool(invTok, "sbr_env_upsert", { required: [{ id: "CL-1", name: "Wall clock", room: "O", w: 0.15, d: 0.5, h: 0.5, source: "manuscript p.41" }] });
+check("env_upsert: the inventory reviewer writes its required list into the next draft", invReq.env_rev === 2 && same(invReq.touched?.required, ["CL-1"]), JSON.stringify(invReq).slice(0, 300));
+const invCommit = await tool(invTok, "sbr_env_commit", {});
+check("env_commit: only the environment builder may commit", /only the environment builder can/.test(invCommit.error ?? ""), JSON.stringify(invCommit).slice(0, 200));
+
+await tool(user.token, "sbr_cancel", { id: eid, reason: "smoke test part 3 done" });
 
 console.log(failures ? `${failures} check(s) FAILED` : "all checks passed");
 process.exit(failures ? 1 : 0);

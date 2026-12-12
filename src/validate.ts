@@ -78,6 +78,99 @@ export function intArg(
   return v;
 }
 
+/// A finite number in range, or null when it is absent.
+export function numArg(
+  a: Record<string, any>,
+  name: string,
+  min: number,
+  max: number,
+  where = "",
+): number | null {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "number" || !Number.isFinite(v)) throw new Error(`${path} must be a number`);
+  if (v < min || v > max) throw new Error(`${path} is ${v}; it must be a number from ${min} to ${max}`);
+  return v;
+}
+
+export function reqNum(a: Record<string, any>, name: string, min: number, max: number, where = ""): number {
+  const path = where ? `${where}.${name}` : name;
+  if (a[name] === undefined || a[name] === null) {
+    throw new Error(`${path} is required: a number from ${min} to ${max}`);
+  }
+  return numArg(a, name, min, max, where) as number;
+}
+
+/// An id of an environment entry (`W-12`, `HV-03`, `mara`).
+export function idArg(a: Record<string, any>, name: string, where = ""): string {
+  const path = where ? `${where}.${name}` : name;
+  const s = reqString(a, name, LIMITS.envId, where);
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/.test(s)) {
+    throw new Error(
+      `${path} must be an id of letters, digits, '-', '_', '.' or ':' starting with a letter, a ` +
+        `digit or '_' ('${s}')`,
+    );
+  }
+  return s;
+}
+
+/// An array of objects, each checked by `read`, naming the index in an error.
+export function rowsArg<T>(
+  a: Record<string, any>,
+  name: string,
+  limit: number,
+  read: (entry: Record<string, any>, where: string) => T,
+): T[] {
+  const v = a[name];
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new Error(`${name} must be an array of objects`);
+  if (v.length > limit) throw new Error(`${name} has ${v.length} entries, over the limit of ${limit}`);
+  return v.map((e, i) => {
+    if (!isObj(e)) throw new Error(`${name}[${i}] must be an object`);
+    return read(e, `${name}[${i}]`);
+  });
+}
+
+/// An object keyed by PANE INDEX, each value checked by `read`. A key that is
+/// not a pane index of the storyboard is refused by name.
+export function paneKeyedArg<T>(
+  a: Record<string, any>,
+  name: string,
+  paneCount: number,
+  read: (value: unknown, where: string) => T,
+): Record<string, T> {
+  const v = a[name];
+  if (v === undefined || v === null) return {};
+  if (!isObj(v)) throw new Error(`${name} must be an object of pane index → value`);
+  const keys = Object.keys(v);
+  if (keys.length > LIMITS.panes) {
+    throw new Error(`${name} has ${keys.length} panes, over the limit of ${LIMITS.panes}`);
+  }
+  const out: Record<string, T> = {};
+  for (const k of keys) {
+    const n = Number(k);
+    if (!Number.isInteger(n) || n < 0 || (paneCount > 0 && n >= paneCount)) {
+      throw new Error(
+        `${name} has the key '${k}', which is not a pane index` +
+          (paneCount > 0 ? ` from 0 to ${paneCount - 1}` : ""),
+      );
+    }
+    out[String(n)] = read(v[k], `${name}[${k}]`);
+  }
+  return out;
+}
+
+/// A short text value of a pane-keyed map (a set-state value, a door state).
+export function shortText(value: unknown, max: number, where: string): string {
+  if (typeof value !== "string") throw new Error(`${where} must be a string`);
+  const s = value.trim();
+  if (!s) throw new Error(`${where} must not be empty`);
+  if (s.length > max) throw new Error(`${where} is ${s.length} characters, over the limit of ${max}`);
+  return s;
+}
+
+
 export function reqInt(a: Record<string, any>, name: string, min: number, max: number, where = ""): number {
   const path = where ? `${where}.${name}` : name;
   if (a[name] === undefined || a[name] === null) throw new Error(`${path} is required`);

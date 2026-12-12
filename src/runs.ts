@@ -12,6 +12,7 @@ import {
   requireFolder,
 } from "./host";
 import { capsOf, kickoffMessage, systemPrompt } from "./prompt";
+import { ENV_TOOL_NAMES } from "./envTools";
 import { SESSION_TOOL_NAMES } from "./sessionTools";
 import {
   RUNS,
@@ -273,7 +274,7 @@ export function startRun(body: StartInput, startedBy: string): Run {
     created_at: ts,
     updated_at: ts,
   };
-  const prompt = systemPrompt(run, capsOf(SESSION_TOOL_NAMES));
+  const prompt = systemPrompt(run, capsOf([...SESSION_TOOL_NAMES, ...ENV_TOOL_NAMES]));
   assertFits(RUNS, run.id, run);
   putRun(run);
   appendActivity(

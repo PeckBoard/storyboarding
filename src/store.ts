@@ -27,6 +27,9 @@ import {
   type ActivityLine,
   type ActivityStatus,
   type Change,
+  type EnvItem,
+  type EnvModel,
+  type EnvRequired,
   type Finding,
   type FindingsDoc,
   type ImageChunk,
@@ -403,4 +406,95 @@ export function getReport(runId: string, reviewId: string, role: string): Report
 
 export function putReport(doc: ReportDoc): void {
   putDoc(REPORTS, reportKey(doc.run_id, doc.review_id, doc.role), doc);
+}
+
+// ── The environment model ───────────────────────────────────────────────────
+// `env/<run>:<envRev>` is one revision of the model (PLAN.md, Environment
+// Model). Revisions 1…`run.env_rev` are COMMITTED and never written again;
+// `run.env_rev + 1` is the draft the environment builder is still editing
+// (`committed: false`). `sbr_env_commit` only has to flip that flag and bump
+// the run, so nothing is copied and no older revision moves.
+//
+// A model too big for one document is split per room: the shell keeps
+// everything shared (rooms, walls, doors, characters, positions, cameras, set
+// states) and `env/<run>:<envRev>:<room>` keeps that room's items and
+// required rows. `split_rooms` on the shell says which rooms were split out.
+// Every part is size-checked BEFORE the first write, so a split write cannot
+// fail half-way.
+
+function normaliseEnv(model: EnvModel): EnvModel {
+  return {
+    ...model,
+    rooms: Array.isArray(model.rooms) ? model.rooms : [],
+    walls: Array.isArray(model.walls) ? model.walls : [],
+    doors: Array.isArray(model.doors) ? model.doors : [],
+    items: Array.isArray(model.items) ? model.items : [],
+    characters: Array.isArray(model.characters) ? model.characters : [],
+    positions: isObj(model.positions) ? model.positions : {},
+    cameras: isObj(model.cameras) ? model.cameras : {},
+    setStates: Array.isArray(model.setStates) ? model.setStates : [],
+    required: Array.isArray(model.required) ? model.required : [],
+    split_rooms: Array.isArray(model.split_rooms) ? model.split_rooms : [],
+    edited_by: Array.isArray(model.edited_by) ? model.edited_by : [],
+  };
+}
+
+/// One revision of the environment model, rooms rejoined, or null when that
+/// revision was never written.
+export function getEnv(runId: string, envRev: number): EnvModel | null {
+  const v = storeGet(ENV, envKey(runId, envRev));
+  if (!isObj(v) || typeof v.env_rev !== "number") return null;
+  const shell = normaliseEnv(v as EnvModel);
+  if (!shell.split_rooms.length) return shell;
+  const items: EnvItem[] = [...shell.items];
+  const required: EnvRequired[] = [...shell.required];
+  for (const room of shell.split_rooms) {
+    const part = storeGet(ENV, envKey(runId, envRev, room));
+    if (!isObj(part)) continue;
+    if (Array.isArray(part.items)) items.push(...(part.items as EnvItem[]));
+    if (Array.isArray(part.required)) required.push(...(part.required as EnvRequired[]));
+  }
+  return { ...shell, items, required };
+}
+
+/// Write a revision, splitting the items and required rows per room when the
+/// whole model would pass the document budget.
+export function putEnv(model: EnvModel): void {
+  const whole = normaliseEnv(model);
+  const stale = whole.split_rooms;
+  const flat: EnvModel = { ...whole, split_rooms: [] };
+  const key = envKey(whole.run_id, whole.env_rev);
+
+  if (docBytes(flat) <= DOC_BUDGET_BYTES) {
+    putDoc(ENV, key, flat);
+    for (const room of stale) storeDelete(ENV, envKey(whole.run_id, whole.env_rev, room));
+    return;
+  }
+
+  const rooms = [
+    ...new Set([...whole.items.map((i) => i.room), ...whole.required.map((r) => r.room)]),
+  ]
+    .filter((r) => typeof r === "string" && r)
+    .sort();
+  const parts = rooms.map((room) => ({
+    room,
+    data: {
+      run_id: whole.run_id,
+      env_rev: whole.env_rev,
+      room,
+      items: whole.items.filter((i) => i.room === room),
+      required: whole.required.filter((r) => r.room === room),
+    },
+  }));
+  const shell: EnvModel = { ...whole, items: [], required: [], split_rooms: rooms };
+
+  // Build and check everything before writing anything.
+  assertFits(ENV, key, shell);
+  for (const part of parts) assertFits(ENV, envKey(whole.run_id, whole.env_rev, part.room), part.data);
+
+  for (const part of parts) putDoc(ENV, envKey(whole.run_id, whole.env_rev, part.room), part.data);
+  putDoc(ENV, key, shell);
+  for (const room of stale) {
+    if (!rooms.includes(room)) storeDelete(ENV, envKey(whole.run_id, whole.env_rev, room));
+  }
 }

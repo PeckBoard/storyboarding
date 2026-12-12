@@ -7,7 +7,7 @@
 
 import { htmlResponse, jsonResponse, errMsg } from "./verdict";
 import { PAGE } from "./page";
-import { imageChunk, pageState, reviewFindings, runDetail, runSummary } from "./state";
+import { envDetail, imageChunk, pageState, reviewFindings, runDetail, runSummary } from "./state";
 import { cancelRun, startRun } from "./runs";
 import { adjustPaneBoxes, recordUserChange, waiveFinding } from "./userActions";
 
@@ -68,6 +68,10 @@ const ROUTES: Record<string, Handler> = {
   // fills in an earlier one the owner opens.
   [`GET ${API}/findings`]: (_body, query) =>
     reviewFindings(queryParam(query, "id") ?? "", queryParam(query, "review") ?? ""),
+  // One revision of the environment model and its computed checks. The run
+  // answer carries the revision under review; this opens an earlier one.
+  [`GET ${API}/env`]: (_body, query) =>
+    envDetail(queryParam(query, "id") ?? "", queryParam(query, "rev")),
   // One base64 chunk of a stored image; the bridge carries text only, so the
   // page joins the chunks into a `data:` URL itself.
   [`GET ${API}/image`]: (_body, query) => imageChunk(queryParam(query, "sha"), queryParam(query, "n")),

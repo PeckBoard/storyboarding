@@ -14,12 +14,12 @@
 // verified tool context gives us, so a role cannot claim to be another. Every
 // accepted call also ticks the run's clock, which is how a batch window that
 // closed is acted on without a timer (flow.ts).
-//
 // `sbr_env_get` / `sbr_env_upsert` / `sbr_env_commit` / `sbr_geo_checks` are
-// card 3's: they register here the same way, and the two extension points they
-// need are `envScope` in flow.ts (scope persistence from the model) and
-// `geoBrief` below (the computed results a brief carries).
+// in `envTools.ts`, and the two places they reach into this card's code are
+// `envScope` in flow.ts (scope persistence from the model) and `geoBrief`
+// below (the computed results a brief carries).
 
+import { geoBlock, geoForReview, rolesWithGeo } from "./geo";
 import { readFileBase64 } from "./host";
 import { contentId, imageSize, mimeOf } from "./image";
 import {
@@ -30,6 +30,7 @@ import {
   bumpRunProgress,
   createReview,
   finishReviewIfDone,
+  recordComputedFindings,
   recordFinding,
   setLedgerStatus,
   settleRole,
@@ -487,18 +488,26 @@ export function toolSubmitChange(args: any, context: any): unknown {
 
 // ── sbr_brief ───────────────────────────────────────────────────────────────
 
-/// The computed geometry results a brief carries for the role. Card 3 fills
-/// this in from the geometry engine; until then the brief says so plainly, so
-/// a reviewer does not wait for results that cannot come.
-export function geoBrief(_run: Run, _review: Review, role: ReviewerRole): Record<string, unknown> | null {
-  if (role !== "geospatial" && role !== "framing") return null;
-  return {
-    available: false,
-    note:
-      "The environment model and the computed geometry checks are not in this build yet, so there " +
-      "are no computed results to confirm. Check what the drawings themselves show and report only " +
-      "what you can see.",
-  };
+/// The computed geometry results a brief carries for the role (PLAN.md,
+/// Geometry Engine). The geospatial and framing reviewers get the results
+/// their own findings are filed under; the shot-grammar reviewer gets the
+/// 180° line and the expected shot size as ADVICE, because its cut cards are
+/// computed from the same model.
+///
+/// With no environment model committed, the block says so and names what is
+/// missing, so a reviewer does not wait for results that cannot come.
+export function geoBrief(run: Run, review: Review, role: ReviewerRole): Record<string, unknown> | null {
+  if (!rolesWithGeo().includes(role)) return null;
+  if (review.env_rev <= 0) {
+    return {
+      available: false,
+      env_rev: 0,
+      note:
+        "No environment model has been committed for this run, so there are no computed results to " +
+        "confirm. Check what the drawings themselves show and report only what you can see.",
+    };
+  }
+  return geoBlock(geoForReview(run, review), role, { advisory: role === "shot_grammar" });
 }
 
 export function toolBrief(args: any, context: any): unknown {
@@ -779,6 +788,14 @@ export function toolReport(args: any, context: any): unknown {
       (merged.headline as string) || `Reported ${Object.keys(merged).length} section(s)`,
       LIMITS.activityLine,
     );
+    // The drawn shot size, angle, screen side and cast are the only facts
+    // about a DRAWING the geometry engine can be given, and they arrive here.
+    // Running the engine again now is what turns a drawn-vs-expected
+    // mismatch into a computed finding; it is idempotent, so nothing earlier
+    // is recorded twice.
+    if (role === "framing" || role === "shot_grammar") {
+      recordComputedFindings(requireRun(fresh.id), review);
+    }
     afterReviewerCall(fresh, review, state);
   } else {
     clearSessionIdle(sid);

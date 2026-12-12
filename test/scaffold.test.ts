@@ -88,11 +88,11 @@ describe("manifest", () => {
       "sbr_finding",
       "sbr_report",
       "sbr_ledger_update",
+      "sbr_env_get",
+      "sbr_env_upsert",
+      "sbr_env_commit",
+      "sbr_geo_checks",
     ]);
-    // The environment and geometry tools are card 3's; nothing here may
-    // promise them before they exist.
-    expect(names).not.toContain("sbr_env_get");
-    expect(names).not.toContain("sbr_geo_checks");
     for (const t of m.mcp_tools) {
       expect(t.input_schema.type).toBe("object");
       expect(t.input_schema.additionalProperties).toBe(false);

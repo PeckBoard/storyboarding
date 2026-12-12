@@ -264,6 +264,9 @@ export const ROLE_SCHEMAS: Record<ReviewerRole, RoleSchema> = {
         pane: { kind: "pane", req: true },
         /// What the drawing shows; the model's expectation is computed.
         shot: { kind: "enum", values: ["ECU", "CU", "MCU", "MS", "WS", "EWS"] },
+        /// Which side of frame the model's FIRST character is drawn on. The
+        /// geometry engine compares it with the projected order of the two
+        /// characters (`drawn_side`).
         side: { kind: "enum", values: ["left", "right", "centre", "unclear"] },
         eyeline: { kind: "string", max: TEXT },
       },
@@ -331,6 +334,10 @@ export const ROLE_SCHEMAS: Record<ReviewerRole, RoleSchema> = {
         /// the engine compares them with the pane camera.
         shot: { kind: "enum", values: ["ECU", "CU", "MCU", "MS", "WS", "EWS"] },
         angle: { kind: "enum", values: ["low", "eye", "high", "overhead", "dutch"] },
+        /// The characters the DRAWING shows, by model id or name. The engine
+        /// compares them with the characters the pane camera can see
+        /// (`drawn_in_frame`).
+        characters: { kind: "strings", max: LIMITS.envId, limit: LIMITS.characters },
         note: { kind: "string", max: TEXT },
       },
     },

@@ -31,6 +31,7 @@ describe("the declared routes", () => {
       `GET ${API}/state`,
       `GET ${API}/run`,
       `GET ${API}/findings`,
+      `GET ${API}/env`,
       `GET ${API}/image`,
       `POST ${API}/start`,
       `POST ${API}/change`,

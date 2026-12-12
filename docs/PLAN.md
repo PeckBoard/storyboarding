@@ -115,8 +115,8 @@ Units are metres, map coordinates `x` east and `y` south (SVG orientation), `z` 
 
 ```text
 rooms:      [{ id, name, x, y, w, h, level }]
-walls:      [{ id, x1, y1, x2, y2, height }]          openings are gaps between wall segments
-doors:      [{ id, kind: door|hatch|window, x1, y1, x2, y2, statesByPane? }]
+items:      [{ id, name, room, x, y, w, d, h, rotationDeg, source, provisional, positionsByPane? }]
+characters: [{ id, name, heightM, colour }]
 items:      [{ id, name, room, x, y, w, d, h, rotationDeg, source, provisional }]
 characters: [{ id, name, heightM, colour }]
 positions:  { [paneIndex]: { [characterId]: { x, y, facingDeg } } }
@@ -124,6 +124,23 @@ cameras:    { [paneIndex]: { x, y, z, yawDeg, pitchDeg, fovDeg, aspect } }
 setStates:  [{ id, label, valuesByPane: { [paneIndex]: string }, motivatedBy?: beat }]
 required:   [{ id, name, room, w, d, h, source }]       inventory reviewer's independently derived list
 ```
+
+### Environment Rules Settled in Card 3
+
+The code side is `src/types.ts` (the document), `src/env.ts` (reading a call into the model) and `src/envTools.ts` (the tools).
+
+`env/<run>:<envRev>`: `{ run_id, env_rev, committed, rooms, walls, doors, items, characters, positions, cameras, setStates, required, split_rooms, edited_by, created_at, updated_at }`.
+
+- **Revisions and the draft.** Revisions `1 … run.env_rev` are COMMITTED and never written again; `run.env_rev + 1` is the draft `sbr_env_upsert` edits (`committed: false`). `sbr_env_commit` only flips that flag and bumps `run.env_rev`, so nothing is copied and no running review's frozen revision moves. A new draft starts as a copy of the revision in force, so an edit never loses what an earlier revision established. A commit needs at least one room.
+- **Splitting.** When a revision would pass the 250,000-byte document budget, its items and required rows are written per room into `env/<run>:<envRev>:<room>` and the shell lists those rooms in `split_rooms`; `getEnv` rejoins them. Every part is size-checked before the first write, so a split write cannot fail half-way, and a single room that will not fit is refused with the limit named.
+- **Patch semantics, ids stable.** Every list is upserted BY ID: an id the model already holds is updated field by field (what the call leaves out keeps its value), a new id must carry every field without a default, nothing is renamed, and `remove: { rooms, walls, doors, items, characters, set_states, required }` is the only way an entry leaves the model. Removing a room that still holds items is refused by name; removing a character also drops its positions.
+- **Walls are SEGMENTS and may share an id.** `W-4` is four rows in the mockup, and the openings are the gaps between them, so a wall row is identified by its id AND its two ends and must always carry all four coordinates. To move a segment, remove the wall and add its segments again. Doors, items, rooms, characters, set states and required rows have unique ids.
+- **Defaults.** Wall `height` 2.6 m; character `heightM` 1.75 m; camera `z` 1.5 m, `pitchDeg` 0, `fovDeg` 55, `aspect` 400 / 240 — the mockup's lens. A new camera must carry `x`, `y` and `yawDeg`. `yawDeg` runs from east towards south (the map's own sense of `y`) and `pitchDeg` is positive looking UP.
+- **`positionsByPane` on an item** records where it stands in a pane when it is moved during the scene; the object-jump check reads it, and the position in force at a pane is the latest entry at or before it, else the item's base `x, y`.
+- **Cross-references are checked**: an item or required row must name a room the model holds, and a position must name a character it holds. Pane keys of `positions`, `cameras`, `statesByPane` and `positionsByPane` must be pane indexes of the storyboard.
+- **Who may write what.** `sbr_env_upsert` and `sbr_env_commit` are the environment builder's; the inventory reviewer may write only `required` (and `remove.required`). `sbr_env_get` is open to any run session, and a session with no `session_index` entry that names a run REGISTERS as that run's environment builder on its first `sbr_env_get` / `sbr_env_upsert` / `sbr_env_commit`, exactly as a findings reviewer registers on its first `sbr_ledger_update`. The run records it as `env_session_id`.
+- **The inventory reviewer never audits a revision it edited** (PLAN.md, Roles). Three things enforce it: a session cannot hold two roles (`sbr_brief` refuses the builder's session), the run's `env_session_id` is refused as an inventory writer, and an inventory write is refused when the session appears in the `edited_by` list of the revision its review froze. Its `required` rows land in the DRAFT, which is always a later revision than the one it audits.
+- **`sbr_env_get`** answers with the revision the caller's review froze, else the draft, else the last committed revision; `env_rev` names another. A revision that was never written comes back as an empty model with `missing` saying what the checks cannot do yet.
 
 ## Geometry Engine
 
@@ -141,6 +158,24 @@ Pure TypeScript in `src/geometry/`, no host calls, fully unit-tested. It runs on
 
 Projection: camera basis from `lookAt(eye, target)` in right-handed coordinates `(x, −y, z)`; focal length `(W/2) / tan(fov/2)`. The mockup's `proj`, `charBox`, `expShot`, `sideOf` and `segHit` are the reference implementation.
 
+
+### Geometry Rules Settled in Card 3
+
+`src/geometry/` is `vec.ts` (vectors and `W3`, the map → world bridge), `plan.ts` (`orient`, `properlyCross`, `segHit`, `crossPoint`, `roomOf`, `sideOf`), `camera.ts` (`lookAt`, `cameraBasis`, `proj`, `charBox`, `projectCharacter`, `shotOf`, the thresholds) and `checks.ts` (the checks). `src/geo.ts` is the only module that joins it to the store.
+
+- **Facts, not just findings.** A check answers with a FACT per thing it could decide — `{ id, check, role, pane, ok, severity, message, evidence, fix, map_pin, object_id, wall_id, characters, data }` — whether or not anything is wrong. The facts that are not `ok` become computed findings; the rest are what `sbr_brief` and `sbr_geo_checks` show a reviewer so it can confirm them. Check ids: `line_180`, `route_wall`, `sightline`, `camera_room`, `object_jump`, `expected_shot`, `in_frame`, `drawn_shot`, `drawn_angle`, `drawn_side`, `drawn_in_frame`.
+- **A fact's `id` is stable** (`route_wall:7:ilo:W-12`): the same model and panes always produce the same id. A finding records it as `computed_id`, which is how one computed fact never opens a second ledger id, however often the engine runs.
+- **Role attribution.** Everything decided on the 2D plan is the `geospatial` reviewer's (`line_180`, `route_wall`, `sightline`, `camera_room`, `object_jump`); everything decided by projecting through the pane camera is the `framing` reviewer's (`expected_shot`, `in_frame`, `drawn_*`). A fact of a role the run disabled is dropped — there would be nobody to confirm it. The `shot_grammar` reviewer is SHOWN the 180° line, the expected shot size and the drawn-side result as advice, because its cut cards are computed from the same model, but the findings stay the geospatial and framing reviewers'.
+- **Severity**: `route_wall` is a `BLOCKER` (it cannot be drawn at all); `line_180`, `sightline`, `camera_room`, `object_jump` and every `drawn_*` mismatch are `MAJOR`. `expected_shot` and `in_frame` are informational facts and never findings on their own.
+- **A pair check only compares consecutive panes of the SAME SCENE** (the label prefix, `S4-01` → `S4`), and is reported on the later pane: a cut to another scene is neither a walk nor a continuous eyeline.
+- **Object jump**: an item counts as moved past 0.25 m (a drawing is not a survey), and the move is motivated when ANY set state takes a new value at the later pane.
+- **Expected camera angle**: `pitchDeg ≥ 15` → `low`, `≤ −45` → `overhead`, `≤ −15` → `high`, else by height (`z ≤ 1.0` → `low`, `z ≥ 2.2` → `high`, else `eye`). A drawn `dutch` angle is never compared: the model has no roll.
+- **The frame is measured in fractions of its own height** (width `aspect`, height 1), so a shot-size fraction is the same number the mockup's 400 × 240 canvas produces and does not depend on how many pixels the page draws.
+- **What only vision can tell** reaches the engine through two reports: `framing.panes[]` gives `shot`, `angle` and `characters` (the characters the drawing shows), `shot_grammar.panes[]` gives `shot` and `side` (which side of frame the model's FIRST character is drawn on). The drawn-vs-expected facts exist only for the panes a report has reached.
+- **When it runs.** On every `sbr_env_commit` (the answer says what it found per check), when a review starts (`createReview` / `startReview` → `recordComputedFindings`), and again when the `framing` or `shot_grammar` reviewer reports — that last one is what turns a drawn-vs-expected mismatch into a computed finding. Every pass is idempotent. Results are never cached: a check is cheap and the drawn comparison changes the moment a reviewer reports.
+- **A review keeps the revision it froze.** A commit during a running review does not rewrite that review's computed findings; the commit's answer says so and asks for a change (`sbr_submit_change` with `env_touched`), whose change review freezes the new revision and carries its computed findings.
+- **A computed finding is not a pane RESULT.** It is counted against its role, but it does not set the pane's state, because the engine records it before the reviewer has looked — a pane with a result would let the role finish without checking it.
+- **Scope from the model** (`envScope`): a touched set state persists into each later pane until the pane that gives it a new value, which the model now says. An item has no "appears in" list, so a touched item still persists to the end of the storyboard — too wide rather than too narrow.
 ## Reviews and Changes
 
 - **Round 1** (`full`): all enabled reviewers on every pane.
@@ -196,7 +231,7 @@ Validation is strict; errors name the JSON path so the agent can retry. The call
 | `sbr_pane_start`, `sbr_pane_done` | reviewers | Current pane and pane result |
 | `sbr_finding` | reviewers | Severity, pane, box, evidence, fix, optional map pin / object / wall |
 | `sbr_report` | reviewers | Role view data (schemas below) |
-| `sbr_env_get`, `sbr_env_upsert`, `sbr_env_commit` | environment builder (get: any run session) | Environment model edits and versioning |
+| `sbr_env_get`, `sbr_env_upsert`, `sbr_env_commit` | environment builder (get: any run session; the inventory reviewer may upsert only `required`) | Environment model edits and versioning. `upsert` edits the DRAFT revision and `commit` freezes it; see Environment Rules Settled in Card 3 |
 | `sbr_geo_checks` | geospatial, framing | Computed results for a pane range |
 | `sbr_ledger_update` | orchestrator, findings reviewer | Ledger status changes except waivers |
 
@@ -210,12 +245,12 @@ Each role's view on the page is built from its `reports/` document plus its find
 | `anatomy` | per pane: joints `[[x,y]...]` per figure (0–1), close-up boxes with labels |
 | `character` | references `[{ character, sheet, notes[] }]`, per pane character boxes, state rows `[{ label, valuesByPane }]` |
 | `environment` | per pane: previous pane in the same room, differences `[{ box, note }]`; set-state rows come from the model |
-| `shot_grammar` | drawn shot size per pane, screen side, eyeline notes; cut cards are computed from the model |
+| `shot_grammar` | drawn shot size per pane, `side` (which side of frame the model's FIRST character is drawn on), eyeline notes; cut cards are computed from the model |
 | `coverage` | beats `[{ beat, ref, panes[] }]`, format checklist `[{ item, status }]` |
 | `cold_read` | summary per pane, written before comparison; comparison rows `[{ pane, beat, summary, match }]` added by the findings reviewer |
 | `timing_sound` | shot durations, dialogue placement, sound effect and music cues |
 | `geospatial` | nothing extra; checks are computed |
-| `framing` | drawn shot size and angle per pane |
+| `framing` | drawn shot size and angle per pane, and `characters`: the characters the DRAWING shows (by model id or name), which the in-frame check is compared against |
 | `inventory` | required items and audit results per item |
 | `orchestrator` | computed from reviews, ledger and changes |
 
@@ -240,6 +275,7 @@ The page is global (a sidebar entry at `/plugin-api/v1/storyboarding`) and talks
 | --- | --- |
 | `GET /state` | `{ runs, folders, models, roles, phases, defaults }` — runs newest first (each with `live`), the folder and model dropdown data (never a Fable model), the role table (id, name, initials, colour, `text_only`, `reviewer`) for all 14 role ids and `{ model, batchWindowSec, roundCap }` defaults. It also ticks EVERY live run |
 | `GET /run?id=` | the whole run screen, below. It can be opened straight from `#/run/<id>` with no `GET state` behind it |
+| `GET /env?id=&rev=` | `{ run_id, env_rev, committed_rev, draft_rev, env, geo, panes }` — one revision of the environment model with its computed checks, so the page can open an earlier revision beside the one under review. `rev` defaults to the last committed revision; `rev=0` answers `env: null`; a revision past the draft is refused by name |
 | `GET /findings?id=&review=` | `{ review_id, findings, counts }` — one earlier review's findings (the run answer carries the live review's inline) and `counts` by severity |
 | `GET /image?sha=&n=` | one base64 chunk: `{ sha, n, chunks, mime, width, height, base64_len, data }`. The bridge carries text only, so the page fetches `n = 0 … chunks - 1` and joins them into a `data:` URL |
 | `POST /start` | `{ run }` — the same validation as `sbr_start`, recorded as `user:<id>` |
@@ -260,20 +296,22 @@ The page is global (a sidebar entry at `/plugin-api/v1/storyboarding`) and talks
 | `review` | the id of the review the answer is about: the one batching or running, else the newest |
 | `findings` | that review's findings in full |
 | `ledger` | every `ledger/<run>` entry, sorted by id |
-| `changes` | every change in submission order |
-| `panes` | the panes of the revision the shown review froze, WITHOUT image data: `{ index, label, page, scene, box, image, page_image, image_path, page_image_path, findings }` (`image`/`page_image` are shas for `GET /image`, `findings` is the count against that pane in the shown review) |
 | `panes_sb_rev` | which storyboard revision those panes are, so the header can say so when the run has moved on |
+| `env` | the environment model of the revision the shown review froze: `{ env_rev, committed, rooms, walls, doors, items, characters, positions, cameras, set_states, required, edited_by, created_at, updated_at, counts }`, or null before the first commit |
+| `env_rev` | which environment revision `env` and `geo` are |
+| `geo` | the computed checks of that revision: `{ env_rev, problems, missing, expected_shot: { [pane]: shot }, by_pane: { [pane]: fact[] } }`, or null before the first commit. A fact is `{ id, check, role, pane, ok, severity, message, evidence, fix, map_pin, object_id, wall_id, characters, data }` |
 | `reports` | role id → that role's `reports/` data for the shown review, which is what each reviewer view draws |
 | `counts` | `{ open_findings, ledger: {by status}, severity: {by severity of the shown review}, findings_by_review: { [reviewId]: n } }` |
 
-Card 3's extension points into the flow engine are `envScope` in `src/flow.ts` (what the environment model contributes to a change review's scope) and `geoBrief` in `src/sessionTools.ts` (the computed results a brief carries); both answer "no model yet" today and are the only places card 3 has to touch in card 2's code.
+Card 2's two extension points for card 3 are now filled in: `envScope` in `src/flow.ts` reads the committed model, and `geoBrief` in `src/sessionTools.ts` returns `src/geo.ts`'s block for `geospatial`, `framing` and `shot_grammar` (and `{ available: false }` with a plain note when no revision has been committed).
+
 ## Storyboard Intake
 
 - Image per pane: the orchestrator lists the files and calls `sbr_set_panes`.
 - Page images or PDF: the orchestrator renders pages with `pdftoppm` through `run_command` into the run's work folder inside the project, proposes pane boxes by looking at each page, crops panes, and calls `sbr_set_panes` with both the page images and the boxes. The owner can adjust boxes on the page before the run starts; an adjustment creates a new storyboard revision.
 
 ## Testing
-
+- `npm test` (vitest): store, flow engine (batching, superseding, scope widening, fixed/still/new, closing rules, round cap), geometry engine (every check with planted cases, including the mockup's scenario: one 180° break at S4-01 → S4-02, Ilo's route through W-12, S4-05 drawn CU vs expected MS), tools validation, page rendering with fixtures. The geometry is `test/geometry.test.ts` on the mockup fixture in `test/mockEnv.ts`, and the environment tools, their permissions, the per-room splitting, the computed findings and the page's environment answers are `test/envTools.test.ts`.
 - `npm test` (vitest): store, flow engine (batching, superseding, scope widening, fixed/still/new, closing rules, round cap), geometry engine (every check with planted cases, including the mockup's scenario: one 180° break at S4-01 → S4-02, Ilo's route through W-12, S4-05 drawn CU vs expected MS), tools validation, page rendering with fixtures.
 - `./build.sh` builds `dist/plugin.wasm`; `test/ffi.test.ts` keeps `src/index.d.ts` in sync with host calls.
 - `scripts/mcp-smoke.mjs`: end-to-end against a scratch Peckboard with mock sessions.
