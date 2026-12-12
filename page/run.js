@@ -117,7 +117,7 @@ export function createRunView(actions) {
 
   const envT = h("h2", { text: "Environment" });
   const envN = h("span", { class: "n" });
-  const mini = h("div", { class: "map mini", testid: "sb-mini", title: "Open the 2D map" });
+  const mini = h("div", { class: "map", testid: "sb-mini", title: "Open the 2D map", role: "button", tabindex: "0" });
   mini.addEventListener("click", () => {
     ui.view = "2d";
     ui.sel = null;
@@ -486,7 +486,9 @@ export function createRunView(actions) {
   function stagePane() {
     const p = ctx.byIdx.get(ui.cur);
     const ar = aspectOf(p.image);
-    const pw = h("div", { class: "pw", style: { aspectRatio: String(ar), maxWidth: `calc((100vh - 300px) * ${ar.toFixed(4)})` } });
+    // As wide as the stage allows while its height still fits (the stage is a
+    // size container: 100cqh is its height).
+    const pw = h("div", { class: "pw", style: { aspectRatio: String(ar), width: `min(100%, calc(100cqh * ${ar.toFixed(4)}))` } });
     pw.append(paneSvg(ui.cur, { boxes: true, sel: ui.sel }));
     const pc = ctx.env ? paneCam(ctx.env, ui.cur) : null;
     if (ui.ghost && pc) {
@@ -592,7 +594,7 @@ export function createRunView(actions) {
       }
       sv.append(g);
     }
-    const wrap = h("div", { class: "pagewrap", style: { aspectRatio: String(ar), maxWidth: `calc((100vh - 290px) * ${ar.toFixed(4)})` } }, sv);
+    const wrap = h("div", { class: "pagewrap", style: { aspectRatio: String(ar), width: `min(100%, calc((100cqh - 30px) * ${ar.toFixed(4)}))` } }, sv);
     viewEl.append(wrap);
     // Pane-box adjustment: intake only (POST panes is refused while a review
     // batches or runs; the Record change form is the door then).

@@ -56,7 +56,7 @@ export function combo({ options = [], value = null, multiple = false, placeholde
             const on = multiple ? val.includes(o.value) : val === o.value;
             const row = h(
               "div",
-              { class: "cb-opt" + (on ? " on" : "") + (k === active ? " act" : ""), role: "option", "aria-selected": on ? "true" : "false", "data-value": o.value },
+              { class: "cb-opt" + (on ? " on" : "") + (k === active ? " hot" : ""), role: "option", "aria-selected": on ? "true" : "false", "data-value": o.value },
               multiple ? h("span", { class: "cb-box" }, on ? icon("check") : null) : null,
               h("span", { class: "cb-l" }, h("b", { text: o.label }), o.hint ? h("small", { text: o.hint }) : null),
             );
@@ -145,8 +145,13 @@ export function combo({ options = [], value = null, multiple = false, placeholde
   return api;
 }
 
+/// A labelled field. A native input is wrapped in <label>; a dropdown is not,
+/// because a click anywhere inside a <label> re-clicks its first button and
+/// would reopen the list the user just picked from (the dropdown's button
+/// carries its own aria-label).
 function field(label, control, hint) {
-  return h("label", { class: "fld" }, h("span", { class: "fl", text: label }), control, hint ? h("small", { class: "fh", text: hint }) : null);
+  const native = /^(INPUT|TEXTAREA|SELECT)$/.test(control.tagName);
+  return h(native ? "label" : "div", { class: "fld" }, h("span", { class: "fl", text: label }), control, hint ? h("small", { class: "fh", text: hint }) : null);
 }
 
 function fmtSize(n) {

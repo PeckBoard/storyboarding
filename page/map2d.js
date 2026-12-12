@@ -7,7 +7,7 @@
 // Every string is set with textContent.
 
 import { svg as s } from "./dom.js";
-import { charsAt, envBounds } from "./geo.js";
+import { charsAt, envBounds, itemAt } from "./geo.js";
 
 let gridSeq = 0;
 
@@ -62,7 +62,10 @@ export function map2d(env, o = {}) {
     }
   }
   const badObj = new Set(findings.filter((f) => f.object_id).map((f) => f.object_id));
-  for (const it of env.items) {
+  for (const base of env.items) {
+    // Where the item stands in the current pane (an item moved during the
+    // scene carries positionsByPane).
+    const it = itemAt(base, o.cur);
     const on = o.hl === it.id;
     const bad = badObj.has(it.id);
     const g = s("g", { "data-item": it.id, transform: it.rotationDeg ? `rotate(${it.rotationDeg} ${it.x + it.w / 2} ${it.y + it.d / 2})` : null });

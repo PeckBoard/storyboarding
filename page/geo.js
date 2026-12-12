@@ -79,6 +79,7 @@ export function normEnv(env) {
     rotationDeg: num(o.rotationDeg),
     source: str(o.source),
     provisional: o.provisional === true,
+    positionsByPane: obj(o.positionsByPane),
   }));
   const characters = arr(env.characters).map((c, i) => ({
     id: str(c.id, "C" + (i + 1)),
@@ -107,7 +108,9 @@ export function normEnv(env) {
       aspect: num(c.aspect, DEFAULT_ASPECT) || DEFAULT_ASPECT,
     };
   }
-  const setStates = arr(env.setStates).map((s, i) => ({
+  // `GET run` names it `set_states` (snake_case like every plugin answer);
+  // PLAN.md's model block and the fixtures say `setStates`.
+  const setStates = arr(env.set_states !== undefined ? env.set_states : env.setStates).map((s, i) => ({
     id: str(s.id, "SS" + (i + 1)),
     label: str(s.label, str(s.id)),
     valuesByPane: obj(s.valuesByPane),
@@ -123,6 +126,21 @@ export function normEnv(env) {
     source: str(r.source),
   }));
   return { rooms, walls, doors, items, characters, positions, cameras, setStates, required };
+}
+
+/// Where an item stands in a pane: its latest `positionsByPane` entry at or
+/// before the pane, else its base position (PLAN.md, Environment Rules).
+export function itemAt(item, pane) {
+  let best = -1;
+  let at = null;
+  for (const [k, p] of Object.entries(item.positionsByPane || {})) {
+    const n = Number(k);
+    if (pane !== null && pane !== undefined && n <= pane && n > best && p && typeof p === "object") {
+      best = n;
+      at = p;
+    }
+  }
+  return at ? { ...item, x: num(at.x, item.x), y: num(at.y, item.y) } : item;
 }
 
 /// The plan's extent: rooms, walls and items together, never empty.
@@ -402,7 +420,8 @@ export function sceneQuads(env, o = {}) {
       q.push({ p: [W3(ax, ay, 0), W3(bx, by, 0), W3(bx, by, H), W3(ax, ay, H)], c: bad ? CL.bad : CL.wall, s: Math.abs(w.x1 - w.x2) < 1e-6 ? 0.86 : 0.74, e: 1 });
     }
   }
-  for (const it of env.items) {
+  for (const base of env.items) {
+    const it = itemAt(base, o.pane);
     const col = badItems.has(it.id) ? CL.bad : o.hl === it.id ? CL.hl : CL.obj;
     boxQ(q, it.x, it.y, 0, it.w, it.d, Math.max(0.02, it.h), it.rotationDeg, col);
   }

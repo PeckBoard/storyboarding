@@ -306,34 +306,16 @@ describe("GET run with review=", () => {
   });
 });
 
+// The env answer with a committed model is card 3's (test/envTools.test.ts);
+// here only what the page relies on before the first commit.
 describe("GET run env", () => {
-  it("is null before the first environment commit", () => {
+  it("is null before the first environment commit, for the live and an earlier review", () => {
     const seeded = seedReviewing();
     const j = get("/run", `id=${seeded.runId}`).json;
     expect(j.env).toBe(null);
     expect(j.env_rev).toBe(0);
-  });
-
-  it("carries the model of the revision the shown review froze, merged when split per room", () => {
-    const seeded = seedReviewing();
-    const docs = seeded.host.docs;
-    const r = run(seeded.runId);
-    docs[`runs/${seeded.runId}`] = { ...r, env_rev: 2 };
-    const rv = review(seeded.runId, seeded.reviewId);
-    docs[`reviews/${seeded.runId}:${seeded.reviewId}`] = { ...rv, env_rev: 1 };
-    docs[`env/${seeded.runId}:1`] = { rooms: [{ id: "A", name: "Airlock", x: 0, y: 0, w: 8, h: 9 }], walls: [], cameras: { 0: { x: 1, y: 1 } } };
-    docs[`env/${seeded.runId}:2`] = { model: { rooms: [{ id: "A", name: "Airlock", x: 0, y: 0, w: 8, h: 9 }], items: [{ id: "L-1" }] }, rooms_split: ["O"] };
-    docs[`env/${seeded.runId}:2:O`] = { rooms: [{ id: "O", name: "Ops", x: 20, y: 0, w: 10, h: 10 }], items: [{ id: "K-1" }], cameras: { 3: { x: 22, y: 2 } } };
-    const frozen = get("/run", `id=${seeded.runId}`).json;
-    expect(frozen.env_rev).toBe(1);
-    expect(frozen.env.rooms.map((x: any) => x.id)).toEqual(["A"]);
-
-    docs[`reviews/${seeded.runId}:${seeded.reviewId}`] = { ...rv, env_rev: 0 };
-    const latest = get("/run", `id=${seeded.runId}`).json;
-    expect(latest.env_rev).toBe(2);
-    expect(latest.env.rooms.map((x: any) => x.id)).toEqual(["A", "O"]);
-    expect(latest.env.items.map((x: any) => x.id)).toEqual(["L-1", "K-1"]);
-    expect(latest.env.cameras).toEqual({ 3: { x: 22, y: 2 } });
+    expect(j.geo).toBe(null);
+    expect(get("/run", `id=${seeded.runId}&review=${seeded.reviewId}`).json.env).toBe(null);
   });
 });
 

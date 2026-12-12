@@ -8,7 +8,8 @@
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
 // Host page query: `at=change|running|noenv|empty` picks the fixture moment,
-// `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`).
+// `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`), `h=` a frame
+// height in px (to capture a narrow page whole).
 // The page is served with its real Content-Security-Policy (src/page.ts).
 
 import http from "node:http";
@@ -49,6 +50,8 @@ const HOST = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewp
 <script>
 const q=new URLSearchParams(location.search);const at=q.get("at")||"change";const theme=q.get("theme")||"dark";const hash=q.get("hash")||"run/sb18";
 const f=document.getElementById("f");f.src="/page?theme="+theme+"#/"+hash;
+// h=<px>: a frame that tall, so a narrow page can be captured whole.
+if(q.get("h"))f.style.height=Number(q.get("h"))+"px";
 window.opened=[];
 window.addEventListener("message",async e=>{const m=e.data;if(!m||e.source!==f.contentWindow)return;
  if(m.type==="plugin-ui-open-session"){window.opened.push(m.sessionId);return}

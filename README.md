@@ -17,12 +17,25 @@ is `design/f-reviewer-views.html` (open it in a browser and click **Simulate
 run**, then **Simulate change**).
 
 ## What Works Today
-Cards 1 (skeleton), 2 (flow engine) and 3 (environment and geometry):
+Cards 1 (skeleton), 2 (flow engine), 3 (environment and geometry) and 4
+(page):
 
-- the **Storyboards** sidebar page: a runs list and a run view (header with the
-  storyboard and environment revision pills, the phase bar, the reviews and
-  sessions column, the storyboard stage, the enabled reviewers and their
-  models, and the activity feed), light and dark, desktop and 380 px;
+- the **Storyboards** page, built to `design/f-reviewer-views.html`: a runs
+  list, a New run form (folder, manuscript, storyboard source, references and
+  every model are searchable dropdowns, never free text), and the run screen —
+  header with revision pills, review label and phase bar; the Reviews list
+  (click one to switch the whole screen to it) and the Sessions list (live
+  status, activity, per-pane progress, ↗ opens the session); the overview
+  tabs Pane (finding boxes, the pane camera's 3D inset, ghost overlay), Page
+  (pane boxes, adjustable before a review runs), 2D map (room filter,
+  inventory with hover, routes, cameras, pins, missing items) and 3D map
+  (orbit with cutaway walls and the camera cone, or through the camera with
+  the expected boxes, on the mockup's canvas renderer); Follow live; the
+  filmstrip dimmed outside the review's scope; the mini map, severity stats
+  and the live findings feed; a **reviewer view per session** (all eleven
+  reviewers, the orchestrator with the ledger and MINOR waivers, the
+  environment builder); the Record change form; light and dark, desktop and
+  380 px; a strict Content-Security-Policy on the page response;
 - the run-control MCP tools `sbr_start`, `sbr_list`, `sbr_get`, `sbr_cancel`,
   with strict validation;
 - the document store: the 250,000-byte check on every write, the collection
@@ -37,9 +50,12 @@ Cards 1 (skeleton), 2 (flow engine) and 3 (environment and geometry):
   `sbr_ledger_update`, plus `sbr_phase` and `sbr_submit_change`;
 - the orchestrator's prompt and the `session.agent.ended` watchdog;
 - the page's data routes: `GET run` (reviews, per-role state, findings,
-  ledger, changes, panes, the environment model and its computed checks),
-  `GET findings`, `GET env` (one environment revision), and the owner's
-  `POST change`, `POST panes` (pane-box adjustment) and `POST waive`;
+  ledger, changes, panes, the environment model and its computed checks;
+  `review=` for an earlier review), `GET findings`, `GET env` (one
+  environment revision), `GET files` (the New run form's file pickers), and
+  the owner's `POST start`, `POST change`, `POST panes` (pane-box adjustment)
+  and `POST waive`;
+- the environment tools `sbr_env_get`,
   `sbr_env_upsert` (patch by id on a draft revision) and `sbr_env_commit`
   (freeze it as a revision, split per room when it would not fit), the pure
   `src/geometry/` checks — the 180° line, routes against walls, sightlines,
@@ -47,8 +63,6 @@ Cards 1 (skeleton), 2 (flow engine) and 3 (environment and geometry):
   in-frame check and the drawn-vs-expected comparison — the **computed**
   findings they write for the geospatial and framing reviewers, and
   `sbr_geo_checks`.
-
-The designed page with a view per reviewer is card 4.
 
 ```bash
 npm install
@@ -77,6 +91,17 @@ node peck-plugins/storyboarding/scripts/mcp-smoke.mjs
 
 # 3. stop it; it deletes its own data dir and HOME
 echo stop > tmp-sb-scratch/stop && rmdir tmp-sb-scratch 2>/dev/null
+```
+
+To look at the page with a full live run behind it, seed one after step 1:
+`node peck-plugins/storyboarding/scripts/page-seed.mjs` draws the design's
+twelve panes and two pages as PNGs into the scratch folder, starts a run with
+all eleven reviewers, commits the design's environment model, runs round 1
+with findings and a report per role, and leaves a change review running
+part-way. Without any Peckboard, `node scripts/page-preview.mjs` (from the
+plugin directory, after `npm run bundle`) serves the built page with its CSP
+in Peckboard's sandbox and answers it from `test/fixtures/airlock.mjs`
+(`?at=change|running|noenv|empty&theme=light|dark`).
 ```
 
 `scratch-peckboard.mjs` installs the wasm, approves the plugin, registers a
@@ -110,8 +135,8 @@ suite for this plugin: its checks are `npm test` and `./build.sh`.
 | `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET image` |
 | `src/userActions.ts` | The owner's page actions: record change, adjust pane boxes, waive |
 | `src/runs.ts` | Start (validation, orchestrator session) and cancel |
-| `src/tools.ts` | The run-control MCP tools and their schemas |
-| `src/sessionTools.ts` | The tools a run's own sessions report through, and their schemas |
+| `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET env`, `GET image` |
+| `src/files.ts` | `GET files`: the folder file index behind the New run form's pickers |
 | `src/envTools.ts` | `sbr_env_get` / `_upsert` / `_commit` and `sbr_geo_checks`, and their schemas |
 | `src/env.ts` | Reading an `sbr_env_upsert` call into the environment model (pure) |
 | `src/geometry/` | The geometry engine: vectors, the 2D plan, the camera, the checks (pure) |
@@ -126,11 +151,9 @@ suite for this plugin: its checks are `npm test` and `./build.sh`.
 | `src/prompt.ts` | The orchestrator's prompt, the flow's messages and the reviewer briefs |
 | `src/types.ts` | Roles, statuses, phases, limits, document types |
 | `src/host.ts` | Host-function FFI (keep in sync with `src/index.d.ts`) |
-| `page/` | The page: style, DOM helpers, pure helpers, views, bridge (bundled into the wasm) |
-| `test/` | vitest: scaffold, FFI, store, rules, flow, schemas, images, tools, page routes |
-| `test/` | vitest: scaffold, FFI, store and image chunks, tool validation, page |
-| `test/` | vitest: scaffold, FFI, store, rules, flow, schemas, images, tools, page routes, geometry, environment tools |
-
+| `src/page.ts` | The page shell and its Content-Security-Policy |
+| `page/` | The page (bundled into the wasm): `main.js` bridge and routes, `run.js` run screen, `lenses.js` reviewer views, `map2d.js` plan, `geo.js` geometry and 3D renderer, `forms.js` dropdowns and forms, `images.js`, `style.js` |
+| `test/` | vitest: scaffold, FFI, store, rules, flow, schemas, images, tools, page routes, geometry, environment tools, page (on `test/fixtures/airlock.mjs`) |
 Every `hostCall("peckboard_*")` must also be declared in `src/index.d.ts`, or
 it fails at runtime with "not a function" while vitest passes;
 `test/ffi.test.ts` guards both directions.

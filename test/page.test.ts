@@ -509,6 +509,42 @@ describe("reviewer views", () => {
   });
 });
 
+describe("card 3's answer", () => {
+  /// `GET run` as card 3 answers it: `set_states` rather than `setStates`,
+  /// and the engine's facts in `geo`.
+  function engineRun() {
+    const d = airlockRun("change");
+    const { setStates, ...rest } = d.env;
+    d.env = { ...rest, set_states: setStates, env_rev: 8, committed: true, counts: {} };
+    d.geo = {
+      env_rev: 8,
+      problems: 1,
+      missing: [],
+      expected_shot: { 4: "WS" },
+      by_pane: {
+        4: [{ id: "camera_room:4", check: "camera_room", role: "geospatial", pane: 4, ok: true, message: "Camera 5 stands in Corridor C", characters: [] }],
+        7: [{ id: "route_wall:7:ilo:W-12", check: "route_wall", role: "geospatial", pane: 7, ok: false, message: "Ilo walks through W-12", wall_id: "W-12", characters: ["ilo"] }],
+      },
+    };
+    return d;
+  }
+
+  it("reads set_states and shows the engine's facts and expected shots", () => {
+    const { el } = view(engineRun());
+    qa(el, "sb-session").find((r) => r.dataset.role === "environment")!.click();
+    expect(q(el, "sb-lens").textContent).toContain("Hatch D-2");
+    qa(el, "sb-session").find((r) => r.dataset.role === "geospatial")!.click();
+    const geo = q(el, "sb-lens").textContent!;
+    expect(geo).toContain("computed by the geometry engine");
+    expect(geo).toContain("Camera position");
+    expect(geo).toContain("Camera 5 stands in Corridor C");
+    expect(geo).not.toContain("Sightline Mara"); // the page's own rows are not mixed in
+    qa(el, "sb-session").find((r) => r.dataset.role === "framing")!.click();
+    // S4-05 is drawn CU; the engine's expected shot (WS here) wins over the
+    // page's own projection (MS).
+    expect(q(el, "sb-lens").textContent).toContain("CU/WS");
+  });
+});
 describe("forms", () => {
   it("combo: searches, picks one, or several", () => {
     const changes: any[] = [];
@@ -544,6 +580,9 @@ describe("forms", () => {
     const form = newRunForm({ state, loadFiles: async () => files, onSubmit: async (b: any) => submitted.push(b), onCancel: () => {} });
     document.body.replaceChildren(form);
     await new Promise((r) => setTimeout(r, 0));
+    // No dropdown sits inside a <label>: a click in a label re-clicks its
+    // button, which reopened the list right after a pick (seen in a browser).
+    expect(form.querySelector("label .cb")).toBe(null);
     // Only the title (and the two numbers) take typing.
     expect([...form.querySelectorAll('input[type="text"]')].length).toBe(1);
     expect(form.textContent).not.toMatch(/fable/i);

@@ -223,7 +223,7 @@ code { font: 600 10.5px var(--mono); color: var(--ac); }
 .tg::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--t3); transition: 0.2s; }
 .tg.on { background: var(--ac); box-shadow: none; }
 .tg.on::after { left: 13px; background: #fff; }
-.view { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px 16px 10px; position: relative; }
+.view { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 6px 16px 10px; position: relative; container-type: size; }
 .pw { position: relative; width: 100%; }
 .pw > svg, .pw > canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 8px; display: block; }
 .pw > canvas.ghost { opacity: 0.42; pointer-events: none; mix-blend-mode: multiply; }
@@ -504,7 +504,7 @@ textarea.inp { resize: vertical; }
 .cb-search { flex: 1; font: inherit; color: var(--tx); background: transparent; border: 0; outline: none; padding: 4px 0; min-width: 0; }
 .cb-list { max-height: 240px; overflow: auto; }
 .cb-opt { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
-.cb-opt.act, .cb-opt:hover { background: var(--s2); }
+.cb-opt.hot, .cb-opt:hover { background: var(--s2); }
 .cb-opt.on .cb-l b { color: var(--ac); }
 .cb-l { display: flex; flex-direction: column; min-width: 0; }
 .cb-l b { font-weight: 550; overflow-wrap: anywhere; }
@@ -537,7 +537,7 @@ textarea.inp { resize: vertical; }
    tint on dark; on light the initials are darkened to stay readable. */
 .av { --c: #6b7282; background: color-mix(in srgb, var(--c) 13%, transparent); color: var(--c); }
 html[data-theme="light"] .av { background: color-mix(in srgb, var(--c) 18%, #fff); color: color-mix(in srgb, var(--c) 50%, #000); }
-@media (min-width: 1440px) {
+@media (min-width: 1700px) {
   .run .top { flex-wrap: nowrap; gap: 12px; }
   .run .title { flex: 0 1 auto; min-width: 120px; }
   .run .pills { flex-wrap: nowrap; overflow: hidden; min-width: 0; flex: 0 1 auto; }
@@ -545,10 +545,15 @@ html[data-theme="light"] .av { background: color-mix(in srgb, var(--c) 18%, #fff
   .run .ph { min-width: 46px; }
   .run .tacts { flex: none; flex-wrap: nowrap; }
 }
-@media (max-width: 1439px) {
-  .run .phases { margin-left: 0; }
+/* Narrower: the actions wrap to a second row, right-aligned, rather than
+   pushing the header wider than the frame. */
+@media (max-width: 1699px) {
+  .run .top { row-gap: 10px; }
+  .run .phases { margin-left: auto; }
   .run .tacts { margin-left: auto; }
 }
+.run .top, .run .wrap { max-width: 100vw; }
+html, body { overflow-x: hidden; }
 /* ── narrow screens ─────────────────────────────────────────────────────── */
 @media (max-width: 1180px) {
   .wrap { grid-template-columns: 260px minmax(0, 1fr); }
@@ -561,8 +566,9 @@ html[data-theme="light"] .av { background: color-mix(in srgb, var(--c) 18%, #fff
   .col-right { grid-column: auto; }
   .top { padding: 12px 14px; gap: 10px; }
   .body { padding: 10px; }
-  .phases { width: 100%; margin-left: 0; overflow-x: auto; }
-  .ph { min-width: 44px; }
+  .run .phases, .phases { width: 100%; margin-left: 0; overflow-x: auto; padding-bottom: 2px; }
+  .ph, .run .ph { flex: none; min-width: 52px; }
+  .pills { max-width: 100%; }
   .tacts { width: 100%; }
   .tacts .btn { flex: 1; justify-content: center; padding: 7px 8px; }
   .hide-sm { display: none; }
@@ -574,7 +580,8 @@ html[data-theme="light"] .av { background: color-mix(in srgb, var(--c) 18%, #fff
   .seg button { flex: 1; padding: 5px 4px; text-align: center; }
   .view { min-height: 320px; padding: 6px 10px 10px; flex-direction: column; justify-content: flex-start; }
   .view.v-pane, .view.v-page { min-height: 0; }
-  .pw, .pagewrap { max-width: 100% !important; }
+  .view { container-type: normal; }
+  .pw, .pagewrap { width: 100% !important; }
   .inset { position: static; width: 100%; margin-top: 10px; }
   .ovl { position: static; margin: 0 0 8px; right: auto; }
   .v-2d .ovl { right: auto; }
@@ -597,5 +604,9 @@ html[data-theme="light"] .av { background: color-mix(in srgb, var(--c) 18%, #fff
   .crow b { width: auto; }
   .pagegrid { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 0; }
   .lhead .lr { margin-left: 0; width: 100%; justify-content: space-between; }
+  /* Tables keep their words whole and scroll sideways instead. */
+  .tb { min-width: 560px; }
+  .tb td { overflow-wrap: normal; }
+  .chgl { flex-wrap: wrap; }
 }
 `;

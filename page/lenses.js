@@ -514,7 +514,7 @@ function cutCard(ctx, a, b) {
   const bad = crosses || ctx.findings.some((f) => f.role === "shot_grammar" && f.pane === b && /180|line/i.test(f.message));
   const st = bad ? K("bad", "Crosses line") : reached(ctx, "shot_grammar", b) ? K("ok", "✓") : checking(ctx, "shot_grammar", b) ? K("warn", "…") : K("pend", "—");
   const shots = rep(ctx, "shot_grammar").panes || [];
-  const shotOf = (i) => (rows(shots).find((x) => x.pane === i) || {}).shot || expShot(env, i) || "?";
+  const shotOf = (i) => (rows(shots).find((x) => x.pane === i) || {}).shot || expectedShot(ctx, i) || "?";
   let body;
   if (chA.length >= 2 && ca && cb) {
     const [m, n] = chA;
@@ -566,7 +566,7 @@ function lensShotGrammar(ctx) {
   ];
   if (env) {
     lrows.push({ label: "Shot size (model)", cells: ctx.panes.map((p) => {
-      const e = expShot(env, p.index);
+      const e = expectedShot(ctx, p.index);
       const d = of(p.index).shot;
       return { t: e || "", bg: e && d && e !== d ? R : e ? N : "" };
     }) });
@@ -742,6 +742,31 @@ function lensTiming(ctx) {
 
 // ── 9 Geospatial ─────────────────────────────────────────────────────────────
 
+const GEO_CHECK = { line_180: "180° line", route_wall: "Route", sightline: "Sightline", camera_room: "Camera position", object_jump: "Object position", expected_shot: "Expected shot", in_frame: "In frame" };
+
+/// `pane → facts` from the engine's answer (`GET run`'s `geo`), or null when
+/// the answer has none.
+function geoFacts(ctx) {
+  const g = ctx.d && ctx.d.geo;
+  if (!g || !g.by_pane || typeof g.by_pane !== "object") return null;
+  return (i) => (Array.isArray(g.by_pane[String(i)]) ? g.by_pane[String(i)] : []);
+}
+
+function factWho(ctx, f) {
+  const names = (Array.isArray(f.characters) ? f.characters : []).map((id) => {
+    const c = ctx.env && ctx.env.characters.find((x) => x.id === id);
+    return c ? c.name : String(id);
+  });
+  return names.length ? " · " + names.join(" ↔ ") : "";
+}
+
+/// The shot size the model expects: the engine's when it answered, else the
+/// page's own projection.
+function expectedShot(ctx, i) {
+  const g = ctx.d && ctx.d.geo;
+  const v = g && g.expected_shot ? g.expected_shot[String(i)] : undefined;
+  return v || (ctx.env ? expShot(ctx.env, i) : null);
+}
 function lensGeospatial(ctx) {
   const lp = ctx.lensPane("geospatial");
   const out = [lensHead(ctx, "geospatial", "Routes, positions and sightlines checked on the 2D plan, pane by pane")];
@@ -753,7 +778,13 @@ function lensGeospatial(ctx) {
   const ch = charsAt(env, lp)[0];
   const room = ch ? roomAt(env, ch.x, ch.y) : null;
   const plan = h("div", { class: "geomap" }, map2d(env, { room: room ? room.id : "all", cur: lp, findings: ctx.findings, fresh: ctx.fresh, panes: ctx.paneOrder, label: ctx.label, missing: ctx.missing, onPick: ctx.onPick }));
-  const rws = geoRows(env, lp, ctx.paneOrder, ctx.label);
+  // The geometry engine's facts when `GET run` carries them (card 3); the
+  // page's own port of the mockup's checks only when it does not.
+  const engine = geoFacts(ctx);
+  const rws = engine
+    ? engine(lp).filter((f) => f.role === "geospatial").map((f) => ({ check: (GEO_CHECK[f.check] || f.check) + factWho(ctx, f), value: f.message || (f.ok ? "Clear" : "Problem"), bad: !f.ok }))
+    : geoRows(env, lp, ctx.paneOrder, ctx.label);
+  if (engine && !rws.length) rws.push({ check: "No plan check applies to this pane", value: "the engine had nothing to decide here", bad: false });
   const objF = ctx.findings.filter((f) => f.pane === lp && f.object_id);
   rws.push({ check: "Objects in pane match the plan", value: objF.length ? objF.map((f) => f.message).join("; ") : "Match", bad: objF.length > 0 });
   const done = reached(ctx, "geospatial", lp) || hasF(ctx, "geospatial", lp);
@@ -764,7 +795,7 @@ function lensGeospatial(ctx) {
       lc("Plan at " + ctx.label(lp), room ? room.name : "", plan),
       lc(
         "Checks for " + ctx.label(lp),
-        "computed from the plan",
+        engine ? "computed by the geometry engine" : "computed from the plan",
         table(null, rws.map((r) => tr([h("span", {}, r.check, h("small", { class: "dim block", text: r.value })), r.bad ? K("bad", "Violation") : done ? K("ok", "✓") : stat(ctx, "geospatial", lp, false, "✓")]))),
       ),
     ),
@@ -777,7 +808,8 @@ function lensGeospatial(ctx) {
         ctx,
         [
           { label: "Routes", cells: ctx.panes.map((p) => {
-            const hit = routeHit(env, p.index, ctx.paneOrder);
+            const fact = engine ? engine(p.index).find((f) => f.check === "route_wall" && !f.ok) : null;
+            const hit = engine ? (fact ? fact.wall_id || "wall" : null) : routeHit(env, p.index, ctx.paneOrder);
             return { t: hit || (reached(ctx, "geospatial", p.index) ? "✓" : ""), bg: hit ? R : reached(ctx, "geospatial", p.index) ? G : "" };
           }) },
           { label: "Objects", cells: ctx.panes.map((p) => {
@@ -811,7 +843,7 @@ function lensFraming(ctx) {
     });
   }
   const drawn = of(lp);
-  const exp = env ? expShot(env, lp) : null;
+  const exp = env ? expectedShot(ctx, lp) : null;
   const mAngle = pc ? angleWord(pc.raw.pitchDeg) : null;
   const show = reached(ctx, "framing", lp) || hasF(ctx, "framing", lp);
   const cmp = (d, m) => (!d || !m ? (checking(ctx, "framing", lp) ? K("warn", "Checking") : K("pend", "—")) : d === m ? K("ok", "✓") : show ? K("bad", "Mismatch") : K("warn", "Differs"));
@@ -848,7 +880,7 @@ function lensFraming(ctx) {
         [
           { label: "Shot size (drawn / 3D)", cells: ctx.panes.map((p) => {
             const d = of(p.index).shot;
-            const e = env ? expShot(env, p.index) : null;
+            const e = env ? expectedShot(ctx, p.index) : null;
             return { t: (d || "") + (e && d !== e ? "/" + e : ""), bg: d && e && d !== e ? R : d && reached(ctx, "framing", p.index) ? G : "" };
           }) },
           { label: "Angle", cells: ctx.panes.map((p) => {
