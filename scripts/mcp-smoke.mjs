@@ -92,15 +92,22 @@ async function mcpRaw(token, method, params, noRetry = false) {
 }
 
 /// tools/call → the tool's JSON result (an `{error}` object when refused).
+/// A result may carry MORE than the tool's own text block: from core 0.1.190
+/// a queued message for the calling session is appended as a second text
+/// block ("[Peckboard] New message(s) for this session arrived …"), so the
+/// blocks are parsed one by one and the first JSON one is the answer.
 async function tool(token, name, a = {}) {
   const res = await mcpRaw(token, "tools/call", { name, arguments: a });
   if (res.error) return { error: `rpc: ${res.error.message}` };
-  const text = (res.result?.content ?? []).map((c) => c.text ?? "").join("");
-  try {
-    return JSON.parse(text);
-  } catch (_e) {
-    return { error: text || "(empty result)", isError: res.result?.isError };
+  const blocks = (res.result?.content ?? []).map((c) => c.text ?? "").filter(Boolean);
+  for (const text of blocks) {
+    try {
+      return JSON.parse(text);
+    } catch (_e) {
+      // Not the tool's answer; try the next block.
+    }
   }
+  return { error: blocks.join("") || "(empty result)", isError: res.result?.isError };
 }
 
 /// A session's MCP token, from the config core writes when a turn starts.
