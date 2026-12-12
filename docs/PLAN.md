@@ -360,3 +360,22 @@ Card 2's two extension points for card 3 are now filled in: `envScope` in `src/f
 | 5 Skill, e2e, release | Rewrite the `storyboard-review` skill to drive the plugin, e2e on the provider test instance, registry release | 3, 4 |
 
 Cards 3 and 4 run at the same time in separate git worktrees (`git -C peck-plugins/storyboarding worktree add .worktrees/step-3 -b step-3`, card 4 `step-4`), each lands by rebasing on `origin/main`, re-running `npm test` and `./build.sh`, and pushing to `main`, then removes its worktree and branch.
+
+### Card 5 Outcome (2026-12-12)
+
+**Released `v0.1.0`** (commit `c0a3a60`, asset sha256 `0da586eedd18ee6329371c8d4c299fb30051f1e03d724814799a03ca1a37f1c5`, registry entry in `PeckBoard/plugins` commit `c8711bb`, `min_peckboard` 0.1.190). A scratch Peckboard on 0.1.190 installed it from the PUBLIC registry (`SB_FROM_REGISTRY=1`): it reports 0.1.0 and the whole of `scripts/mcp-smoke.mjs` passes on it.
+
+**The skill.** `docs/skill-storyboard-review.md` is the rewritten `storyboard-review` (v1.4.0): no Blender anywhere, the plugin drives the review, and the v1.3.0 rules the owner approved are kept (the eleven roles and what each checks, the severities, the ledger with stable ids, the cold read that never sees the manuscript or the ledger, the inventory auditor that is never the builder, the round cap, and the change-review rules: all reviewers on the touched panes ±1, the batching window, superseding, and the final full pass). Installing it needs `skill_update`, which is **blocked for worker sessions** ("worker sessions execute their own card and cannot administer …"), so the body is in the repository and the installed skill is still 1.3.0 until the owner runs the update.
+
+**The fixture.** `fixtures/sample-chapter/` — twelve panes, two pages with boxes, a manuscript, two reference sheets, a beat sheet, board format rules and the environment model, with five planted defects; `test/fixture.test.ts` holds them planted.
+
+**The e2e** ran on the provider test instance (core 0.1.190, plugin 0.1.0) with real models: orchestrator, environment builder and five reviewers on `claude:claude-opus-5-5`, the other six on `claude:sonnet` (Sonnet 5.5). Run 2 `sbmxl1jhis03am6lt`: 12 panes registered and the environment committed inside a minute, round 1 over all 12 panes with all eleven reviewers live and 116 findings, two owner changes recorded from the page inside one 90 s window and batched into one change review over panes 3–7 with all eleven reviewers and `still` / `new` kinds on its findings. The engine caught the three planted geometry defects: `line_180` on S4-02, `route_wall` through `W-12` on S4-08 (BLOCKER), and `drawn_shot` on S4-05 (drawn CU, camera 3.62 m, MS expected) once the framing reviewer reported the drawn size. A red finding box appeared on the page within 1 s of the finding for 33 of the 34 boxed findings (max 408 ms).
+
+Four defects the run found, all fixed and covered by tests:
+
+1. **No reviewer could see a pane** — see Pane Images Settled in Card 5. Run 1 (`sbmxl186w3003xwxh`) was cancelled over it.
+2. **A reviewer that had reported could not file what the ledger showed it** — see A Reported Role May Still Work.
+3. **One drawn-shot problem was reported twice**, once per reporting role; the shot-grammar fact now exists only where it disagrees with framing's.
+4. **`scripts/mcp-smoke.mjs` read a tool result as an error on core 0.1.190**, which appends a queued-message text block to a tool result; it now takes the first block that parses as JSON.
+
+Not shown by the run: the findings reviewer, the final review and the close (the run was cancelled after the change review, with 137 ledger entries open), and the page-image intake path. Both are covered by `scripts/mcp-smoke.mjs` and the unit tests only.
