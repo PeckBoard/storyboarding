@@ -363,7 +363,7 @@ Cards 3 and 4 run at the same time in separate git worktrees (`git -C peck-plugi
 
 ### Card 5 Outcome (2026-12-12)
 
-**Released `v0.1.0`** (commit `c0a3a60`, asset sha256 `0da586eedd18ee6329371c8d4c299fb30051f1e03d724814799a03ca1a37f1c5`, registry entry in `PeckBoard/plugins` commit `c8711bb`, `min_peckboard` 0.1.190). A scratch Peckboard on 0.1.190 installed it from the PUBLIC registry (`SB_FROM_REGISTRY=1`): it reports 0.1.0 and the whole of `scripts/mcp-smoke.mjs` passes on it.
+**Released `v0.1.0`** (tag at commit `6cfee3c`, asset sha256 `0da586eedd18ee6329371c8d4c299fb30051f1e03d724814799a03ca1a37f1c5`, registry entry in `PeckBoard/plugins` commit `c8711bb`, `min_peckboard` 0.1.190). A scratch Peckboard on 0.1.190 installed it from the PUBLIC registry (`SB_FROM_REGISTRY=1`): it reports 0.1.0 and the whole of `scripts/mcp-smoke.mjs` passes on it (the smoke script's own fix, `c0a3a60`, came after the tag; it changes no plugin code).
 
 **The skill.** `docs/skill-storyboard-review.md` is the rewritten `storyboard-review` (v1.4.0): no Blender anywhere, the plugin drives the review, and the v1.3.0 rules the owner approved are kept (the eleven roles and what each checks, the severities, the ledger with stable ids, the cold read that never sees the manuscript or the ledger, the inventory auditor that is never the builder, the round cap, and the change-review rules: all reviewers on the touched panes ±1, the batching window, superseding, and the final full pass). Installing it needs `skill_update`, which is **blocked for worker sessions** ("worker sessions execute their own card and cannot administer …"), so the body is in the repository and the installed skill is still 1.3.0 until the owner runs the update.
 
