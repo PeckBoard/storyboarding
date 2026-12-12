@@ -197,6 +197,9 @@ export function startReview(run: Run, review: Review): Review {
   freezeAndStaff(run, review);
   putReview(review);
   run.status = "reviewing";
+  // A batch window only exists because a change was recorded, which is what
+  // picks a run back up from `needs-owner`: its reason must not linger.
+  run.owner_reason = null;
   run.phase = "review";
   run.active_review_id = review.id;
   run.now = clip(
@@ -286,17 +289,26 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
   if (existing) {
     lid = existing.id;
     kind = review.kind === "full" ? null : "still";
-    // A finding that comes back after it was called fixed is a regression;
-    // two of those pause the run for the owner.
-    if (existing.status === "fixed" || existing.status === "resolved-by-evidence") {
-      existing.regressions = (Number(existing.regressions) || 0) + 1;
+    // A WAIVED entry is the owner's decision and a session cannot undo it
+    // (PLAN.md, Flow Rules): the finding is recorded against the entry, but
+    // the entry stays waived and settled.
+    if (existing.status === "waived") {
+      existing.last_review = review.id;
+      existing.updated_at = ts;
+      ledger.entries[lid] = existing;
+    } else {
+      // A finding that comes back after it was called fixed is a regression;
+      // two of those pause the run for the owner.
+      if (existing.status === "fixed" || existing.status === "resolved-by-evidence") {
+        existing.regressions = (Number(existing.regressions) || 0) + 1;
+      }
+      existing.status = "open";
+      existing.severity = input.severity;
+      existing.message = clip(input.message, LIMITS.message);
+      existing.last_review = review.id;
+      existing.updated_at = ts;
+      ledger.entries[lid] = existing;
     }
-    existing.status = "open";
-    existing.severity = input.severity;
-    existing.message = clip(input.message, LIMITS.message);
-    existing.last_review = review.id;
-    existing.updated_at = ts;
-    ledger.entries[lid] = existing;
   } else {
     if (entries.length >= LIMITS.ledger) {
       throw new Error(`run ${run.id} already holds ${entries.length} ledger entries, the limit for one run`);
@@ -530,8 +542,10 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   run.phase = review.kind === "final" ? "close" : "re_review";
   run.now = clip(`${review.label}: no findings`, LIMITS.activityLine);
   touchRun(run);
-  tell(run, reviewDoneMessage(run, review, 0, null));
+  // Close first, so the message the orchestrator reads names the status the
+  // closing rules actually produced.
   closeIfDone(run, review);
+  tell(run, reviewDoneMessage(run, review, 0, null));
   return true;
 }
 

@@ -53,13 +53,35 @@ async function api(method, p, body) {
 }
 
 let rpc = 0;
-async function mcpRaw(token, method, params) {
+// A session's MCP token only works while a turn of that session runs, and the
+// mock model can end the turn that was live when the token was read. These two
+// maps let a 401 be recovered from instead of failing the whole script: which
+// session a token belongs to, and which fresh token replaced a dead one.
+const sidOfToken = new Map();
+const replacedBy = new Map();
+
+function liveToken(token) {
+  let t = token;
+  for (let i = 0; i < 8 && replacedBy.has(t); i++) t = replacedBy.get(t);
+  return t;
+}
+
+async function mcpRaw(token, method, params, noRetry = false) {
+  const use = liveToken(token);
   const r = await fetch(info.base + "/mcp", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    headers: { "content-type": "application/json", authorization: "Bearer " + use },
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpc, method, params }),
   });
   const t = await r.text();
+  if (r.status === 401 && !noRetry && sidOfToken.has(use)) {
+    // The turn that owned this token ended: open a new one and retry once.
+    const sid = sidOfToken.get(use);
+    await api("POST", `/api/sessions/${sid}/message`, { text: "wait" });
+    const fresh = await tokenOf(sid);
+    if (fresh !== use) replacedBy.set(use, fresh);
+    return mcpRaw(fresh, method, params, true);
+  }
   if (!r.ok) throw new Error(`/mcp ${method} ${r.status}: ${t.slice(0, 300)}`);
   return JSON.parse(t);
 }
@@ -86,7 +108,8 @@ async function tokenOf(sid) {
       const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
       const token = cfg.mcpServers.peckboard.headers.Authorization.replace(/^Bearer /, "");
       try {
-        await mcpRaw(token, "tools/list", {});
+        await mcpRaw(token, "tools/list", {}, true);
+        sidOfToken.set(token, sid);
         return token;
       } catch (_e) {
         // not live yet

@@ -569,6 +569,25 @@ describe("waivers", () => {
     const refused = call("sbr_waive", { id: seeded.runId });
     expect(refused.error).toContain("does not provide tool 'sbr_waive'");
   });
+
+  it("stays waived when a later review reports the same thing again", () => {
+    const seeded = withMinor();
+    post("/waive", { id: seeded.runId, ledger_id: "SB-F001", note: "stylised hand" });
+
+    const change = ok("sbr_submit_change", { summary: "Redrew the hand", panes: [2] });
+    expireBatchWindow(seeded.runId, change.review.id);
+    page("/state");
+    reviewRole(change.review.id, "anatomy", {
+      round: 2,
+      findings: { 2: { severity: "MINOR", message: "Six fingers on the right hand" } },
+    });
+
+    const entry = getLedger(seeded.runId).entries["SB-F001"];
+    expect(entry).toMatchObject({ status: "waived", regressions: 0 });
+    expect(entry.waiver).toMatchObject({ by: "user:u1" });
+    const again = getFindings(seeded.runId, change.review.id).find((f) => f.ledger_id === "SB-F001");
+    expect(again).toMatchObject({ kind: "still" });
+  });
 });
 
 describe("the final review and closing", () => {
