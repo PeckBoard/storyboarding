@@ -28,7 +28,6 @@ import {
   idList,
   idArg,
   isObj,
-  numArg,
   onlyKeys,
   optBool,
   optString,

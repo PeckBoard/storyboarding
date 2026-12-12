@@ -115,9 +115,9 @@ Units are metres, map coordinates `x` east and `y` south (SVG orientation), `z` 
 
 ```text
 rooms:      [{ id, name, x, y, w, h, level }]
+walls:      [{ id, x1, y1, x2, y2, height }]          openings are gaps between wall segments; one id may be several segments
+doors:      [{ id, kind: door|hatch|window, x1, y1, x2, y2, statesByPane? }]
 items:      [{ id, name, room, x, y, w, d, h, rotationDeg, source, provisional, positionsByPane? }]
-characters: [{ id, name, heightM, colour }]
-items:      [{ id, name, room, x, y, w, d, h, rotationDeg, source, provisional }]
 characters: [{ id, name, heightM, colour }]
 positions:  { [paneIndex]: { [characterId]: { x, y, facingDeg } } }
 cameras:    { [paneIndex]: { x, y, z, yawDeg, pitchDeg, fovDeg, aspect } }
@@ -176,6 +176,7 @@ Projection: camera basis from `lookAt(eye, target)` in right-handed coordinates 
 - **A review keeps the revision it froze.** A commit during a running review does not rewrite that review's computed findings; the commit's answer says so and asks for a change (`sbr_submit_change` with `env_touched`), whose change review freezes the new revision and carries its computed findings.
 - **A computed finding is not a pane RESULT.** It is counted against its role, but it does not set the pane's state, because the engine records it before the reviewer has looked — a pane with a result would let the role finish without checking it.
 - **Scope from the model** (`envScope`): a touched set state persists into each later pane until the pane that gives it a new value, which the model now says. An item has no "appears in" list, so a touched item still persists to the end of the storyboard — too wide rather than too narrow.
+
 ## Reviews and Changes
 
 - **Round 1** (`full`): all enabled reviewers on every pane.
@@ -296,6 +297,8 @@ The page is global (a sidebar entry at `/plugin-api/v1/storyboarding`) and talks
 | `review` | the id of the review the answer is about: the one batching or running, else the newest |
 | `findings` | that review's findings in full |
 | `ledger` | every `ledger/<run>` entry, sorted by id |
+| `changes` | every change in submission order |
+| `panes` | the panes of the revision the shown review froze, WITHOUT image data: `{ index, label, page, scene, box, image, page_image, image_path, page_image_path, findings }` (`image`/`page_image` are shas for `GET /image`, `findings` is the count against that pane in the shown review) |
 | `panes_sb_rev` | which storyboard revision those panes are, so the header can say so when the run has moved on |
 | `env` | the environment model of the revision the shown review froze: `{ env_rev, committed, rooms, walls, doors, items, characters, positions, cameras, set_states, required, edited_by, created_at, updated_at, counts }`, or null before the first commit |
 | `env_rev` | which environment revision `env` and `geo` are |
@@ -311,11 +314,10 @@ Card 2's two extension points for card 3 are now filled in: `envScope` in `src/f
 - Page images or PDF: the orchestrator renders pages with `pdftoppm` through `run_command` into the run's work folder inside the project, proposes pane boxes by looking at each page, crops panes, and calls `sbr_set_panes` with both the page images and the boxes. The owner can adjust boxes on the page before the run starts; an adjustment creates a new storyboard revision.
 
 ## Testing
+
 - `npm test` (vitest): store, flow engine (batching, superseding, scope widening, fixed/still/new, closing rules, round cap), geometry engine (every check with planted cases, including the mockup's scenario: one 180° break at S4-01 → S4-02, Ilo's route through W-12, S4-05 drawn CU vs expected MS), tools validation, page rendering with fixtures. The geometry is `test/geometry.test.ts` on the mockup fixture in `test/mockEnv.ts`, and the environment tools, their permissions, the per-room splitting, the computed findings and the page's environment answers are `test/envTools.test.ts`.
-- `npm test` (vitest): store, flow engine (batching, superseding, scope widening, fixed/still/new, closing rules, round cap), geometry engine (every check with planted cases, including the mockup's scenario: one 180° break at S4-01 → S4-02, Ilo's route through W-12, S4-05 drawn CU vs expected MS), tools validation, page rendering with fixtures.
 - `./build.sh` builds `dist/plugin.wasm`; `test/ffi.test.ts` keeps `src/index.d.ts` in sync with host calls.
-- `scripts/mcp-smoke.mjs`: end-to-end against a scratch Peckboard with mock sessions.
-- `scripts/mcp-smoke.mjs`: end-to-end against a scratch Peckboard with mock sessions — run control, then a full mock run (start → set panes → round 1 with a finding → two changes in one batch window → the change review → the ledger settled → the final review → closed), with the page's answers checked at each step.
+- `scripts/mcp-smoke.mjs`: end-to-end against a scratch Peckboard with mock sessions — run control, then a full mock run (start → set panes → round 1 with a finding → two changes in one batch window → the change review → the ledger settled → the final review → closed), then the environment and geometry part (builder registers, draft, commit, computed findings, `GET run` / `GET env`, the briefs and `sbr_geo_checks`), with the page's answers checked at each step.
 
 ## Execution Steps
 
