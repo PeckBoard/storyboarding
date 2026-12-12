@@ -1,0 +1,765 @@
+{
+  "rooms": [
+    {
+      "id": "A",
+      "name": "Airlock A",
+      "x": 0,
+      "y": 0,
+      "w": 8,
+      "h": 9,
+      "level": 0
+    },
+    {
+      "id": "C",
+      "name": "Corridor C",
+      "x": 8,
+      "y": 2,
+      "w": 12,
+      "h": 5,
+      "level": 0
+    },
+    {
+      "id": "O",
+      "name": "Ops Room",
+      "x": 20,
+      "y": 0,
+      "w": 10,
+      "h": 10,
+      "level": 0
+    },
+    {
+      "id": "S",
+      "name": "Storage",
+      "x": 0,
+      "y": 9,
+      "w": 8,
+      "h": 5,
+      "level": 0
+    }
+  ],
+  "walls": [
+    {
+      "id": "W-1",
+      "x1": 0,
+      "y1": 0,
+      "x2": 8,
+      "y2": 0,
+      "height": 2.6
+    },
+    {
+      "id": "W-2",
+      "x1": 0,
+      "y1": 0,
+      "x2": 0,
+      "y2": 9,
+      "height": 2.6
+    },
+    {
+      "id": "W-3",
+      "x1": 0,
+      "y1": 9,
+      "x2": 3,
+      "y2": 9,
+      "height": 2.6
+    },
+    {
+      "id": "W-3",
+      "x1": 4.5,
+      "y1": 9,
+      "x2": 8,
+      "y2": 9,
+      "height": 2.6
+    },
+    {
+      "id": "W-4",
+      "x1": 8,
+      "y1": 0,
+      "x2": 8,
+      "y2": 2,
+      "height": 2.6
+    },
+    {
+      "id": "W-4",
+      "x1": 8,
+      "y1": 2,
+      "x2": 8,
+      "y2": 4,
+      "height": 2.6
+    },
+    {
+      "id": "W-4",
+      "x1": 8,
+      "y1": 5.5,
+      "x2": 8,
+      "y2": 7,
+      "height": 2.6
+    },
+    {
+      "id": "W-4",
+      "x1": 8,
+      "y1": 7,
+      "x2": 8,
+      "y2": 9,
+      "height": 2.6
+    },
+    {
+      "id": "W-5",
+      "x1": 8,
+      "y1": 2,
+      "x2": 20,
+      "y2": 2,
+      "height": 2.6
+    },
+    {
+      "id": "W-6",
+      "x1": 8,
+      "y1": 7,
+      "x2": 20,
+      "y2": 7,
+      "height": 2.6
+    },
+    {
+      "id": "W-7",
+      "x1": 20,
+      "y1": 0,
+      "x2": 20,
+      "y2": 3.4,
+      "height": 2.6
+    },
+    {
+      "id": "W-12",
+      "x1": 20,
+      "y1": 4.7,
+      "x2": 20,
+      "y2": 7,
+      "height": 2.6
+    },
+    {
+      "id": "W-7",
+      "x1": 20,
+      "y1": 7,
+      "x2": 20,
+      "y2": 10,
+      "height": 2.6
+    },
+    {
+      "id": "W-8",
+      "x1": 20,
+      "y1": 0,
+      "x2": 30,
+      "y2": 0,
+      "height": 2.6
+    },
+    {
+      "id": "W-9",
+      "x1": 30,
+      "y1": 0,
+      "x2": 30,
+      "y2": 10,
+      "height": 2.6
+    },
+    {
+      "id": "W-10",
+      "x1": 20,
+      "y1": 10,
+      "x2": 30,
+      "y2": 10,
+      "height": 2.6
+    },
+    {
+      "id": "W-11",
+      "x1": 0,
+      "y1": 9,
+      "x2": 0,
+      "y2": 14,
+      "height": 2.6
+    },
+    {
+      "id": "W-13",
+      "x1": 0,
+      "y1": 14,
+      "x2": 8,
+      "y2": 14,
+      "height": 2.6
+    },
+    {
+      "id": "W-14",
+      "x1": 8,
+      "y1": 9,
+      "x2": 8,
+      "y2": 14,
+      "height": 2.6
+    }
+  ],
+  "doors": [
+    {
+      "id": "D-2",
+      "kind": "hatch",
+      "x1": 8,
+      "y1": 4,
+      "x2": 8,
+      "y2": 5.5
+    },
+    {
+      "id": "D-3",
+      "kind": "door",
+      "x1": 20,
+      "y1": 3.4,
+      "x2": 20,
+      "y2": 4.7
+    },
+    {
+      "id": "D-4",
+      "kind": "door",
+      "x1": 3,
+      "y1": 9,
+      "x2": 4.5,
+      "y2": 9
+    }
+  ],
+  "items": [
+    {
+      "id": "L-1",
+      "name": "Locker",
+      "room": "A",
+      "x": 0.3,
+      "y": 0.3,
+      "w": 1.2,
+      "d": 0.6,
+      "h": 2,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "B-1",
+      "name": "Bench",
+      "room": "A",
+      "x": 3,
+      "y": 0.4,
+      "w": 2.4,
+      "d": 0.5,
+      "h": 0.45,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "R-1",
+      "name": "Suit rack",
+      "room": "A",
+      "x": 0.3,
+      "y": 6.5,
+      "w": 0.6,
+      "d": 2,
+      "h": 1.9,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "HV-03",
+      "name": "Valve",
+      "room": "A",
+      "x": 7.4,
+      "y": 4.1,
+      "w": 0.3,
+      "d": 0.3,
+      "h": 1.2,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "P-4",
+      "name": "Crate",
+      "room": "A",
+      "x": 5.5,
+      "y": 7.2,
+      "w": 1,
+      "d": 1,
+      "h": 0.8,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "E-1",
+      "name": "Extinguisher",
+      "room": "C",
+      "x": 12,
+      "y": 2.1,
+      "w": 0.25,
+      "d": 0.25,
+      "h": 0.6,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "CT-1",
+      "name": "Cart",
+      "room": "C",
+      "x": 15,
+      "y": 6,
+      "w": 1.2,
+      "d": 0.7,
+      "h": 0.9,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "K-1",
+      "name": "Console",
+      "room": "O",
+      "x": 22,
+      "y": 0.3,
+      "w": 2.5,
+      "d": 0.8,
+      "h": 1.1,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "K-2",
+      "name": "Console",
+      "room": "O",
+      "x": 26,
+      "y": 0.3,
+      "w": 2.5,
+      "d": 0.8,
+      "h": 1.1,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "T-1",
+      "name": "Table",
+      "room": "O",
+      "x": 24,
+      "y": 4.5,
+      "w": 2.5,
+      "d": 1.4,
+      "h": 0.75,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "CH-1",
+      "name": "Chair",
+      "room": "O",
+      "x": 23.3,
+      "y": 4.95,
+      "w": 0.5,
+      "d": 0.5,
+      "h": 0.9,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "CH-2",
+      "name": "Chair",
+      "room": "O",
+      "x": 26.7,
+      "y": 4.95,
+      "w": 0.5,
+      "d": 0.5,
+      "h": 0.9,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "SC-1",
+      "name": "Wall screen",
+      "room": "O",
+      "x": 29.7,
+      "y": 3,
+      "w": 0.2,
+      "d": 3,
+      "h": 2.2,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "S-1",
+      "name": "Shelf",
+      "room": "S",
+      "x": 0.3,
+      "y": 9.4,
+      "w": 0.5,
+      "d": 3.5,
+      "h": 2,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "S-2",
+      "name": "Shelf",
+      "room": "S",
+      "x": 7.2,
+      "y": 9.4,
+      "w": 0.5,
+      "d": 3.5,
+      "h": 2,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    },
+    {
+      "id": "P-9",
+      "name": "Crate",
+      "room": "S",
+      "x": 3,
+      "y": 12,
+      "w": 1.2,
+      "d": 1.2,
+      "h": 1,
+      "rotationDeg": 0,
+      "source": "fixtures/sample-chapter/manuscript.md",
+      "provisional": false
+    }
+  ],
+  "characters": [
+    {
+      "id": "mara",
+      "name": "Mara",
+      "heightM": 1.75,
+      "colour": "#5ec8ff"
+    },
+    {
+      "id": "ilo",
+      "name": "Ilo",
+      "heightM": 1.75,
+      "colour": "#c38bff"
+    }
+  ],
+  "positions": {
+    "0": {
+      "mara": {
+        "x": 3,
+        "y": 5,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 1.9,
+        "y": 5.6,
+        "facingDeg": 180
+      }
+    },
+    "1": {
+      "mara": {
+        "x": 6,
+        "y": 5,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 4.9,
+        "y": 5.6,
+        "facingDeg": 180
+      }
+    },
+    "2": {
+      "mara": {
+        "x": 9,
+        "y": 4.7,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 7.9,
+        "y": 5.3,
+        "facingDeg": 180
+      }
+    },
+    "3": {
+      "mara": {
+        "x": 12,
+        "y": 4.5,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 10.9,
+        "y": 5.1,
+        "facingDeg": 180
+      }
+    },
+    "4": {
+      "mara": {
+        "x": 15,
+        "y": 4.6,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 13.9,
+        "y": 5.199999999999999,
+        "facingDeg": 180
+      }
+    },
+    "5": {
+      "mara": {
+        "x": 18,
+        "y": 4.4,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 16.9,
+        "y": 5,
+        "facingDeg": 180
+      }
+    },
+    "6": {
+      "mara": {
+        "x": 21,
+        "y": 4.2,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 19.9,
+        "y": 4.8,
+        "facingDeg": 180
+      }
+    },
+    "7": {
+      "mara": {
+        "x": 23,
+        "y": 5,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 21.9,
+        "y": 5.6,
+        "facingDeg": 180
+      }
+    },
+    "8": {
+      "mara": {
+        "x": 25,
+        "y": 6,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 23.9,
+        "y": 6.6,
+        "facingDeg": 180
+      }
+    },
+    "9": {
+      "mara": {
+        "x": 26,
+        "y": 7,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 24.9,
+        "y": 7.6,
+        "facingDeg": 180
+      }
+    },
+    "10": {
+      "mara": {
+        "x": 25,
+        "y": 8,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 23.9,
+        "y": 8.6,
+        "facingDeg": 180
+      }
+    },
+    "11": {
+      "mara": {
+        "x": 24,
+        "y": 8,
+        "facingDeg": 0
+      },
+      "ilo": {
+        "x": 22.9,
+        "y": 8.6,
+        "facingDeg": 180
+      }
+    }
+  },
+  "cameras": {
+    "0": {
+      "x": 4.329385241571817,
+      "y": 5.984040286651338,
+      "z": 1.5,
+      "yawDeg": -160,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "1": {
+      "x": 6.950000000000001,
+      "y": 2.701923788646684,
+      "z": 1.5,
+      "yawDeg": 120,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "2": {
+      "x": 5.6309221376422744,
+      "y": 6.026060429977006,
+      "z": 1.5,
+      "yawDeg": -20,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "3": {
+      "x": 11.45,
+      "y": 2.8,
+      "z": 1.5,
+      "yawDeg": 90,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "4": {
+      "x": 10.691229516856366,
+      "y": 3.531919426697325,
+      "z": 1.5,
+      "yawDeg": 20,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "5": {
+      "x": 13.45,
+      "y": 4.700000000000001,
+      "z": 1.5,
+      "yawDeg": 0,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "6": {
+      "x": 21.95,
+      "y": 1.901923788646684,
+      "z": 1.5,
+      "yawDeg": 120,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "7": {
+      "x": 21.252929498360157,
+      "y": 2.011075827249321,
+      "z": 1.5,
+      "yawDeg": 70,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "8": {
+      "x": 21.630922137642273,
+      "y": 5.273939570022994,
+      "z": 1.5,
+      "yawDeg": 20,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "9": {
+      "x": 25.45,
+      "y": 3.3,
+      "z": 1.5,
+      "yawDeg": 90,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "10": {
+      "x": 21.87884956125384,
+      "y": 5.235822227524089,
+      "z": 1.5,
+      "yawDeg": 50,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    },
+    "11": {
+      "x": 21.946491806742547,
+      "y": 8.84723222932107,
+      "z": 1.5,
+      "yawDeg": -20,
+      "pitchDeg": -5.710593137499643,
+      "fovDeg": 55,
+      "aspect": 1.6666666666666667
+    }
+  },
+  "required": [
+    {
+      "id": "FA-1",
+      "name": "First aid kit",
+      "room": "A",
+      "w": 0.35,
+      "d": 0.18,
+      "h": 0.45,
+      "source": "manuscript S4-01, S4-11"
+    },
+    {
+      "id": "R-1",
+      "name": "Suit rack",
+      "room": "A",
+      "w": 0.6,
+      "d": 2,
+      "h": 1.9,
+      "source": "manuscript S4-01"
+    },
+    {
+      "id": "B-1",
+      "name": "Bench",
+      "room": "A",
+      "w": 2.4,
+      "d": 0.5,
+      "h": 0.45,
+      "source": "manuscript S4-01"
+    },
+    {
+      "id": "HV-03",
+      "name": "Valve",
+      "room": "A",
+      "w": 0.3,
+      "d": 0.3,
+      "h": 1.2,
+      "source": "manuscript S4-02"
+    },
+    {
+      "id": "E-1",
+      "name": "Extinguisher",
+      "room": "C",
+      "w": 0.25,
+      "d": 0.25,
+      "h": 0.6,
+      "source": "manuscript S4-04"
+    },
+    {
+      "id": "T-1",
+      "name": "Table",
+      "room": "O",
+      "w": 2.5,
+      "d": 1.4,
+      "h": 0.75,
+      "source": "manuscript S4-09"
+    },
+    {
+      "id": "SC-1",
+      "name": "Wall screen",
+      "room": "O",
+      "w": 0.2,
+      "d": 3,
+      "h": 2.2,
+      "source": "manuscript S4-10"
+    }
+  ]
+}

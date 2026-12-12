@@ -1,0 +1,275 @@
+# Storyboard Review
+
+> This file is the source of the local Peckboard skill `storyboard-review`
+> (v1.4.0, installed with `skill_update`). The skill body below and the
+> installed skill are kept identical; change both in the same commit. The
+> Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
+> work now.
+
+Use this workflow when reviewing a storyboard against its script, manuscript or
+approved adaptation. The review itself is run by the **Storyboards** Peckboard
+plugin (id `storyboarding`, MCP tools `sbr_*`): it holds the run, spawns one
+fresh session per reviewer role, computes the geometry checks from an
+environment model, keeps the findings ledger, and shows everything live on the
+Storyboards page. You prepare the inputs, start the run, make the fixes it
+asks for, and report the result. Do not review the panes yourself in place of
+the reviewers, and never keep a second findings ledger.
+
+If `sbr_start` is not among your tools the plugin is not installed: say so and
+install **Storyboards** from the PeckBoard registry (Settings → Plugins) before
+anything else. There is no Blender step in this workflow any more; the
+continuity map is the plugin's environment model.
+
+## What the Plugin Does and What You Do
+
+| The plugin | You |
+| --- | --- |
+| Creates the run and its orchestrator session, derives every status from the tool calls it accepts | Pick the folder, the manuscript, the storyboard source, the references and a model per role |
+| Spawns one fresh reviewer session per role per review and briefs it (`sbr_brief`) | Call `sbr_start`, then watch the run (`sbr_get`, `sbr_list`, the Storyboards page) |
+| Computes the 2D and 3D geometry checks on every environment commit and every review | Record every fix with `sbr_submit_change` as soon as it is made |
+| Keeps the ledger: stable ids, `still`/`new`/`fixed`, regressions, the round cap | Settle `needs-decision` entries and proposed waivers with the user |
+| Starts the final review and closes the run by itself | Deliver the storyboard, the ledger and the model summary at the end |
+
+## Preparing a Run
+
+- **One Peckboard folder** holds the manuscript, the storyboard and the
+  references; every path you pass is folder-relative (no absolute path, no
+  `..`).
+- **Storyboard source**: a directory of one image per pane, a directory of page
+  images, or a PDF. Pane images are `png`, `jpg`, `jpeg`, `webp` or `gif` and at
+  most 1 MiB each; shrink a bigger one first.
+- **References**: character, costume and prop sheets, the beat sheet, the style
+  guide, the board format rules. They are what the character, inventory and
+  coverage reviewers measure against.
+- **Models**: give every role the strongest available Claude model. Every role
+  except `dialogue`, `coverage` and `timing_sound` reads drawings, so those nine
+  need a vision-capable model. Never use a Fable model anywhere.
+- **Settings**: `batchWindowSec` (default 60) is how long a change review
+  batches before it runs; `roundCap` (default 3) is how many change reviews may
+  leave a blocker or major open before the run pauses for the owner; `roles`
+  enables fewer than the eleven (drop `timing_sound` when there are no timings
+  or audio).
+
+## Starting the Run
+
+```text
+sbr_start({ folder_id, title, manuscript, storyboard_source, references, model, settings })
+```
+
+The answer carries the run id and the page hint. The plugin creates the
+orchestrator session itself and sends it its instructions; you do not write that
+prompt. Follow the run with `sbr_get({ id })` or on the Storyboards page, and
+tell the user where to watch it.
+
+Every session that belongs to a run — the orchestrator, each reviewer, the
+environment builder, the findings reviewer — is refused `sbr_start` and
+`sbr_cancel`, so runs never recurse. A reviewer also cannot change the
+storyboard, the manuscript or the model.
+
+## Intake
+
+The orchestrator registers the panes with `sbr_set_panes`, one entry per pane:
+
+- **One image per pane**: list the files, sort them by name, pass `label` and
+  the image path.
+- **Page images or a PDF**: render the pages first (`pdftoppm -r 150 -png <file>
+  <outdir>/page` through `run_command`, into a work directory inside the run's
+  folder). Nothing can open an image from the folder, so register each page
+  once as a pane of its own (`page_image` plus `box [0, 0, 1, 1]`), look at it
+  with `sbr_pane_image({ pane, page: true })`, work out each pane's rectangle,
+  and call `sbr_set_panes` again with the real panes and their boxes in 0–1
+  page coordinates — that second call makes the revision the review freezes.
+- Labels are the storyboard's own (`S4-01`); the order is the storyboard's
+  order. The label prefix is the scene, and the pair checks only compare
+  consecutive panes of the same scene.
+
+Every `sbr_set_panes` writes a NEW storyboard revision and leaves the old one
+readable, because a running review froze it. The owner may adjust pane boxes on
+the page images before a review runs; that too is a new revision. Panes that
+were redrawn are registered again before the change that reports them.
+
+## The Environment Model
+
+One model per connected environment, in metres, `x` east, `y` south, `z` up. A
+dedicated **environment builder** session — never one of the reviewers — builds
+and edits it with `sbr_env_get`, `sbr_env_upsert` and `sbr_env_commit`:
+
+- rooms, wall segments (an opening is the GAP between segments, so a door or a
+  hatch is clear), doors, items with their sizes, characters with their heights,
+  a position per character per pane, a camera per pane (position, yaw, pitch,
+  field of view), and the set states with the pane each takes a new value in;
+- `sbr_env_upsert` patches the DRAFT revision by id, field by field; `remove`
+  is the only way an entry leaves the model; `sbr_env_commit` freezes the draft
+  as a revision and runs the geometry engine, which answers with what it found;
+- a review keeps the revision it froze: a commit during a running review does
+  not move it, so a model fix is recorded as a change like any other.
+
+The engine computes, per pane: the 180° line, a route that crosses a wall, a
+sightline through a wall, a camera outside every room, an object that jumps with
+no set-state change, the expected shot size by projecting each character through
+the pane camera, and whether a character is in frame. Those are **computed**
+findings of the `geospatial` (2D) and `framing` (3D) reviewers; `shot_grammar`
+is shown the same facts as advice. The reviewers confirm each fact against the
+drawing and supply what only vision can tell (the drawn shot size, the drawn
+angle, which side of frame a character is on) with `sbr_report`, and the engine
+then compares drawn against expected.
+
+The **inventory** reviewer must never be the session that built or edited the
+environment revision it audits: it derives the required list itself from the
+manuscript and the references, and may write only `required`. The plugin
+enforces it; do not try to save a session by reusing the builder.
+
+## Reviews
+
+- **Round 1** (`full`): `sbr_phase({ phase: "review" })` freezes the storyboard
+  and environment revisions, creates the review over every pane, and answers
+  with one spawn line per enabled role. The orchestrator spawns ONE fresh
+  session per line with `spawn_subagent`, that exact model and that one-line
+  prompt, then ends its turn. It never polls a reviewer.
+- **Each reviewer** calls `sbr_brief({ review_id, role })`, takes the panes in
+  scope in order (`sbr_pane_start`, then `sbr_pane_done` with `clear`, `finding`
+  or `n/a`), **looks at each pane with `sbr_pane_image({ pane })`** — whose
+  answer IS the drawing — reports each problem with
+  `sbr_finding({ pane, severity, message, evidence, fix, box })` — one finding
+  per problem, in its own words, with the evidence it saw and the fix it
+  proposes — and finishes with `sbr_report` in its role's shape. Status is
+  DERIVED from those calls; no agent sets it.
+- **A Peckboard session has no file tool that can read an image**: `read_file`
+  is text only and the managed browser opens `http(s)` URLs only. So
+  `sbr_pane_image` is the ONLY way to see a pane, for every role and for the
+  orchestrator; `sbr_pane_image({ pane, page: true })` answers with the whole
+  storyboard page instead. Manuscripts, beat sheets and other TEXT files a
+  session reads itself.
+- **A silent turn** earns one nudge; a second fails that role. A failed role
+  does not hold the review open, and its ledger entries are not called fixed,
+  because it proved nothing.
+- Every reviewer cites the storyboard and environment revisions its review
+  froze; the brief states them.
+
+### Reviewers and What Each Checks
+
+| Role | Checks |
+| --- | --- |
+| `dialogue` | Every manuscript line mapped to a pane: wording, speaker, order, repeats. Spoken, internal and system dialogue each in its own form; visible text and performance cues labelled separately. An unmapped line is a finding. With no `timing_sound` reviewer, also that each sound effect and music cue sits on the right pane |
+| `anatomy` | Proportions, hands, left and right, joints, posture, motion, contact, garment fit, suit seals. Trace the visible boundary where a hatch, suit or room is meant to be airtight: open seams, holes, disconnected edges. Report limits of visibility as uncertainty |
+| `character` | Each character against the approved reference sheet AND its previous appearance: face, hair, build, age, costume layers and fastenings, accessories, wounds, dirt, wetness, damage, which hand holds which prop. States change only when the story causes them and persist afterwards. Drawing style against the style guide |
+| `environment` | Set geography, scale, props, doors, vents, fixtures, damage, materials, lighting, time of day and interface state against the previous pane in the same room, allowing for action and camera. Cite the established reference and propose the smallest fix |
+| `shot_grammar` | The axis of action and the 180° line across cuts, the 30° rule, eyeline matches, match on action, shot-size variety and progression, one clear focal point, readable silhouettes, panel reading order, a story reason for every move, angle and lens, and that a deliberate line cross is motivated on screen |
+| `coverage` | Every beat of the assigned scope covered or clearly motivated — action, cause, reaction, reveal, transition — plus the board format checklist: unique sequential pane numbers, scene and sequence headers, transition marks, camera-move and action arrows, aspect ratio and safe areas, index matching the panes |
+| `cold_read` | The boards and their on-board text ONLY. A beat-by-beat reading of what happens, who wants what and where things are, and a finding for every pane it could not follow. It is never given the manuscript, the references, the beats or the ledger, in any round, and must not go looking for them |
+| `timing_sound` | Each shot's duration against its dialogue at a natural reading pace, its action and its camera move; total running time against the target; each sound effect, music cue and line on the correct shot and frame range; sync in the animatic. Cite timecodes. Enabled only when the run has timings or audio |
+| `geospatial` | The computed 2D checks (routes, sightlines, object jumps, camera positions) confirmed against the drawing, plus what only the drawing shows: an object on the wrong side, a route the plan allows but the pane contradicts, an unexplained flip in screen direction |
+| `framing` | The drawn pane against the pane camera in the 3D model: the drawn shot size and angle, and which characters the drawing shows, against the expected projection. A drawn close-up on a camera four metres away is a finding |
+| `inventory` | Its own room-by-room required list, derived from the manuscript, the approved boards and the references without reading the builder's inventory, audited against the model and the panes: presence, identity, room, position, orientation, dimensions, set state. Absent, duplicate, misplaced, rotated, mis-scaled, proxy-only or unresolved items, each with measured evidence |
+
+The `orchestrator` runs the flow and records changes; the `environment_builder`
+owns the model. Neither reviews the storyboard.
+
+## Finding Severity
+
+- **BLOCKER**: the story is wrong or unreadable here — a missing or wrong beat,
+  line or speaker, a continuity break that misleads the viewer, a route that
+  cannot be drawn at all, a model that fails its inventory or scale audit, or a
+  pane the cold read could not follow.
+- **MAJOR**: a clear craft or continuity error a viewer would notice — an
+  unmotivated line cross, an off-model character, a wrong prop, a timing that
+  cuts off a line, a drawn-versus-expected mismatch.
+- **MINOR**: polish or taste that does not mislead the viewer.
+
+No reviewer drops a finding because of its severity. The findings reviewer may
+raise or lower one and records why.
+
+## The Findings Ledger
+
+The plugin keeps it; there is no ledger file to maintain. Each entry has a
+stable id (`SB-F001`), its role, pane, severity, message, the review that first
+and last saw it, a regression count and a status: `open`, `fixed`,
+`resolved-by-evidence`, `needs-decision` or `waived`. A later round recognises
+the same problem by its fingerprint even after a rewording, so an id is reused
+rather than a duplicate opened; an entry that was fixed and is found again is
+reopened and its regression count goes up.
+
+- The ledger is **shown late**: a reviewer sees the open entries in scope for
+  its own role only in a change or final review, and only after its first
+  `sbr_report` (call `sbr_brief` again to see them), so its own pass stays
+  independent. `cold_read` is never shown it.
+- After a review with findings the orchestrator launches ONE fresh findings
+  reviewer (system prompt `review`), which verifies each finding against the
+  pane and the manuscript, reconciles overlapping reports, adds the cold-read
+  comparison rows (`sbr_report` with `role: "cold_read"`), and sets each entry
+  with `sbr_ledger_update`: `needs-decision` when only the owner can settle it,
+  `resolved-by-evidence` when the drawing proves the finding wrong, `fixed` only
+  when the fix can be seen. It does not fix the storyboard.
+- **Only the user waives, and only a `MINOR`** — on the Storyboards page, with a
+  note. A waived entry cannot be reopened by a session. Put every
+  `needs-decision` entry and every proposed waiver to the user with `ask_user`.
+
+## Changes and Re-Review
+
+Every fix — yours, the owner's or one made by a session you spawned — is
+recorded as it happens:
+
+```text
+sbr_submit_change({ summary, panes, env_touched, items, set_states })
+```
+
+- A change that names neither panes nor items nor set states is refused: nothing
+  would be re-reviewed. Name the items and set states you touched, or the later
+  panes they appear in are not re-checked.
+- **Scope**: the touched panes ±1, plus every later pane in which a touched item
+  or set state persists. ALL enabled reviewers check that scope, in fresh
+  sessions, on the frozen revisions.
+- **Batching window**: a change starts a review in `batching` with a deadline of
+  `batchWindowSec`; a change recorded before the deadline joins the same review
+  and widens its scope. Record the rest of your fixes inside the window so they
+  are reviewed together. One review runs at a time: a window that closes while
+  another review is running waits for it.
+- **Superseding**: a new change touching the panes of a review that is still
+  running marks that review `superseded` — its sessions are told to stop — and
+  its scope joins the new batch. That includes the final review.
+- **Results**: against the open ledger entries in its scope, a change review
+  reports `fixed` (no longer found), `still` (found again, same ledger id) and
+  `new`. `fixed` is only claimed when the role that owns the entry finished with
+  a usable result.
+- Panes that were redrawn are registered again with `sbr_set_panes` first, which
+  makes the new storyboard revision the change review freezes.
+
+## Round Cap and the Owner
+
+After `roundCap` finished change reviews that still leave a `BLOCKER` or
+`MAJOR` open, or as soon as one ledger entry regresses twice, the run pauses as
+`needs-owner` with the reason on the page and no further review starts. Report
+the open entries, what was tried and the specific blocker to the user, and wait
+for direction. Recording a change picks the run back up: a person has acted.
+Stop and report in the same way when a required source, design decision or
+permission blocks progress.
+
+## Closing
+
+When the ledger is settled (every entry `fixed`, `resolved-by-evidence` or
+`waived`) and nothing is batching or running, the plugin starts a **final
+review** of every pane on the latest revisions by itself and asks the
+orchestrator to spawn its reviewers. The run closes only when every enabled
+reviewer reports clear in that review and the ledger is still settled. A final
+review that finds something leaves the run open in the findings phase. You never
+set the status.
+
+Report at the end: the final storyboard and environment revisions, the
+reviewers' clearances, the closed ledger with any user waivers, the inventory
+and scale result, and the link to the run on the Storyboards page. Deliver the
+storyboard, the ledger and the environment summary to the user as Peckboard chat
+attachments with `share_file`, each with a descriptive caption, and confirm that
+each share succeeded.
+
+## What Not to Do
+
+- No Blender, no `.blend` file, no separate scene-state or camera index: the
+  environment model and its revisions replace all of it.
+- Do not keep a ledger, a status or a pane list of your own beside the plugin's.
+- Do not poll a reviewer or ask one how it is doing; the plugin reports when a
+  review is done.
+- Do not let a reviewer fix what it found, and do not fix a finding no reviewer
+  has reported.
+- Do not reuse a session across roles or across reviews, and never let the
+  environment builder audit the inventory.
+- Do not use a Fable model for any role.

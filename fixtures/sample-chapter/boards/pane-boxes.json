@@ -1,0 +1,146 @@
+[
+  {
+    "label": "S4-01",
+    "page": 1,
+    "box": [
+      0.022581,
+      0.052161,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-01.png",
+    "page_image": "boards/pages/page-1.png"
+  },
+  {
+    "label": "S4-02",
+    "page": 1,
+    "box": [
+      0.508065,
+      0.052161,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-02.png",
+    "page_image": "boards/pages/page-1.png"
+  },
+  {
+    "label": "S4-03",
+    "page": 1,
+    "box": [
+      0.022581,
+      0.370902,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-03.png",
+    "page_image": "boards/pages/page-1.png"
+  },
+  {
+    "label": "S4-04",
+    "page": 1,
+    "box": [
+      0.508065,
+      0.370902,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-04.png",
+    "page_image": "boards/pages/page-1.png"
+  },
+  {
+    "label": "S4-05",
+    "page": 1,
+    "box": [
+      0.022581,
+      0.689642,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-05.png",
+    "page_image": "boards/pages/page-1.png"
+  },
+  {
+    "label": "S4-06",
+    "page": 1,
+    "box": [
+      0.508065,
+      0.689642,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-06.png",
+    "page_image": "boards/pages/page-1.png"
+  },
+  {
+    "label": "S4-07",
+    "page": 2,
+    "box": [
+      0.022581,
+      0.052161,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-07.png",
+    "page_image": "boards/pages/page-2.png"
+  },
+  {
+    "label": "S4-08",
+    "page": 2,
+    "box": [
+      0.508065,
+      0.052161,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-08.png",
+    "page_image": "boards/pages/page-2.png"
+  },
+  {
+    "label": "S4-09",
+    "page": 2,
+    "box": [
+      0.022581,
+      0.370902,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-09.png",
+    "page_image": "boards/pages/page-2.png"
+  },
+  {
+    "label": "S4-10",
+    "page": 2,
+    "box": [
+      0.508065,
+      0.370902,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-10.png",
+    "page_image": "boards/pages/page-2.png"
+  },
+  {
+    "label": "S4-11",
+    "page": 2,
+    "box": [
+      0.022581,
+      0.689642,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-11.png",
+    "page_image": "boards/pages/page-2.png"
+  },
+  {
+    "label": "S4-12",
+    "page": 2,
+    "box": [
+      0.508065,
+      0.689642,
+      0.469355,
+      0.271051
+    ],
+    "image": "boards/panes/S4-12.png",
+    "page_image": "boards/pages/page-2.png"
+  }
+]

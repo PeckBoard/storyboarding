@@ -53,6 +53,7 @@ import {
   listRuns,
   nowIso,
   putImage,
+  readImage,
   clearSessionIdle,
   putPanes,
   putReport,
@@ -875,6 +876,82 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   };
 }
 
+// ── sbr_pane_image ───────────────────────────────────────────────
+
+/// The DRAWING itself, as an MCP image block. A Peckboard session has no file
+/// tool that can read an image (`peckboard_read_file` is UTF-8 and the
+/// managed browser only opens http(s) URLs), so without this a reviewer
+/// cannot see the pane it is reviewing at all — found on the card 5 run,
+/// where every vision role reported "no image-viewing tool".
+///
+/// Core turns `_image_base64` (+ `_image_mime`) in a tool result into an MCP
+/// image content block and leaves the rest as text (`peckboard/src/routes/
+/// mcp.rs`), which is how `browser_screenshot` shows pixels to a model.
+export function toolPaneImage(args: any, context: any): unknown {
+  const a = argsOf(args, ["pane", "page"]);
+  const { sid, entry } = callerOf(context);
+  if (!entry) {
+    throw new Error(
+      "only a storyboarding run's own sessions can read a pane image; this session is not one of " +
+        "them. Call sbr_brief({ review_id, role }) first — that is what registers you.",
+    );
+  }
+  const run = requireRun(entry.run_id);
+  tick(run);
+  const fresh = requireRun(run.id);
+  // A reviewer sees the revision ITS review froze; every other run session
+  // (orchestrator, environment builder, findings reviewer) sees the latest.
+  const review = entry.review_id ? getReview(fresh.id, entry.review_id) : null;
+  const sbRev = review ? review.sb_rev : fresh.sb_rev;
+  const panes = getPanes(fresh.id, sbRev);
+  if (!panes.length) {
+    throw new Error(`run ${fresh.id} has no panes at storyboard revision ${sbRev} yet`);
+  }
+  const pane = paneArg(a, "pane", panes.length);
+  const wantPage = optBool(a, "page") ?? false;
+  const p = panes[pane];
+  const sha = wantPage ? p.page_image : p.image;
+  if (!sha) {
+    throw new Error(
+      `pane ${pane} (${p.label}) has no ${wantPage ? "page image" : "image of its own"}; ` +
+        (wantPage
+          ? "it was registered with its own image, so call sbr_pane_image({ pane }) without page"
+          : "it was registered as a box on a page image, so call sbr_pane_image({ pane, page: true })"),
+    );
+  }
+  const img = readImage(sha);
+  if (!img) throw new Error(`image ${sha} of pane ${pane} (${p.label}) is not stored`);
+  // Reading a pane is work: the page's live line follows the reviewer.
+  if (review && entry.role) {
+    const state = review.roles[entry.role as ReviewerRole];
+    if (state && !isRoleDone(state.status)) {
+      state.current_pane = pane;
+      if (state.panes[String(pane)] !== "finding") state.panes[String(pane)] = "checking";
+      state.activity = clip(`Looking at ${p.label}${wantPage ? " (page image)" : ""}`, LIMITS.activityLine);
+      bumpRoleProgress(state);
+      putReview(review);
+    }
+  }
+  return {
+    pane,
+    label: p.label,
+    kind: wantPage ? "page" : "pane",
+    sb_rev: sbRev,
+    sha,
+    mime: img.meta.mime,
+    width: img.meta.width,
+    height: img.meta.height,
+    box: wantPage ? p.box : null,
+    scene: p.scene,
+    session: sid,
+    note: wantPage
+      ? `The whole page this pane is drawn on. Its rectangle on the page is ${JSON.stringify(p.box)} in 0–1 coordinates.`
+      : "The drawn pane itself. Report what you SEE in it.",
+    _image_base64: img.base64,
+    _image_mime: img.meta.mime,
+  };
+}
+
 // ── Registry ────────────────────────────────────────────────────────────────
 
 export const SESSION_TOOLS: Record<string, (args: any, context: any) => unknown> = {
@@ -882,6 +959,7 @@ export const SESSION_TOOLS: Record<string, (args: any, context: any) => unknown>
   sbr_phase: toolPhase,
   sbr_submit_change: toolSubmitChange,
   sbr_brief: toolBrief,
+  sbr_pane_image: toolPaneImage,
   sbr_pane_start: toolPaneStart,
   sbr_pane_done: toolPaneDone,
   sbr_finding: toolFinding,
@@ -1031,6 +1109,28 @@ export const SESSION_TOOL_SCHEMAS = [
         role: { type: "string", enum: [...REVIEWER_ROLES], description: "Your role, from that prompt." },
       },
       required: ["review_id", "role"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_pane_image",
+    description:
+      "LOOK at a pane: the answer carries the drawing itself as an image, so you see exactly what " +
+      "was reviewed. This is the only way to see a pane — a Peckboard session has no file tool that " +
+      "can read an image. Call it for each pane in your scope before you judge it. `page: true` " +
+      "gives the whole storyboard page the pane is drawn on instead, with its rectangle on that " +
+      "page." +
+      RUN_SESSIONS_ONLY,
+    input_schema: {
+      type: "object",
+      properties: {
+        pane: { type: "integer", description: PANE_INDEX },
+        page: {
+          type: "boolean",
+          description: "Answer with the whole page image the pane is drawn on (default false).",
+        },
+      },
+      required: ["pane"],
       additionalProperties: false,
     },
   },

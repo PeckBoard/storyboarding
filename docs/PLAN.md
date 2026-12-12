@@ -229,12 +229,26 @@ Validation is strict; errors name the JSON path so the agent can retry. The call
 | `sbr_set_panes` | orchestrator | Register panes and page boxes for a NEW storyboard revision; ingests images (≤1 MiB each, png/jpg/webp/gif) into `img/` chunks. Each pane needs `label` plus `image`, or `page_image` and `box`; `sha` and `page_sha` are optional content hashes |
 | `sbr_phase` | orchestrator | Report intake/environment/review progress text. `phase: "review"` also freezes the revisions, creates round 1 and answers with the spawn line per role |
 | `sbr_brief` | reviewers | Returns role instructions, scope, revisions, pane list with image paths, manuscript path, computed geometry results for the role, previous ledger entries in scope (only after the reviewer's first report for change reviews; never for `cold_read`) |
+| `sbr_pane_image` | any run session | The drawing itself, as an MCP image block: `{ pane, page? }`. The ONLY way a session can see a pane — see Pane Images Settled in Card 5 |
 | `sbr_pane_start`, `sbr_pane_done` | reviewers | Current pane and pane result |
 | `sbr_finding` | reviewers | Severity, pane, box, evidence, fix, optional map pin / object / wall |
 | `sbr_report` | reviewers | Role view data (schemas below) |
 | `sbr_env_get`, `sbr_env_upsert`, `sbr_env_commit` | environment builder (get: any run session; the inventory reviewer may upsert only `required`) | Environment model edits and versioning. `upsert` edits the DRAFT revision and `commit` freezes it; see Environment Rules Settled in Card 3 |
 | `sbr_geo_checks` | geospatial, framing | Computed results for a pane range |
 | `sbr_ledger_update` | orchestrator, findings reviewer | Ledger status changes except waivers |
+
+### Pane Images Settled in Card 5
+
+The first real-model run (card 5, 2026-12-12) found that **no reviewer could see a pane**: every vision role reported that it had no image-viewing tool and stopped. A Peckboard session's `peckboard_read_file` is UTF-8 only, the managed browser opens `http(s)` URLs only, and a folder file has no URL — so the plan's "open and look at each pane image with your own file tools" cannot be done.
+
+`sbr_pane_image({ pane, page? })` is the fix and is now the only way any session sees a drawing. Core turns `_image_base64` (plus `_image_mime`) in a tool result into an MCP image content block and leaves the rest of the object as text (`peckboard/src/routes/mcp.rs`, the same path `browser_screenshot` uses), so the plugin answers with the stored bytes of the pane and the model sees pixels.
+
+- **Who.** Any session with a `session_index` entry — reviewers, the orchestrator, the environment builder, the findings reviewer. Everyone else is refused by name.
+- **Which revision.** A reviewer sees the revision ITS review froze; every other run session sees the run's latest.
+- **`page: true`** answers with the whole page image the pane is drawn on, and its rectangle on that page, for a pane registered as a box on a page. A pane with no image of its own says so and names the call to make instead, and the other way round.
+- **It counts as work**: the call sets the reviewer's current pane and `checking`, so the page follows a reviewer that is looking rather than reporting.
+- **Intake of page images** therefore goes in two calls: register each page once as a pane with `box [0, 0, 1, 1]`, look at it with `sbr_pane_image({ pane, page: true })`, then call `sbr_set_panes` again with the real panes and boxes — the second call makes the revision the review freezes.
+- The reviewer instructions, the orchestrator's system prompt and the `storyboard-review` skill all say this; `test/paneImage.test.ts` covers the answer, the refusals and the two directions of the page/pane error.
 
 ## Reviewer Views
 

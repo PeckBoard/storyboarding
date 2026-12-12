@@ -89,6 +89,7 @@ describe("manifest", () => {
       "sbr_phase",
       "sbr_submit_change",
       "sbr_brief",
+      "sbr_pane_image",
       "sbr_pane_start",
       "sbr_pane_done",
       "sbr_finding",

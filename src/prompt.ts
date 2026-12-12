@@ -80,11 +80,15 @@ export function systemPrompt(run: Run, caps: Caps): string {
     "   - One image per pane: list the files, sort them by name, and call sbr_set_panes with one entry",
     "     per pane (label, image path).",
     "   - Page images or a PDF: render the pages first (`pdftoppm -r 150 -png <file> <outdir>/page`",
-    "     through run_command, into a work directory inside the run's folder), LOOK at each page, work",
-    "     out each pane's rectangle on it, crop the panes, and call sbr_set_panes with both the page",
-    "     image and the pane box in 0–1 page coordinates.",
+    "     through run_command, into a work directory inside the run's folder). You cannot open an",
+    "     image with a file tool, so register each page once as a pane of its own",
+    "     (page_image + box [0, 0, 1, 1]), LOOK at it with sbr_pane_image({ pane, page: true }), work",
+    "     out each pane's rectangle on it, and call sbr_set_panes AGAIN with the real panes and their",
+    "     boxes in 0–1 page coordinates — that second call makes the revision the review freezes.",
     "   - Every path is folder-relative. Each image must be at most 1 MiB; shrink a bigger one first.",
     "   - Labels are the storyboard's own (`S4-01`). The pane order is the storyboard's order.",
+    "   - sbr_pane_image({ pane }) is how ANY session of this run sees a drawing: its answer is the",
+    "     image itself. No file tool in Peckboard can read one.",
     ...env,
     "3. FREEZE AND REVIEW. Call sbr_phase({ phase: \"review\" }) when the panes (and the environment,",
     "   when there is one) are in place. That freezes the storyboard and environment revisions and",
@@ -320,9 +324,15 @@ export function reviewerInstructions(
     "How to work:",
     "- Take the panes in order. Before each one call sbr_pane_start({ pane }); when you are finished",
     "  with it call sbr_pane_done({ pane, result }) with result clear, finding or n/a.",
-    textOnly
-      ? "- Read the manuscript and the reference files with your own file tools."
-      : "- OPEN AND LOOK AT each pane image with your own file tools; the brief gives you its path.",
+    ...(textOnly
+      ? ["- Read the manuscript and the reference files with your own file tools (they are text)."]
+      : [
+          "- LOOK at each pane: call sbr_pane_image({ pane }) and the answer IS the drawing. That is the",
+          "  ONLY way to see it — a Peckboard session has no file tool that can read an image — so never",
+          "  judge a pane you have not called it for. sbr_pane_image({ pane, page: true }) answers with",
+          "  the whole storyboard page instead. The manuscript and the reference TEXT files (and any",
+          "  .md or .json) you read yourself with your file tools.",
+        ]),
     "- Report each problem with sbr_finding({ pane, severity, message, evidence, fix, box }).",
     "  severity BLOCKER (the storyboard cannot be drawn on), MAJOR (it must change), MINOR (it should).",
     "  `box` is the rectangle on the pane in 0–1 coordinates, so the page can point at it.",

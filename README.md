@@ -45,8 +45,9 @@ Cards 1 (skeleton), 2 (flow engine), 3 (environment and geometry) and 4
   and scope rules, superseding, the findings ledger with stable ids and
   fixed / still / new, the round cap, waivers, the final review and the
   closing rules — all derived from accepted tool calls, never set by an agent;
-- **the reviewer tools** `sbr_brief`, `sbr_pane_start`, `sbr_pane_done`,
-  `sbr_finding`, `sbr_report` (a strict schema per role) and
+- **the reviewer tools** `sbr_brief`, `sbr_pane_image` (the drawing itself, as
+  an image — no Peckboard file tool can read one), `sbr_pane_start`,
+  `sbr_pane_done`, `sbr_finding`, `sbr_report` (a strict schema per role) and
   `sbr_ledger_update`, plus `sbr_phase` and `sbr_submit_change`;
 - the orchestrator's prompt and the `session.agent.ended` watchdog;
 - the page's data routes: `GET run` (reviews, per-role state, findings,
@@ -102,7 +103,6 @@ part-way. Without any Peckboard, `node scripts/page-preview.mjs` (from the
 plugin directory, after `npm run bundle`) serves the built page with its CSP
 in Peckboard's sandbox and answers it from `test/fixtures/airlock.mjs`
 (`?at=change|running|noenv|empty&theme=light|dark`).
-```
 
 `scratch-peckboard.mjs` installs the wasm, approves the plugin, registers a
 sample story folder (a manuscript, a reference and three pane images) and
@@ -125,6 +125,47 @@ line per check and exits non-zero on a failure.
 Never run `scripts/verify.sh`, a workspace `cargo test` or the Peckboard e2e
 suite for this plugin: its checks are `npm test` and `./build.sh`.
 
+## The Sample Chapter Fixture
+
+`fixtures/sample-chapter/` is a whole small storyboard to run the plugin
+against: a twelve-pane scene (`boards/panes/S4-01.png` … `S4-12.png`), the same
+twelve laid out on two storyboard pages (`boards/pages/page-1.png`,
+`page-2.png`) with their rectangles in `boards/pane-boxes.json`, the manuscript
+(`manuscript.md`), two character reference sheets, a beat sheet and the board
+format rules (`references/`), and the environment model both as data and as
+prose for a builder session to enter (`environment.json`, `environment.md`).
+
+Five defects are planted in it — a 180° break between S4-01 and S4-02, Ilo's
+route through bulkhead `W-12` between S4-07 and S4-08, S4-05 drawn as a
+close-up where the pane camera expects a medium shot, a required first aid kit
+(`FA-1`) the environment model does not hold, and a manuscript line no pane
+shows. `fixtures/sample-chapter/README.md` lists each with the role and the
+check that should catch it, and `test/fixture.test.ts` runs the geometry engine
+over `environment.json` so a defect cannot quietly stop being planted.
+`node fixtures/sample-chapter/generate.mjs` regenerates every image (it renders
+them with Playwright from the Peckboard checkout's `web/node_modules`).
+
+## The storyboard-review Skill
+
+`docs/skill-storyboard-review.md` is the source of the local Peckboard skill
+`storyboard-review` (v1.4.0): it tells a session how to drive this plugin —
+prepare the inputs, `sbr_start`, intake, the environment builder, the reviews,
+recording every fix with `sbr_submit_change`, the ledger and the closing rules
+— and it replaces the skill's Blender continuity-map workflow. Change the file
+and the installed skill in the same commit.
+
+## Release
+
+Bump `version` in `package.json`, commit, and push a matching tag (`v0.1.0`).
+`.github/workflows/release.yml` tests, builds and attaches `storyboarding.wasm`
+to the GitHub release and prints its sha256 for the registry entry in
+`PeckBoard/plugins`. To check a published release the way a user gets it, start
+the scratch server with `SB_FROM_REGISTRY=1` (it installs from the public
+registry instead of copying `dist/plugin.wasm`; the binary must meet the
+entry's `min_peckboard`, set `SB_BIN`) and run `SB_EXPECT_VERSION=<version>
+node peck-plugins/storyboarding/scripts/mcp-smoke.mjs <info.json>
+--status-only`.
+
 ## Layout
 
 | File | Role |
@@ -132,10 +173,8 @@ suite for this plugin: its checks are `npm test` and `./build.sh`.
 | `src/manifest.ts` | Identity, hooks, permissions, sidebar entry, routes, tool schemas |
 | `src/lib.ts` | Hook and tool dispatch |
 | `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET env`, `GET image` |
-| `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET image` |
 | `src/userActions.ts` | The owner's page actions: record change, adjust pane boxes, waive |
 | `src/runs.ts` | Start (validation, orchestrator session) and cancel |
-| `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET env`, `GET image` |
 | `src/files.ts` | `GET files`: the folder file index behind the New run form's pickers |
 | `src/envTools.ts` | `sbr_env_get` / `_upsert` / `_commit` and `sbr_geo_checks`, and their schemas |
 | `src/env.ts` | Reading an `sbr_env_upsert` call into the environment model (pure) |
