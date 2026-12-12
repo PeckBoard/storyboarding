@@ -1,0 +1,303 @@
+// Run-control MCP tools (PLAN.md, MCP Tools): `sbr_start`, `sbr_list`,
+// `sbr_get`, `sbr_cancel`. Any Peckboard session may call them EXCEPT a
+// session of a run (orchestrator, reviewer, environment builder): a run
+// session has a `session_index` entry and is refused, so runs never recurse.
+//
+// Validation is strict and every error names the JSON path, the id or the
+// limit, so the model can correct its call. The reviewer and intake tools are
+// card 2.
+
+import { cancelRun, requireRun, startRun } from "./runs";
+import { runDetail, runSummary } from "./state";
+import { getSessionIndex, listRuns } from "./store";
+import {
+  type Run,
+  type RunStatus,
+  DEFAULT_BATCH_WINDOW_SEC,
+  DEFAULT_ROUND_CAP,
+  LIMITS,
+  REVIEWER_ROLES,
+  RUN_STATUSES,
+} from "./types";
+
+/// Output bounds.
+export const OUT = {
+  runs: 20, // sbr_list default
+  runsMax: 100,
+  activity: 20, // sbr_get
+} as const;
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function argsOf(args: unknown, allowed: string[]): Record<string, any> {
+  const a = args === undefined || args === null ? {} : args;
+  if (typeof a !== "object" || Array.isArray(a)) throw new Error("arguments must be an object");
+  for (const k of Object.keys(a)) {
+    if (!allowed.includes(k)) {
+      throw new Error(`unknown argument ${k}; this tool takes only: ${allowed.join(", ") || "none"}`);
+    }
+  }
+  return a as Record<string, any>;
+}
+
+function intArg(a: Record<string, any>, name: string, def: number, min: number, max: number): number {
+  const v = a[name];
+  if (v === undefined || v === null) return def;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
+    throw new Error(`${name} must be a whole number from ${min} to ${max}`);
+  }
+  return v;
+}
+
+function enumArg<T extends string>(a: Record<string, any>, name: string, values: readonly T[]): T | null {
+  const v = a[name];
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "string" || !(values as readonly string[]).includes(v)) {
+    throw new Error(`${name} must be one of ${values.join(", ")}`);
+  }
+  return v as T;
+}
+
+/// The verified calling session id core puts in the tool context.
+export function callerSessionId(context: any): string {
+  return str(context?.sessionId) || str(context?.session_id);
+}
+
+/// Run control is refused to every session that belongs to a run, so a
+/// reviewer cannot start or cancel runs (PLAN.md, Sessions).
+export function refuseRunSession(context: any, action: string): void {
+  const sid = callerSessionId(context);
+  const entry = sid ? getSessionIndex(sid) : null;
+  if (entry) {
+    throw new Error(
+      `this session is the ${entry.role} of storyboarding run ${entry.run_id} and cannot ${action}; ` +
+        "it reports through its own tools only",
+    );
+  }
+}
+
+function listIds(ids: string[], max = 20): string {
+  if (!ids.length) return "none";
+  return ids.length <= max ? ids.join(", ") : `${ids.slice(0, max).join(", ")} and ${ids.length - max} more`;
+}
+
+/// The run, or an error that says how to find run ids.
+function runOf(id: unknown): Run {
+  try {
+    return requireRun(id);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(`${msg}; call sbr_list for run ids`);
+  }
+}
+
+export function pageHint(runId?: string): string {
+  return (
+    "Open Storyboards in the Peckboard sidebar to watch the run live" +
+    (runId ? ` (run ${runId} is in its runs list).` : ".")
+  );
+}
+
+// ── sbr_start ───────────────────────────────────────────────────────────────
+
+export function toolStart(args: any, context: any): unknown {
+  refuseRunSession(context, "start runs");
+  const caller = callerSessionId(context);
+  const a = args && typeof args === "object" && !Array.isArray(args) ? { ...args } : args;
+  const run = startRun(a ?? {}, caller ? `session:${caller}` : "session");
+  if (run.status === "failed") throw new Error(run.error ?? "the run could not be started");
+  return {
+    run: runSummary(run),
+    next: "The review flow itself is not built yet (plan card 2); the run sits in intake.",
+    page_hint: pageHint(run.id),
+  };
+}
+
+// ── sbr_list ────────────────────────────────────────────────────────────────
+
+export function toolList(args: any, _context: any): unknown {
+  const a = argsOf(args, ["status", "limit"]);
+  const status = enumArg<RunStatus>(a, "status", RUN_STATUSES);
+  const limit = intArg(a, "limit", OUT.runs, 1, OUT.runsMax);
+  const all = listRuns().filter((r) => !status || r.status === status);
+  const runs = all.slice(0, limit).map((r) => ({
+    id: r.id,
+    title: r.title,
+    status: r.status,
+    phase: r.phase,
+    folder_id: r.folder_id,
+    sb_rev: r.sb_rev,
+    env_rev: r.env_rev,
+    pane_count: r.pane_count,
+    open_findings: r.open_findings,
+    session_id: r.session_id,
+    now: r.now,
+    error: r.error,
+    created_at: r.created_at,
+  }));
+  return { runs, total: all.length, cut: all.length > runs.length, page_hint: pageHint() };
+}
+
+// ── sbr_get ─────────────────────────────────────────────────────────────────
+
+export function toolGet(args: any, _context: any): unknown {
+  const a = argsOf(args, ["id"]);
+  runOf(a.id);
+  const d = runDetail(a.id);
+  return {
+    run: d.run,
+    activity: d.activity.slice(0, OUT.activity),
+    activity_cut: d.activity.length > OUT.activity,
+    page_hint: pageHint(d.run.id),
+  };
+}
+
+// ── sbr_cancel ──────────────────────────────────────────────────────────────
+
+export function toolCancel(args: any, context: any): unknown {
+  refuseRunSession(context, "cancel runs");
+  const a = argsOf(args, ["id", "reason"]);
+  const run = runOf(a.id);
+  const reason = str(a.reason);
+  if (reason.length > LIMITS.note) {
+    throw new Error(`reason is ${reason.length} characters, over the limit of ${LIMITS.note}`);
+  }
+  const sid = callerSessionId(context);
+  const by = (sid ? `session ${sid}` : "a session") + (reason ? `: ${reason}` : "");
+  const after = cancelRun(run.id, by);
+  return { run: runSummary(after), page_hint: pageHint(after.id) };
+}
+
+// ── Registry and schemas ────────────────────────────────────────────────────
+
+export const RUN_TOOLS: Record<string, (args: any, context: any) => unknown> = {
+  sbr_start: toolStart,
+  sbr_list: toolList,
+  sbr_get: toolGet,
+  sbr_cancel: toolCancel,
+};
+
+const NOT_RUN_SESSIONS =
+  " A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment " +
+  "builder) is refused, so runs never recurse.";
+
+export const RUN_TOOL_SCHEMAS = [
+  {
+    name: "sbr_start",
+    description:
+      "Start a storyboard review run: a structured review of a storyboard against its manuscript " +
+      "with one Peckboard session per reviewer role, shown live on the Storyboards page. Every " +
+      "path is relative to the run's folder. The run is created in intake with an orchestrator " +
+      "session; panes, the environment model and the reviews follow from there." +
+      NOT_RUN_SESSIONS,
+    input_schema: {
+      type: "object",
+      properties: {
+        folder_id: {
+          type: "string",
+          description: "Peckboard folder id holding the manuscript and the storyboard.",
+        },
+        title: { type: "string", description: `What is being reviewed, e.g. "Chapter 4 — Airlock" (max ${LIMITS.title} characters).` },
+        manuscript: { type: "string", description: "Folder-relative path of the manuscript file." },
+        storyboard_source: {
+          type: "string",
+          description:
+            "Folder-relative path of the storyboard: a directory of one image per pane, a " +
+            "directory of page images, or a PDF.",
+        },
+        references: {
+          type: "array",
+          description: `Folder-relative paths of reference material: character sheets, beat sheets, style notes (max ${LIMITS.references}).`,
+          items: { type: "string" },
+        },
+        model: {
+          type: "string",
+          description:
+            "Model id for the orchestrator session, e.g. claude:claude-opus-5. Defaults to the " +
+            "strongest available Claude model. Fable models are not used.",
+        },
+        settings: {
+          type: "object",
+          description: "Run settings; every field has a default.",
+          properties: {
+            batchWindowSec: {
+              type: "integer",
+              minimum: LIMITS.batchWindowSecMin,
+              maximum: LIMITS.batchWindowSecMax,
+              description: `Seconds a change review batches before it runs (default ${DEFAULT_BATCH_WINDOW_SEC}).`,
+            },
+            roundCap: {
+              type: "integer",
+              minimum: LIMITS.roundCapMin,
+              maximum: LIMITS.roundCapMax,
+              description: `Change reviews that may leave a blocker or major open before the run pauses for the owner (default ${DEFAULT_ROUND_CAP}).`,
+            },
+            roles: {
+              type: "array",
+              description: "Enabled reviewer roles (default: all eleven).",
+              items: { type: "string", enum: [...REVIEWER_ROLES] },
+            },
+            models: {
+              type: "object",
+              description:
+                "Reviewer role id → model id, for roles that should not use the run's model. " +
+                "Every role except dialogue, coverage and timing_sound reads drawings, so give " +
+                "those a vision-capable model.",
+              additionalProperties: { type: "string" },
+            },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ["folder_id", "title", "manuscript", "storyboard_source"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_list",
+    description: "List storyboard review runs, newest first, with their status, phase and counts.",
+    input_schema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: [...RUN_STATUSES], description: "Only runs in this status." },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: OUT.runsMax,
+          description: `Runs to return (default ${OUT.runs}).`,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_get",
+    description:
+      "Read one storyboard review run: its settings, revisions, status, the orchestrator session " +
+      "id and its recent activity.",
+    input_schema: {
+      type: "object",
+      properties: { id: { type: "string", description: "Run id from sbr_start or sbr_list." } },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_cancel",
+    description:
+      "Cancel a storyboard review run: its orchestrator session is stopped and the run is marked " +
+      "cancelled. A run that is already closed, cancelled or failed is left as it is." +
+      NOT_RUN_SESSIONS,
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Run id from sbr_list." },
+        reason: { type: "string", description: `Why it is cancelled (max ${LIMITS.note} characters).` },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+];

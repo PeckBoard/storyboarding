@@ -10,7 +10,10 @@ A Peckboard plugin that reviews a storyboard against its manuscript with one Pec
 
 - Approved design: `design/f-reviewer-views.html` (open it in a browser and click **Simulate run**, then **Simulate change**, then click each session). Earlier designs `a-`…`e-*.html` are history only.
 - Template plugin (same stack, same session-backed pattern): `peck-plugins/release-testing/` (read its `docs/PLAN.md`, `src/`, `page/`, `scripts/`, `test/`). Copy its patterns rather than inventing new ones: manifest built from code, `ROUTES` map, store helpers with size checks, `session_index`, watchdog in `session.agent.ended`, page bundle inlined by esbuild, `plugin-ui-fetch` bridge, throttled refetch on `plugin-data` frames plus a poll while live, `scripts/scratch-peckboard.mjs`, `scripts/mcp-smoke.mjs`.
-- Host limits learned from the survey: store documents are capped at 256 KiB; `peckboard_read_file_base64` is capped at 1 MiB and only works inside a tool call; the page bridge carries text only; the `peckboard_exec` allowlist has no image tools; plugin pages run in a sandboxed iframe without `allow-same-origin`. The plugin page CSP for `img-src data:` is unverified: card 1 checks it and records the answer here.
+- Host limits learned from the survey: store documents are capped at 256 KiB; `peckboard_read_file_base64` is capped at 1 MiB and only works inside a tool call; the page bridge carries text only; the `peckboard_exec` allowlist has no image tools; plugin pages run in a sandboxed iframe without `allow-same-origin`.
+- **Page CSP (settled, card 1): `data:` images load.** Core stamps none of its global security headers on `/plugin-api/*` — the plugin owns its response headers (`peckboard/src/security.rs`, `security_headers`) — and this plugin's page response carries only `content-type`. The page therefore runs with NO `Content-Security-Policy` at all, so `img-src data:` is unrestricted. Checked in a real browser on a scratch instance: a `data:image/png` 1×1 decoded (`naturalWidth` 1). If a CSP is ever added to the page response it must list `img-src 'self' data:`.
+- **Model catalog (settled, card 1): no vision flag.** `peckboard_list_models` returns `{id, display_name, provider, account_id, thinking, tier}` only (`peckboard/src/plugin/host.rs`, `list_models_impl`), so the plugin cannot enforce "vision-capable model for every role except `dialogue`, `coverage` and `timing_sound`". The rule stays advisory: the tool schema and the New run form say it, the plugin does not refuse. Fable models are filtered out of every list the plugin offers.
+- **Permissions (settled, card 1):** `provide_mcp_tools`, `data_store`, `models_read`, `project_files_read`, `project_files_write`, `session_orchestrate`, `user_authority`, `contribute_sidebar` — all in `ALLOWED_PERMISSIONS` (`peckboard/src/plugin/manager.rs`). NOT `process_exec`: the only command in the plan is `pdftoppm` during intake, and the orchestrator session runs that itself. `peckboard_list_project_files` / `_read_file` / `_read_file_base64` / `_write_file` work only inside a tool call and act on the CALLING session's folder, so file work belongs in the run sessions' tools, never in a page route.
 
 ## Roles
 
@@ -64,6 +67,22 @@ All documents stay under 250,000 bytes (check before writing; build every docume
 | `session_index/<session>` | run, review, role |
 | `activity/<run>` | last 200 events, newest first |
 
+
+### Document Shapes Settled in Card 1
+
+The collections card 1 writes have their fields fixed here; `src/types.ts` is the code side of this table. Later cards add fields, they do not rename these.
+
+`runs/<run>`: `id`, `folder_id`, `title`, `manuscript` (folder-relative), `references` (folder-relative paths), `storyboard_source` (folder-relative directory or PDF), `sb_rev` (0 until panes are registered), `env_rev` (0 until the first commit), `status`, `phase`, `settings { batchWindowSec, roundCap, roles, models }` (settings keys stay camelCase as written above; `models` is role id → model id and every enabled role has one), `model` (the orchestrator's), `session_id`, `review_ids`, `pane_count`, `open_findings`, `now` (the page's live line), `error`, `started_by` (`user:<id>` or `session:<id>`), `created_at`, `updated_at`.
+
+Run `status`: `intake` → `reviewing` → `closed`, plus `needs-owner` (round cap or a twice-regressed ledger id), `cancelled` and `failed`. `intake` and `reviewing` are the live states (the page polls every 5 s in them, 30 s otherwise).
+
+Run `phase`, the design's phase bar: `intake`, `environment`, `freeze`, `review`, `findings`, `fixes`, `re_review`, `close`.
+
+`activity/<run>`: `{ items: [{ at, text, status }] }`, newest first, at most 200 lines of at most 200 characters; `status` is `info`, `finding`, `done` or `failed`.
+
+`session_index/<session>`: `{ run_id, review_id, role }`; `review_id` is null for the orchestrator and the environment builder. Its presence is also the guard that refuses a run's own session the run-control tools.
+
+`img/<sha>`: `{ mime, width, height, chunks, base64_len }`; `img/<sha>:<n>` is `{ data }`, `n` from 0, at most 200,000 base64 characters each and at most 8 chunks (≈ 1.1 MB of base64, above core's 1 MiB file read). Chunks are written before the header and the header is deleted before the chunks, so a reader never sees a half-written or half-deleted image. `sha` is the caller's content hash of the source file, so an image ingested twice is stored once.
 ## Environment Model
 
 Units are metres, map coordinates `x` east and `y` south (SVG orientation), `z` up. One model per connected environment, versioned: every `sbr_env_commit` produces a new revision and an entry in the run.
@@ -119,7 +138,7 @@ Validation is strict; errors name the JSON path so the agent can retry. The call
 
 | Tool | Who | Purpose |
 | --- | --- | --- |
-| `sbr_start`, `sbr_list`, `sbr_get`, `sbr_cancel` | any session except run sessions | Run control |
+| `sbr_start`, `sbr_list`, `sbr_get`, `sbr_cancel` | any session except run sessions | Run control. `sbr_start` takes `folder_id`, `title`, `manuscript`, `storyboard_source` (required), `references`, `model`, `settings`; paths must be folder-relative (no absolute path, no `..`). Reading (`sbr_list`, `sbr_get`) is open to every session; `sbr_start` and `sbr_cancel` are refused to any session with a `session_index` entry |
 | `sbr_submit_change` | any session, page | Record a change (summary, panes, environment touched) |
 | `sbr_set_panes` | orchestrator | Register panes and page boxes for a storyboard revision; ingests images (≤1 MiB each) into `img/` chunks |
 | `sbr_phase` | orchestrator | Report intake/environment/review progress text |
@@ -162,6 +181,20 @@ Vanilla JS in `page/`, bundled into `src/generated/pageBundle.ts` (not committed
 - **3D**: the canvas renderer from the mockup (painter's algorithm, 1 m quads, near-plane culling). No three.js.
 - **Live**: refetch on `plugin-data` frames throttled to 300 ms with a trailing call; poll every 5 s while a review is batching or running, 30 s otherwise; refetch on visibility.
 - Light and dark themes (`?theme=`), desktop and 380 px.
+
+### HTTP Routes
+
+The page is global (a sidebar entry at `/plugin-api/v1/storyboarding`) and talks to the plugin only through `/api/plugin-ui/storyboarding/*`, declared in the manifest from the `ROUTES` map so the two cannot drift. Card 1 serves:
+
+| Route | Answer |
+| --- | --- |
+| `GET /state` | `{ runs, folders, models, roles, phases, defaults }` — runs newest first (each with `live`), the folder and model dropdown data (never a Fable model), the role table (id, name, initials, colour, `text_only`, `reviewer`) and `{ model, batchWindowSec, roundCap }` defaults |
+| `GET /run?id=` | `{ run, activity, roles, phases }` — the run page can be opened straight from `#/run/<id>` with no `GET state` behind it |
+| `GET /image?sha=&n=` | one base64 chunk: `{ sha, n, chunks, mime, width, height, base64_len, data }`. The bridge carries text only, so the page fetches `n = 0 … chunks - 1` and joins them into a `data:` URL |
+| `POST /start` | `{ run }` — the same validation as `sbr_start`, recorded as `user:<id>` |
+| `POST /cancel` | `{ ok: true }` |
+
+Card 2 adds the review, finding and pane state to `GET /run` and documents it here.
 
 ## Storyboard Intake
 

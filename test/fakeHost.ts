@@ -1,0 +1,118 @@
+// A stand-in for the Extism host boundary (same shape as release-testing's),
+// so the tests can drive real plugin code paths (`Host.getFunctions()` +
+// `Memory`). Importing this module installs the fake; each test then declares
+// only the host functions it cares about.
+
+const memory = new Map<bigint, string>();
+let nextOffset = 1n;
+
+/// Every host call the code under test made, in order.
+export const hostCalls: { name: string; input: any }[] = [];
+
+let handlers: Record<string, (input: any) => unknown> = {};
+
+function alloc(text: string): bigint {
+  const offset = nextOffset++;
+  memory.set(offset, text);
+  return offset;
+}
+
+(globalThis as any).Memory = {
+  fromString: (s: string) => ({ offset: alloc(s) }),
+  find: (offset: bigint) => ({ readString: () => memory.get(offset) ?? "" }),
+};
+
+(globalThis as any).Host = {
+  getFunctions: () =>
+    new Proxy(
+      {},
+      {
+        get: (_target, name: string) => (offset: bigint) => {
+          const input = JSON.parse(memory.get(offset) ?? "{}");
+          hostCalls.push({ name, input });
+          return alloc(JSON.stringify(handlers[name] ? handlers[name](input) : {}));
+        },
+      },
+    ),
+};
+
+/// Replace the declared host functions and clear the call log.
+export function setHandlers(next: Record<string, (input: any) => unknown>): void {
+  handlers = next;
+  hostCalls.length = 0;
+}
+
+/// Host functions for the plugin document store, backed by a plain object.
+/// Keys are `<collection>/<key>`.
+export function docStore(seed: Record<string, unknown> = {}): {
+  docs: Record<string, unknown>;
+  handlers: Record<string, (input: any) => unknown>;
+} {
+  const docs: Record<string, unknown> = { ...seed };
+  return {
+    docs,
+    handlers: {
+      peckboard_store_get: ({ collection, key }: any) => ({
+        value: docs[`${collection}/${key}`] ?? null,
+      }),
+      peckboard_store_put: ({ collection, key, data }: any) => {
+        docs[`${collection}/${key}`] = JSON.parse(JSON.stringify(data));
+        return {};
+      },
+      peckboard_store_list: ({ collection }: any) => ({
+        items: Object.entries(docs)
+          .filter(([k]) => k.startsWith(`${collection}/`))
+          .map(([k, value]) => ({ key: k.slice(collection.length + 1), value })),
+      }),
+      peckboard_store_delete: ({ collection, key }: any) => {
+        delete docs[`${collection}/${key}`];
+        return {};
+      },
+    },
+  };
+}
+
+/// The folders, models and session host functions a run needs, plus the
+/// created sessions and the messages sent to them.
+export function runHost(seed: Record<string, unknown> = {}): {
+  docs: Record<string, unknown>;
+  sessions: { id: string; input: any }[];
+  sent: { session_id: string; text: string }[];
+  terminated: string[];
+  handlers: Record<string, (input: any) => unknown>;
+} {
+  const store = docStore(seed);
+  const sessions: { id: string; input: any }[] = [];
+  const sent: { session_id: string; text: string }[] = [];
+  const terminated: string[] = [];
+  return {
+    docs: store.docs,
+    sessions,
+    sent,
+    terminated,
+    handlers: {
+      ...store.handlers,
+      peckboard_list_folders: () => ({ folders: [{ id: "f1", name: "book", path: "/w/book" }] }),
+      peckboard_list_models: () => ({
+        models: [
+          { id: "claude:claude-opus-5", display_name: "Opus 5", provider: "claude", account_id: null, thinking: true, tier: 4 },
+          { id: "claude:claude-sonnet-5-5", display_name: "Sonnet 5.5", provider: "claude", account_id: null, thinking: true, tier: 3 },
+          { id: "claude:claude-fable-5-2", display_name: "Fable 5.2", provider: "claude", account_id: null, thinking: true, tier: 4 },
+        ],
+      }),
+      peckboard_orchestrate_create_session: (input: any) => {
+        const id = `s${sessions.length + 1}`;
+        sessions.push({ id, input });
+        return { session: { id } };
+      },
+      peckboard_orchestrate_send: (input: any) => {
+        sent.push(input);
+        return {};
+      },
+      peckboard_orchestrate_terminate: (input: any) => {
+        terminated.push(input.session_id);
+        return {};
+      },
+    },
+  };
+}
