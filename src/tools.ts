@@ -4,7 +4,8 @@
 // session has a `session_index` entry and is refused, so runs never recurse.
 //
 // Validation is strict and every error names the JSON path, the id or the
-// limit, so the model can correct its call. The reviewer and intake tools are
+// limit, so the model can correct its call. The tools a run's own sessions
+// report through are in `sessionTools.ts`.
 // card 2.
 
 import { cancelRun, requireRun, startRun } from "./runs";
@@ -110,11 +111,13 @@ export function toolStart(args: any, context: any): unknown {
   if (run.status === "failed") throw new Error(run.error ?? "the run could not be started");
   return {
     run: runSummary(run),
-    next: "The review flow itself is not built yet (plan card 2); the run sits in intake.",
+    next:
+      "The run is in intake with an orchestrator session: it registers the panes (sbr_set_panes), " +
+      "then starts round 1 (sbr_phase) and spawns one reviewer session per role. Watch it on the " +
+      "Storyboards page; you do not have to do anything else.",
     page_hint: pageHint(run.id),
   };
 }
-
 // ── sbr_list ────────────────────────────────────────────────────────────────
 
 export function toolList(args: any, _context: any): unknown {

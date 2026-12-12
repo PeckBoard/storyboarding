@@ -21,8 +21,15 @@ export const REVIEWER_ROLES = [
 export type ReviewerRole = (typeof REVIEWER_ROLES)[number];
 
 /// Every role id that can own a session: the reviewers plus the orchestrator
-/// and the environment builder (which is not a reviewer).
-export const ROLES = [...REVIEWER_ROLES, "orchestrator", "environment_builder"] as const;
+/// Every role id that can own a session: the reviewers plus the orchestrator,
+/// the environment builder and the findings reviewer (none of which is a
+/// reviewer role).
+export const ROLES = [
+  ...REVIEWER_ROLES,
+  "orchestrator",
+  "environment_builder",
+  "findings_reviewer",
+] as const;
 
 export type Role = (typeof ROLES)[number];
 
@@ -46,6 +53,7 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   framing: { name: "Framing · 3D", initials: "3D", colour: "#ff7ad9" },
   inventory: { name: "Inventory", initials: "IN", colour: "#b6e36b" },
   environment_builder: { name: "Environment builder", initials: "EB", colour: "#8be3ff" },
+  findings_reviewer: { name: "Findings reviewer", initials: "FR", colour: "#c0c6d4" },
 };
 
 export function roleName(role: string): string {
@@ -103,6 +111,38 @@ export type PaneState = (typeof PANE_STATES)[number];
 
 export const LEDGER_STATUSES = ["open", "fixed", "resolved-by-evidence", "needs-decision", "waived"] as const;
 export type LedgerStatus = (typeof LEDGER_STATUSES)[number];
+/// A reviewer role's state inside one review, derived by the plugin from the
+/// tool calls it accepted (never set by an agent):
+/// `queued` spawned but not briefed · `live` briefed and working ·
+/// `clear` finished with no findings · `findings` finished with findings ·
+/// `failed` the watchdog gave up on it · `stopped` its review was superseded
+/// or cancelled.
+export const ROLE_STATUSES = ["queued", "live", "clear", "findings", "failed", "stopped"] as const;
+export type RoleStatus = (typeof ROLE_STATUSES)[number];
+
+/// A role's state is terminal: it will not move again in this review.
+export function isRoleDone(status: RoleStatus): boolean {
+  return status === "clear" || status === "findings" || status === "failed" || status === "stopped";
+}
+
+/// How a finding of a change or final review relates to the ledger.
+export const FINDING_KINDS = ["new", "still"] as const;
+export type FindingKind = (typeof FINDING_KINDS)[number];
+
+/// What `sbr_pane_done` may report for a pane.
+export const PANE_RESULTS = ["clear", "finding", "n/a"] as const;
+export type PaneResult = (typeof PANE_RESULTS)[number];
+
+/// Ledger statuses `sbr_ledger_update` may set. `waived` is the user's alone
+/// (the page's POST waive route), and only for a MINOR finding.
+export const LEDGER_SETTABLE = ["open", "fixed", "resolved-by-evidence", "needs-decision"] as const;
+export type LedgerSettable = (typeof LEDGER_SETTABLE)[number];
+
+/// A ledger entry that no longer needs work (PLAN.md, Closing).
+export function isLedgerSettled(status: LedgerStatus): boolean {
+  return status === "fixed" || status === "resolved-by-evidence" || status === "waived";
+}
+
 
 export const ACTIVITY_STATUSES = ["info", "finding", "done", "failed"] as const;
 export type ActivityStatus = (typeof ACTIVITY_STATUSES)[number];
@@ -128,6 +168,33 @@ export const LIMITS = {
   /// Chunks per image: 200,000 base64 chars ≈ 146 KiB of bytes each, and
   /// core caps one source image at 1 MiB, so eight is ample headroom.
   imageChunks: 8,
+  /// Bytes of one source image file `sbr_set_panes` ingests (core caps
+  /// `peckboard_read_file_base64` at the same 1 MiB).
+  imageBytes: 1048576,
+  /// Panes per storyboard revision.
+  panes: 400,
+  /// Characters of a pane label (`S4-01`).
+  paneLabel: 40,
+  /// Findings per review.
+  findings: 400,
+  /// Characters of a finding message / of its evidence / of its proposed fix.
+  message: 600,
+  evidence: 1200,
+  fix: 600,
+  /// Characters of a change summary and of a `sbr_phase` note.
+  summary: 400,
+  /// Changes and reviews per run.
+  changes: 300,
+  reviews: 200,
+  /// Ledger entries per run.
+  ledger: 600,
+  /// Rows in one role report list (dialogue lines, beats, items, …).
+  reportRows: 2000,
+  /// Bytes of one `reports/<run>:<review>:<role>` document.
+  reportBytes: 200000,
+  /// Turns a session may end without an accepted tool call before it is
+  /// failed (one nudge, then fail), as in release-testing.
+  idleEnds: 2,
 } as const;
 
 export const DEFAULT_BATCH_WINDOW_SEC = 60;
@@ -180,6 +247,20 @@ export interface Run {
   error: string | null;
   /// `user:<id>` or `session:<id>`.
   started_by: string;
+  /// The review that is batching or running, else the newest one; null before
+  /// the first review.
+  active_review_id?: string | null;
+  /// Change ids in the order they were submitted.
+  change_ids?: string[];
+  /// The environment builder's session, when the orchestrator registered one.
+  env_session_id?: string | null;
+  /// Accepted-tool-call counter and its value when the orchestrator's last
+  /// turn ended, plus the silent turns since (the watchdog, PLAN.md Sessions).
+  progress_seq?: number;
+  seq_at_last_end?: number;
+  idle_ends?: number;
+  /// Why the run paused with `needs-owner`, for the page.
+  owner_reason?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -201,6 +282,9 @@ export interface SessionIndex {
   run_id: string;
   review_id: string | null;
   role: Role;
+  /// Silent turns of a session that has no review state of its own (the
+  /// environment builder, the findings reviewer); the watchdog's counter.
+  idle_ends?: number;
 }
 
 /// `img/<sha>`: the header of a chunked image.
@@ -217,4 +301,191 @@ export interface ImageMeta {
 /// `img/<sha>:<n>`.
 export interface ImageChunk {
   data: string;
+}
+
+// ── Panes ───────────────────────────────────────────────────────────────────
+
+/// One pane of `panes/<run>:<sbRev>`. `box` is the pane's rectangle on its
+/// page image in 0–1 coordinates (null when the pane is its own image).
+export interface Pane {
+  index: number;
+  label: string;
+  /// 1-based page number of the storyboard, 0 when there are no pages.
+  page: number;
+  box: [number, number, number, number] | null;
+  /// `img/` sha of the drawn pane, and of the whole page it sits on.
+  image: string | null;
+  page_image: string | null;
+  /// Folder-relative paths of the same two files, so a reviewer session can
+  /// open them with its own file tools (`sbr_brief` hands these out).
+  image_path: string | null;
+  page_image_path: string | null;
+  /// Which scene the pane belongs to, taken from the label prefix (`S4`).
+  scene: string;
+}
+
+/// `panes/<run>:<sbRev>`.
+export interface PanesDoc {
+  run_id: string;
+  sb_rev: number;
+  items: Pane[];
+  created_at: string;
+}
+
+// ── Reviews ─────────────────────────────────────────────────────────────────
+
+/// One reviewer role's state inside a review (PLAN.md, Data Model).
+export interface RoleState {
+  role: ReviewerRole;
+  model: string;
+  session_id: string | null;
+  status: RoleStatus;
+  /// The pane the role said it is checking, or null.
+  current_pane: number | null;
+  /// One short line of what it is doing now.
+  activity: string;
+  /// Pane index (as a string key) → pane state. Panes outside the review's
+  /// scope are `n/a`.
+  panes: Record<string, PaneState>;
+  /// Findings this role reported in this review.
+  findings: number;
+  /// Accepted `sbr_report` calls. A change review shows the ledger in
+  /// `sbr_brief` only once this is ≥ 1 (PLAN.md, MCP Tools).
+  reports: number;
+  /// Accepted-tool-call counter, its value at the role session's last turn
+  /// end, and the silent turns since (the watchdog).
+  progress_seq: number;
+  seq_at_last_end: number;
+  idle_ends: number;
+  briefed_at: string | null;
+  finished_at: string | null;
+}
+
+/// `reviews/<run>:<review>`.
+export interface Review {
+  id: string;
+  run_id: string;
+  kind: ReviewKind;
+  /// Human label, e.g. "Round 1 · full pass", "Change review 2".
+  label: string;
+  /// Pane indexes in scope, ascending.
+  scope: number[];
+  change_ids: string[];
+  status: ReviewStatus;
+  /// Storyboard and environment revisions, frozen when the review starts
+  /// (0 while it is still batching).
+  sb_rev: number;
+  env_rev: number;
+  /// Epoch milliseconds the batch window closes; null once it is running.
+  batch_deadline: number | null;
+  /// 0 for the full and final reviews, 1…n for change reviews.
+  round: number;
+  /// Role id → state, for the run's enabled roles.
+  roles: Record<string, RoleState>;
+  /// Change and final reviews: ledger entries fixed, still open and new.
+  tally: { fixed: number; still: number; new: number };
+  /// The review that superseded this one.
+  superseded_by: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+// ── Findings and the ledger ─────────────────────────────────────────────────
+
+/// One finding of `findings/<run>:<review>`.
+export interface Finding {
+  id: string;
+  /// Stable ledger id (`SB-F001`): the same problem keeps it across reviews.
+  ledger_id: string;
+  role: ReviewerRole;
+  pane: number;
+  /// Rectangle on the pane in 0–1 coordinates, or null.
+  box: [number, number, number, number] | null;
+  /// Pin on the 2D plan in metres, or null.
+  map_pin: [number, number] | null;
+  object_id: string | null;
+  wall_id: string | null;
+  severity: Severity;
+  message: string;
+  evidence: string;
+  fix: string;
+  /// Reported by the geometry engine rather than by a reviewer's judgement.
+  computed: boolean;
+  /// Change and final reviews: `new` or `still` against the ledger.
+  kind: FindingKind | null;
+  created_at: string;
+}
+
+/// `findings/<run>:<review>`.
+export interface FindingsDoc {
+  run_id: string;
+  review_id: string;
+  items: Finding[];
+}
+
+/// One entry of `ledger/<run>`.
+export interface LedgerEntry {
+  id: string;
+  status: LedgerStatus;
+  role: ReviewerRole;
+  pane: number;
+  severity: Severity;
+  message: string;
+  /// Normalized message, how a later review recognizes the same problem.
+  fingerprint: string;
+  first_review: string;
+  last_review: string;
+  /// Times the entry went from fixed back to found. Two pauses the run
+  /// (PLAN.md, Round cap).
+  regressions: number;
+  waiver: { by: string; at: string; note: string } | null;
+  note: string;
+  updated_at: string;
+}
+
+/// `ledger/<run>`.
+export interface LedgerDoc {
+  run_id: string;
+  /// Ledger id → entry.
+  entries: Record<string, LedgerEntry>;
+  /// Next number for `SB-F<nnn>`.
+  next: number;
+}
+
+// ── Changes ─────────────────────────────────────────────────────────────────
+
+/// `changes/<run>:<change>`.
+export interface Change {
+  id: string;
+  run_id: string;
+  summary: string;
+  /// Pane indexes the change touched.
+  panes: number[];
+  env_touched: boolean;
+  /// Environment item ids and set-state ids the change touched; they widen
+  /// the review scope to the later panes where they persist.
+  items: string[];
+  set_states: string[];
+  /// Storyboard and environment revisions the change produced.
+  sb_rev: number;
+  env_rev: number;
+  /// `user:<id>` or `session:<id>`.
+  submitted_by: string;
+  /// The change review it joined.
+  review_id: string | null;
+  at: string;
+}
+
+// ── Reports ─────────────────────────────────────────────────────────────────
+
+/// `reports/<run>:<review>:<role>`: the role's view data (PLAN.md, Reviewer
+/// Views). The shape per role is validated in `schemas.ts`.
+export interface ReportDoc {
+  run_id: string;
+  review_id: string;
+  role: string;
+  data: Record<string, unknown>;
+  reported_by: string | null;
+  updated_at: string;
 }

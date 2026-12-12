@@ -4,13 +4,18 @@
 import { skip, allow, cancel, errMsg } from "./verdict";
 import { serveHttp, serveAuthed } from "./http";
 import { RUN_TOOLS } from "./tools";
+import { SESSION_TOOLS } from "./sessionTools";
+import { onAgentEnded } from "./watchdog";
 
 /// The agent-facing tools, keyed by the name declared in the manifest. Each
 /// takes the caller `context` as its second argument; core builds it from the
 /// verified ToolCallContext, so a run-session guard cannot be forged.
-/// Card 1 provides run control only; the reviewer, intake and environment
-/// tools are cards 2 and 3.
-export const TOOLS: Record<string, (args: any, context: any) => unknown> = { ...RUN_TOOLS };
+/// Run control (tools.ts) plus the tools a run's own sessions report through
+/// (sessionTools.ts). The environment and geometry tools are card 3's.
+export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
+  ...RUN_TOOLS,
+  ...SESSION_TOOLS,
+};
 
 export function dispatch(hook: string, payload: any): string {
   switch (hook) {
@@ -21,9 +26,13 @@ export function dispatch(hook: string, payload: any): string {
     case "http.request.authed":
       return serveAuthed(payload);
     case "session.agent.ended":
-      // A notification: the verdict is ignored host-side. The reviewer
-      // watchdog hangs here in card 2 (PLAN.md, Sessions).
-      return allow({ ok: true });
+      // A notification: the verdict is ignored host-side. The watchdog, which
+      // also ticks the run's clock (PLAN.md, Sessions).
+      try {
+        return allow(onAgentEnded(payload));
+      } catch (e) {
+        return allow({ ok: false, error: errMsg(e) });
+      }
     default:
       return skip();
   }

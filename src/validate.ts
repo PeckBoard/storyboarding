@@ -1,0 +1,230 @@
+// Strict argument validation shared by the reviewer and intake tools. Every
+// error names the JSON path, the limit or the allowed values, so an agent can
+// correct its call from the message alone (PLAN.md, MCP Tools). Pure.
+
+
+import { LIMITS } from "./types";
+export function isObj(v: unknown): v is Record<string, any> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+export function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+/// The tool's arguments, refusing an unknown key by name.
+export function argsOf(args: unknown, allowed: string[]): Record<string, any> {
+  const a = args === undefined || args === null ? {} : args;
+  if (!isObj(a)) throw new Error("arguments must be an object");
+  for (const k of Object.keys(a)) {
+    if (!allowed.includes(k)) {
+      throw new Error(`unknown argument ${k}; this tool takes only: ${allowed.join(", ") || "none"}`);
+    }
+  }
+  return a;
+}
+
+/// Refuse an unknown key inside a nested object, naming its path.
+export function onlyKeys(obj: Record<string, any>, allowed: string[], where: string): void {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.includes(k)) {
+      throw new Error(`unknown field ${where}.${k}; ${where} takes only: ${allowed.join(", ")}`);
+    }
+  }
+}
+
+export function reqString(a: Record<string, any>, name: string, max: number, where = ""): string {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) throw new Error(`${path} is required`);
+  if (typeof v !== "string") throw new Error(`${path} must be a string`);
+  const s = v.trim();
+  if (!s) throw new Error(`${path} must not be empty`);
+  if (s.length > max) throw new Error(`${path} is ${s.length} characters, over the limit of ${max}`);
+  return s;
+}
+
+export function optString(a: Record<string, any>, name: string, max: number, where = ""): string {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null || v === "") return "";
+  if (typeof v !== "string") throw new Error(`${path} must be a string`);
+  const s = v.trim();
+  if (s.length > max) throw new Error(`${path} is ${s.length} characters, over the limit of ${max}`);
+  return s;
+}
+
+export function optBool(a: Record<string, any>, name: string, def = false, where = ""): boolean {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) return def;
+  if (typeof v !== "boolean") throw new Error(`${path} must be true or false`);
+  return v;
+}
+
+export function intArg(
+  a: Record<string, any>,
+  name: string,
+  min: number,
+  max: number,
+  where = "",
+): number | null {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
+    throw new Error(`${path} must be a whole number from ${min} to ${max}`);
+  }
+  return v;
+}
+
+export function reqInt(a: Record<string, any>, name: string, min: number, max: number, where = ""): number {
+  const path = where ? `${where}.${name}` : name;
+  if (a[name] === undefined || a[name] === null) throw new Error(`${path} is required`);
+  return intArg(a, name, min, max, where) as number;
+}
+
+export function enumArg<T extends string>(
+  a: Record<string, any>,
+  name: string,
+  values: readonly T[],
+  where = "",
+): T | null {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "string" || !(values as readonly string[]).includes(v)) {
+    throw new Error(`${path} must be one of ${values.join(", ")}; got ${JSON.stringify(v)}`);
+  }
+  return v as T;
+}
+
+export function reqEnum<T extends string>(
+  a: Record<string, any>,
+  name: string,
+  values: readonly T[],
+  where = "",
+): T {
+  const path = where ? `${where}.${name}` : name;
+  if (a[name] === undefined || a[name] === null || a[name] === "") {
+    throw new Error(`${path} is required and must be one of ${values.join(", ")}`);
+  }
+  return enumArg(a, name, values, where) as T;
+}
+
+/// A list of whole numbers in range, deduplicated and ascending.
+export function intList(
+  a: Record<string, any>,
+  name: string,
+  min: number,
+  max: number,
+  limit: number,
+  where = "",
+): number[] {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new Error(`${path} must be an array of whole numbers`);
+  if (v.length > limit) throw new Error(`${path} has ${v.length} entries, over the limit of ${limit}`);
+  const out = new Set<number>();
+  for (const [i, n] of v.entries()) {
+    if (typeof n !== "number" || !Number.isInteger(n) || n < min || n > max) {
+      throw new Error(
+        `${path}[${i}] must be a whole number from ${min} to ${max}; got ${JSON.stringify(n)}`,
+      );
+    }
+    out.add(n);
+  }
+  return [...out].sort((x, y) => x - y);
+}
+
+/// A list of short ids (item ids, set-state ids, role ids).
+export function idList(a: Record<string, any>, name: string, limit: number, maxLen = 80, where = ""): string[] {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v)) throw new Error(`${path} must be an array of ids`);
+  if (v.length > limit) throw new Error(`${path} has ${v.length} entries, over the limit of ${limit}`);
+  const out: string[] = [];
+  for (const [i, id] of v.entries()) {
+    if (typeof id !== "string" || !id.trim()) throw new Error(`${path}[${i}] must be a non-empty id`);
+    const s = id.trim();
+    if (s.length > maxLen) {
+      throw new Error(`${path}[${i}] is ${s.length} characters, over the limit of ${maxLen}`);
+    }
+    if (!out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
+/// A rectangle on a pane: `[x, y, w, h]` in 0–1 coordinates, inside the pane.
+export function boxArg(
+  a: Record<string, any>,
+  name: string,
+  where = "",
+): [number, number, number, number] | null {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) return null;
+  if (!Array.isArray(v) || v.length !== 4) {
+    throw new Error(`${path} must be [x, y, w, h] in 0–1 coordinates of the pane`);
+  }
+  const nums = v.map((n, i) => {
+    if (typeof n !== "number" || !Number.isFinite(n)) {
+      throw new Error(`${path}[${i}] must be a number in 0–1`);
+    }
+    if (n < 0 || n > 1) throw new Error(`${path}[${i}] is ${n}; it must be in 0–1`);
+    return n;
+  });
+  if (nums[2] <= 0 || nums[3] <= 0) throw new Error(`${path} must have a width and a height above 0`);
+  if (nums[0] + nums[2] > 1.0001 || nums[1] + nums[3] > 1.0001) {
+    throw new Error(`${path} reaches outside the pane: x+w and y+h must not pass 1`);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+/// A point on the 2D plan in metres.
+export function pointArg(a: Record<string, any>, name: string, where = ""): [number, number] | null {
+  const path = where ? `${where}.${name}` : name;
+  const v = a[name];
+  if (v === undefined || v === null) return null;
+  if (!Array.isArray(v) || v.length !== 2) throw new Error(`${path} must be [x, y] in metres`);
+  for (const [i, n] of v.entries()) {
+    if (typeof n !== "number" || !Number.isFinite(n)) throw new Error(`${path}[${i}] must be a number`);
+    if (Math.abs(n) > 100000) throw new Error(`${path}[${i}] is ${n}; that is not a position in metres`);
+  }
+  return [v[0], v[1]];
+}
+
+/// A pane index that must exist in the storyboard revision.
+export function paneArg(a: Record<string, any>, name: string, paneCount: number, where = ""): number {
+  const path = where ? `${where}.${name}` : name;
+  if (paneCount <= 0) throw new Error("this run has no panes registered yet; call sbr_set_panes first");
+  const v = a[name];
+  if (v === undefined || v === null) throw new Error(`${path} is required: a pane index from 0 to ${paneCount - 1}`);
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v >= paneCount) {
+    throw new Error(
+      `${path} must be a pane index from 0 to ${paneCount - 1}; got ${JSON.stringify(v)}`,
+    );
+  }
+  return v;
+}
+
+/// A folder-relative path: the plugin and the sessions resolve every file
+/// against the run's folder, so an absolute path or a `..` escape is refused
+/// here rather than at read time.
+export function assertRelPath(name: string, value: unknown): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) throw new Error(`${name} is required: a path relative to the run's folder`);
+  if (raw.length > LIMITS.path) {
+    throw new Error(`${name} is ${raw.length} characters, over the limit of ${LIMITS.path}`);
+  }
+  if (raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw)) {
+    throw new Error(`${name} must be relative to the run's folder, not an absolute path ('${raw}')`);
+  }
+  if (raw.includes("\\")) throw new Error(`${name} must use '/' as the path separator ('${raw}')`);
+  if (raw.split("/").some((part) => part === "..")) {
+    throw new Error(`${name} must stay inside the run's folder; '..' is not allowed ('${raw}')`);
+  }
+  return raw.replace(/^\.\//, "").replace(/\/+$/, "");
+}

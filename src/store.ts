@@ -26,8 +26,16 @@ import {
   type ActivityDoc,
   type ActivityLine,
   type ActivityStatus,
+  type Change,
+  type Finding,
+  type FindingsDoc,
   type ImageChunk,
   type ImageMeta,
+  type LedgerDoc,
+  type Pane,
+  type PanesDoc,
+  type ReportDoc,
+  type Review,
   type Role,
   type Run,
   type SessionIndex,
@@ -148,6 +156,15 @@ export function putRun(run: Run): void {
   putDoc(RUNS, run.id, run);
 }
 
+/// The run with this id, or an error naming it. Every tool and every page
+/// route goes through it.
+export function requireRun(id: unknown): Run {
+  const runId = typeof id === "string" ? id.trim() : "";
+  if (!runId) throw new Error("id is required");
+  const run = getRun(runId);
+  if (!run) throw new Error(`run ${runId} not found`);
+  return run;
+}
 /// All runs, newest first.
 export function listRuns(): Run[] {
   return storeList(RUNS)
@@ -267,6 +284,7 @@ export function getSessionIndex(sessionId: string): SessionIndex | null {
     run_id: v.run_id,
     review_id: typeof v.review_id === "string" && v.review_id ? v.review_id : null,
     role: v.role as Role,
+    idle_ends: Number(v.idle_ends) || 0,
   };
 }
 
@@ -276,4 +294,113 @@ export function putSessionIndex(sessionId: string, entry: SessionIndex): void {
 
 export function deleteSessionIndex(sessionId: string): void {
   storeDelete(SESSION_INDEX, sessionId);
+}
+
+/// Reset the silent-turn count of a session that has no review state of its
+/// own (the environment builder, the findings reviewer): called when one of
+/// its tool calls is accepted, so the watchdog starts again from zero.
+export function clearSessionIdle(sessionId: string): void {
+  const entry = getSessionIndex(sessionId);
+  if (!entry || !entry.idle_ends) return;
+  putSessionIndex(sessionId, { ...entry, idle_ends: 0 });
+}
+
+// ── Panes ───────────────────────────────────────────────────────────────────
+// One document per storyboard revision, so an adjustment keeps the revision
+// it replaced readable (a running review froze it).
+
+export function getPanesDoc(runId: string, sbRev: number): PanesDoc | null {
+  const v = storeGet(PANES, panesKey(runId, sbRev));
+  return isObj(v) && Array.isArray(v.items) ? (v as PanesDoc) : null;
+}
+
+export function getPanes(runId: string, sbRev: number): Pane[] {
+  return getPanesDoc(runId, sbRev)?.items ?? [];
+}
+
+export function putPanes(runId: string, sbRev: number, items: Pane[]): PanesDoc {
+  const doc: PanesDoc = { run_id: runId, sb_rev: sbRev, items, created_at: nowIso() };
+  putDoc(PANES, panesKey(runId, sbRev), doc);
+  return doc;
+}
+
+// ── Reviews ─────────────────────────────────────────────────────────────────
+// Read through the run's `review_ids` (never `store_list`), so one run's
+// reviews are all that is ever loaded.
+
+export function getReview(runId: string, reviewId: string): Review | null {
+  const v = storeGet(REVIEWS, reviewKey(runId, reviewId));
+  return isObj(v) && typeof v.kind === "string" ? (v as Review) : null;
+}
+
+export function putReview(review: Review): void {
+  putDoc(REVIEWS, reviewKey(review.run_id, review.id), review);
+}
+
+/// The run's reviews in creation order; ids with no document are skipped.
+export function listReviews(run: Pick<Run, "id" | "review_ids">): Review[] {
+  const out: Review[] = [];
+  for (const id of Array.isArray(run.review_ids) ? run.review_ids : []) {
+    const r = getReview(run.id, id);
+    if (r) out.push(r);
+  }
+  return out;
+}
+
+// ── Findings ──────────────────────────────────────────────────────────────
+
+export function getFindings(runId: string, reviewId: string): Finding[] {
+  const v = storeGet(FINDINGS, findingsKey(runId, reviewId));
+  return isObj(v) && Array.isArray(v.items) ? (v.items as Finding[]) : [];
+}
+
+export function putFindings(runId: string, reviewId: string, items: Finding[]): void {
+  const doc: FindingsDoc = { run_id: runId, review_id: reviewId, items };
+  putDoc(FINDINGS, findingsKey(runId, reviewId), doc);
+}
+
+// ── Ledger ────────────────────────────────────────────────────────────────
+
+export function getLedger(runId: string): LedgerDoc {
+  const v = storeGet(LEDGER, runId);
+  if (isObj(v) && isObj(v.entries)) {
+    return { run_id: runId, entries: v.entries as LedgerDoc["entries"], next: Number(v.next) || 1 };
+  }
+  return { run_id: runId, entries: {}, next: 1 };
+}
+
+export function putLedger(doc: LedgerDoc): void {
+  putDoc(LEDGER, doc.run_id, doc);
+}
+
+// ── Changes ─────────────────────────────────────────────────────────────────
+
+export function getChange(runId: string, changeId: string): Change | null {
+  const v = storeGet(CHANGES, changeKey(runId, changeId));
+  return isObj(v) && typeof v.summary === "string" ? (v as Change) : null;
+}
+
+export function putChange(change: Change): void {
+  putDoc(CHANGES, changeKey(change.run_id, change.id), change);
+}
+
+/// The run's changes in submission order, read through `change_ids`.
+export function listChanges(run: Pick<Run, "id" | "change_ids">): Change[] {
+  const out: Change[] = [];
+  for (const id of Array.isArray(run.change_ids) ? run.change_ids : []) {
+    const c = getChange(run.id, id);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
+// ── Reports ─────────────────────────────────────────────────────────────────
+
+export function getReport(runId: string, reviewId: string, role: string): ReportDoc | null {
+  const v = storeGet(REPORTS, reportKey(runId, reviewId, role));
+  return isObj(v) && isObj(v.data) ? (v as ReportDoc) : null;
+}
+
+export function putReport(doc: ReportDoc): void {
+  putDoc(REPORTS, reportKey(doc.run_id, doc.review_id, doc.role), doc);
 }

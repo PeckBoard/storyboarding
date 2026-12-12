@@ -3,7 +3,7 @@ import { runHost, setHandlers } from "./fakeHost";
 import { dispatch } from "../src/lib";
 import { API } from "../src/http";
 import { DEFAULT_BATCH_WINDOW_SEC, DEFAULT_ROUND_CAP, LIMITS, REVIEWER_ROLES } from "../src/types";
-import { PLACEHOLDER_NOTE } from "../src/prompt";
+import { capsOf } from "../src/prompt";
 
 let host: ReturnType<typeof runHost>;
 beforeEach(() => {
@@ -58,15 +58,20 @@ describe("sbr_start", () => {
     expect(Object.keys(r.run.settings.models).sort()).toEqual([...REVIEWER_ROLES].sort());
     expect(r.run.settings.models.anatomy).toBe("claude:claude-opus-5");
 
-    // The orchestrator session: right folder, right model, placeholder prompt.
+    // The orchestrator session: right folder, right model, the flow prompt.
     expect(host.sessions.length).toBe(1);
     expect(host.sessions[0].input.folder_id).toBe("f1");
     expect(host.sessions[0].input.model).toBe("claude:claude-opus-5");
     expect(host.sessions[0].input.name).toContain("Chapter 4");
-    expect(host.sessions[0].input.system_prompt).toContain(PLACEHOLDER_NOTE);
+    expect(host.sessions[0].input.system_prompt).toContain("You are the ORCHESTRATOR session");
+    expect(host.sessions[0].input.system_prompt).toContain("sbr_set_panes");
     expect(host.sessions[0].input.system_prompt).toContain("manuscript/ch4.md");
     expect(host.sent).toEqual([{ session_id: "s1", text: expect.stringContaining(r.run.id) }]);
-    expect(host.docs[`session_index/s1`]).toEqual({ run_id: r.run.id, review_id: null, role: "orchestrator" });
+    expect(host.docs[`session_index/s1`]).toEqual({
+      run_id: r.run.id,
+      review_id: null,
+      role: "orchestrator",
+    });
 
     // Activity: the start and the session.
     const acts: any = host.docs[`activity/${r.run.id}`];
@@ -315,7 +320,7 @@ describe("the page routes share the tool code", () => {
     const got = authed("GET", `${API}/run`, `id=${id}`);
     expect(got.status).toBe(200);
     expect(got.json.run.id).toBe(id);
-    expect(got.json.roles.length).toBe(13);
+    expect(got.json.roles.length).toBe(14);
     expect(got.json.phases[0]).toEqual({ id: "intake", label: "Intake" });
     expect(got.json.activity.length).toBe(2);
 

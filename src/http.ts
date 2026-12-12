@@ -7,8 +7,9 @@
 
 import { htmlResponse, jsonResponse, errMsg } from "./verdict";
 import { PAGE } from "./page";
-import { imageChunk, pageState, runDetail, runSummary } from "./state";
+import { imageChunk, pageState, reviewFindings, runDetail, runSummary } from "./state";
 import { cancelRun, startRun } from "./runs";
+import { adjustPaneBoxes, recordUserChange, waiveFinding } from "./userActions";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -63,10 +64,22 @@ function userOf(payload: any): string {
 const ROUTES: Record<string, Handler> = {
   [`GET ${API}/state`]: () => pageState(),
   [`GET ${API}/run`]: (_body, query) => runDetail(queryParam(query, "id") ?? ""),
+  // One review's findings: the run page carries the live review's inline, this
+  // fills in an earlier one the owner opens.
+  [`GET ${API}/findings`]: (_body, query) =>
+    reviewFindings(queryParam(query, "id") ?? "", queryParam(query, "review") ?? ""),
   // One base64 chunk of a stored image; the bridge carries text only, so the
   // page joins the chunks into a `data:` URL itself.
   [`GET ${API}/image`]: (_body, query) => imageChunk(queryParam(query, "sha"), queryParam(query, "n")),
   [`POST ${API}/start`]: (body, _q, payload) => ({ run: runSummary(startRun(body ?? {}, userOf(payload))) }),
+  // The owner's own "Record change" form: the same scope and batching rules as
+  // a session's sbr_submit_change.
+  [`POST ${API}/change`]: (body, _q, payload) => recordUserChange(body ?? {}, userOf(payload)),
+  // Pane-box adjustment on the page images: a new storyboard revision.
+  [`POST ${API}/panes`]: (body, _q, payload) => adjustPaneBoxes(body ?? {}, userOf(payload)),
+  // A waiver is the owner's alone, and only for a MINOR finding: that is why
+  // it is a page route and not an MCP tool (PLAN.md, Closing).
+  [`POST ${API}/waive`]: (body, _q, payload) => waiveFinding(body ?? {}, userOf(payload)),
   [`POST ${API}/cancel`]: (body) => {
     cancelRun(body?.id, "the owner");
     return { ok: true };

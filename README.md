@@ -17,8 +17,7 @@ is `design/f-reviewer-views.html` (open it in a browser and click **Simulate
 run**, then **Simulate change**).
 
 ## What Works Today
-
-Card 1 (skeleton) only:
+Cards 1 (skeleton) and 2 (flow engine):
 
 - the **Storyboards** sidebar page: a runs list and a run view (header with the
   storyboard and environment revision pills, the phase bar, the reviews and
@@ -27,13 +26,24 @@ Card 1 (skeleton) only:
 - the run-control MCP tools `sbr_start`, `sbr_list`, `sbr_get`, `sbr_cancel`,
   with strict validation;
 - the document store: the 250,000-byte check on every write, the collection
-  layout of PLAN.md's Data Model, and the chunked image store.
+  layout of PLAN.md's Data Model, and the chunked image store;
+- **the flow engine**: storyboard intake (`sbr_set_panes`, which ingests the
+  pane images), round 1 over every pane, change reviews with a batching window
+  and scope rules, superseding, the findings ledger with stable ids and
+  fixed / still / new, the round cap, waivers, the final review and the
+  closing rules — all derived from accepted tool calls, never set by an agent;
+- **the reviewer tools** `sbr_brief`, `sbr_pane_start`, `sbr_pane_done`,
+  `sbr_finding`, `sbr_report` (a strict schema per role) and
+  `sbr_ledger_update`, plus `sbr_phase` and `sbr_submit_change`;
+- the orchestrator's prompt and the `session.agent.ended` watchdog;
+- the page's data routes: `GET run` (reviews, per-role state, findings,
+  ledger, changes, panes), `GET findings`, and the owner's `POST change`,
+  `POST panes` (pane-box adjustment) and `POST waive`.
 
-A started run creates its orchestrator session and then stops: the review flow
-(panes, reviews, reviewer sessions, findings) is card 2, the environment and
-the geometry engine card 3, and the full page card 4.
-
-## Build
+The environment model and the computed geometry checks are card 3 (the
+extension points are `envScope` in `src/flow.ts` and `geoBrief` in
+`src/sessionTools.ts`), and the designed page with a view per reviewer is
+card 4.
 
 ```bash
 npm install
@@ -71,13 +81,16 @@ and the folder id. Open that base URL in a browser, sign in with the printed
 username and password, and the **Storyboards** item is in the sidebar.
 `tmp-sb-scratch/server.log` has the server output.
 
-`mcp-smoke.mjs` opens a session, reads the page's `GET state`, checks the
-validation of `sbr_start` (unknown folder, path escape, unknown model, unknown
-argument, unknown role), starts a run, compares `sbr_get` with the page's
-`GET run`, checks that the run's own orchestrator session is refused run
-control, and cancels. `--status-only` checks just that the tools are listed and
-answer (for a registry install). It prints one line per check and exits
-non-zero on a failure.
+`mcp-smoke.mjs` runs two parts. Part 1 (run control) opens a session, reads the
+page's `GET state`, checks the validation of `sbr_start` (unknown folder, path
+escape, unknown model, unknown argument, unknown role), starts a run, compares
+`sbr_get` with the page's `GET run`, checks that the run's own orchestrator
+session is refused run control, and cancels. Part 2 drives a FULL mock run with
+mock sessions: set panes → round 1 with a finding → two changes inside one
+batch window → the change review (fixed / still / new) → the final review →
+closed, checking the page's answer at each step. `--status-only` checks just
+that the tools are listed and answer (for a registry install). It prints one
+line per check and exits non-zero on a failure.
 
 Never run `scripts/verify.sh`, a workspace `cargo test` or the Peckboard e2e
 suite for this plugin: its checks are `npm test` and `./build.sh`.
@@ -89,18 +102,26 @@ suite for this plugin: its checks are `npm test` and `./build.sh`.
 | `src/manifest.ts` | Identity, hooks, permissions, sidebar entry, routes, tool schemas |
 | `src/lib.ts` | Hook and tool dispatch |
 | `src/http.ts` | Page shell and the authed `/api/plugin-ui/storyboarding/*` routes |
-| `src/state.ts` | `GET state`, `GET run`, `GET image` |
+| `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET image` |
+| `src/userActions.ts` | The owner's page actions: record change, adjust pane boxes, waive |
 | `src/runs.ts` | Start (validation, orchestrator session) and cancel |
 | `src/tools.ts` | The run-control MCP tools and their schemas |
+| `src/sessionTools.ts` | The tools a run's own sessions report through, and their schemas |
+| `src/flow.ts` | Reviews, batching, superseding, findings, the ledger, closing, the tick |
+| `src/rules.ts` | The pure flow rules: scope, fingerprints, reconcile, round cap, closing |
+| `src/schemas.ts` | The per-role `sbr_report` schemas and their validator |
+| `src/watchdog.ts` | `session.agent.ended`: nudge, then fail |
+| `src/image.ts` | Pane-image helpers: file type, content id, pixel size |
+| `src/validate.ts` | Strict argument validation with JSON paths |
 | `src/store.ts` | Document layout, size checks, the image chunk store, activity, session index |
-| `src/prompt.ts` | The orchestrator's prompt (a placeholder until card 2) |
+| `src/prompt.ts` | The orchestrator's prompt, the flow's messages and the reviewer briefs |
 | `src/types.ts` | Roles, statuses, phases, limits, document types |
 | `src/host.ts` | Host-function FFI (keep in sync with `src/index.d.ts`) |
 | `page/` | The page: style, DOM helpers, pure helpers, views, bridge (bundled into the wasm) |
+| `test/` | vitest: scaffold, FFI, store, rules, flow, schemas, images, tools, page routes |
 | `test/` | vitest: scaffold, FFI, store and image chunks, tool validation, page |
 | `scripts/` | Scratch Peckboard and the MCP smoke check |
 | `docs/PLAN.md` | Build plan and contracts (source of truth) |
-| `design/` | Approved designs; open the HTML files in a browser |
 
 Every `hostCall("peckboard_*")` must also be declared in `src/index.d.ts`, or
 it fails at runtime with "not a function" while vitest passes;

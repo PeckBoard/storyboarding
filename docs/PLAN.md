@@ -82,6 +82,32 @@ Run `phase`, the design's phase bar: `intake`, `environment`, `freeze`, `review`
 
 `session_index/<session>`: `{ run_id, review_id, role }`; `review_id` is null for the orchestrator and the environment builder. Its presence is also the guard that refuses a run's own session the run-control tools.
 
+
+### Document Shapes Settled in Card 2
+
+The flow engine's collections. `src/types.ts` is the code side of this table, `src/rules.ts` the rules that read it.
+
+`panes/<run>:<sbRev>`: `{ run_id, sb_rev, items: Pane[], created_at }`. A `Pane` is `{ index, label, page, box, image, page_image, image_path, page_image_path, scene }` — `box` is the pane's rectangle on its page image in 0–1 (null when the pane is its own file), `image`/`page_image` are `img/` content ids, `image_path`/`page_image_path` the folder-relative source paths (`sbr_brief` hands those to the reviewer so it can open the drawing), `scene` the label prefix (`S4-01` → `S4`), which the 180° check groups by. **One document per revision**: every `sbr_set_panes` and every pane-box adjustment writes a new `sb_rev` and leaves the old one readable, because a running review froze it.
+
+`reviews/<run>:<review>`: `{ id, run_id, kind, label, scope, change_ids, status, sb_rev, env_rev, batch_deadline, round, roles, tally: { fixed, still, new }, superseded_by, created_at, started_at, finished_at }`. `batch_deadline` is epoch milliseconds while `batching` and null once running. `round` is 0 for the full and final reviews and 1…n for change reviews. `label` is "Round 1 · full pass", "Change review 2", "Final review · every pane".
+
+`roles` is role id → `{ role, model, session_id, status, current_pane, activity, panes, findings, reports, progress_seq, seq_at_last_end, idle_ends, briefed_at, finished_at }`. `panes` is pane index (as a string key) → `pending` | `checking` | `clear` | `finding` | `n/a`; every pane outside the scope is `n/a`. Role `status` is `queued` (spawned, not briefed) → `live` (briefed) → `clear` or `findings`, plus `failed` (the watchdog gave up) and `stopped` (its review was superseded or cancelled). **It is derived, never set by an agent**: a role becomes `live` on `sbr_brief` and finishes when every pane in scope has a result AND it has sent at least one `sbr_report`.
+
+`findings/<run>:<review>`: `{ run_id, review_id, items: Finding[] }`, each `{ id, ledger_id, role, pane, box, map_pin, object_id, wall_id, severity, message, evidence, fix, computed, kind, created_at }`. `kind` is null in the full review (there was nothing to compare) and `new` or `still` in a change or final review.
+
+`ledger/<run>`: `{ run_id, entries, next }`, `entries` keyed by ledger id (`SB-F001`, numbered by `next`), each `{ id, status, role, pane, severity, message, fingerprint, first_review, last_review, regressions, waiver, note, updated_at }`. The `fingerprint` is `role|pane|the first twelve significant words of the message`, lower-cased: that is how a later round recognizes the same problem after a rewording. `regressions` counts the times the entry went from fixed back to found; two pauses the run.
+
+`changes/<run>:<change>`: `{ id, run_id, summary, panes, env_touched, items, set_states, sb_rev, env_rev, submitted_by, review_id, at }`. `items` and `set_states` are the environment ids the change touched, which is what widens the scope to later panes.
+
+`reports/<run>:<review>:<role>`: `{ run_id, review_id, role, data, reported_by, updated_at }`. `data` is the role's view shape from Reviewer Views, validated strictly; top-level keys are MERGED across calls, so a role can report its lines first and its comparison rows later.
+
+`runs/<run>` gains: `active_review_id`, `change_ids`, `env_session_id`, `owner_reason` (why it paused for the owner), and the orchestrator watchdog's `progress_seq`, `seq_at_last_end`, `idle_ends`. `session_index/<session>` gains `idle_ends`, the watchdog counter for a session with no review state of its own, and `role` may now also be `findings_reviewer`.
+
+A run's reviews and changes are read through `review_ids` and `change_ids` — never `store_list` — so no read ever loads more than one run.
+
+### Image Ingestion Settled in Card 2
+
+`sbr_set_panes` reads each image with `peckboard_read_file_base64` (the calling orchestrator's folder; capped at 1 MiB by core, and refused above that with the byte count). The type comes from the file name (`png`, `jpg`, `jpeg`, `webp`, `gif`; anything else is refused before the read). `sha` is OPTIONAL: when the caller passes its own content hash the image is stored under it, and when it does not the plugin hashes the base64 itself (a 64-bit FNV-1a plus the length, `src/image.ts`), so dedup works either way. `width`/`height` are read out of the file header (PNG, GIF and JPEG); an unreadable header stores `0, 0`, which the page takes as "lay it out at its natural size".
 `img/<sha>`: `{ mime, width, height, chunks, base64_len }`; `img/<sha>:<n>` is `{ data }`, `n` from 0, at most 200,000 base64 characters each and at most 8 chunks (≈ 1.1 MB of base64, above core's 1 MiB file read). Chunks are written before the header and the header is deleted before the chunks, so a reader never sees a half-written or half-deleted image. `sha` is the caller's content hash of the source file, so an image ingested twice is stored once.
 ## Environment Model
 
@@ -125,12 +151,36 @@ Projection: camera basis from `lookAt(eye, target)` in right-handed coordinates 
 - **Round cap**: after `roundCap` change reviews that leave a blocker or major open, or when the same ledger id regresses twice, the run pauses with status `needs-owner` and the page shows why.
 - **Findings reviewer and fixes**: after a review with findings, the orchestrator launches a fresh findings-reviewer session (system prompt `review`) that verifies findings, reconciles overlaps and sets `needs-decision` where needed. Fixes are made by the owner or by sessions; every fix is recorded with `sbr_submit_change`.
 
+
+### Flow Rules Settled in Card 2
+
+These answer the questions the summary above leaves open. The code is `src/flow.ts` (the documents and the sessions) and `src/rules.ts` (the pure rules, unit-tested on plain data).
+
+- **No timer: a deadline and a tick.** A wasm plugin has no clock of its own, so the batch window is a deadline on the review document and `tick(run)` compares it with the clock. `tick` runs on EVERY accepted MCP tool call, EVERY page route (`GET state` ticks every live run, `GET run` ticks that run) and the `session.agent.ended` hook. A window that closes while nothing happens is therefore acted on by the next thing that happens.
+- **One review at a time.** A batch window that closes while another review is still `running` waits for it and starts on the first tick after that review finishes. Two reviews at once would put two sessions of the same role on the same panes, and the page shows one live review.
+- **Round 1 is started by `sbr_phase`.** `sbr_phase({ phase: "review" })` freezes the revisions, creates the `full` review over every pane and answers with one spawn line per enabled role (role, model, the one-line `sbr_brief` prompt). Calling it again returns the existing round 1 rather than starting a second.
+- **The final review starts by itself.** On any tick, a run that is `reviewing` with no review batching or running, a finished round 1, and every ledger entry `fixed` / `resolved-by-evidence` / `waived` gets a `final` review over every pane on the current revisions, and the orchestrator is told to spawn its reviewers. One per pair of revisions. The run then closes only if every enabled reviewer reports `clear` in it and the ledger is still settled; a final review that finds something leaves the run `reviewing` in phase `findings`.
+- **A change supersedes any overlapping live review, including the final one.** Overlap is measured against the panes the change named (its full scope when it named none, e.g. an environment-only change).
+- **Scope when there is no environment model yet.** A touched set state persists into each later pane until the pane that gives it a new value; a touched item persists into every later pane (card 3's model may narrow that with the panes an item appears in). With no model at all, both persist to the end of the storyboard: the scope is too wide rather than too narrow. A change that names neither panes nor items nor set states is refused — nothing would be re-reviewed.
+- **`still` vs `new`.** `sbr_finding` matches the finding against the ledger by the id the reviewer named, else by fingerprint. A match in a change or final review is `still` and reuses the ledger id; anything else is `new`. A match that this same review first opened is `new`, not `still`. An entry that was `fixed` and is found again is reopened and its `regressions` goes up.
+- **`fixed` is only claimed on evidence.** When a review finishes, an open entry in its scope is called `fixed` only if the ROLE THAT OWNS IT finished with a usable result (`clear` or `findings`). A role the watchdog failed, or one stopped by a supersede, proves nothing, so its entries stay open.
+- **The round cap counts finished change reviews.** `roundCap` or more `done` change reviews with a `BLOCKER` or `MAJOR` still open, or any entry with two regressions, sets the run `needs-owner` with `owner_reason`, and no further review starts. Recording a change picks the run back up (`reviewing`): a person has acted.
+- **Waivers are a page route, not a tool** (`POST /waive`), and only for a `MINOR`. A waived entry cannot be reopened by a session.
+- **The ledger is shown late.** `sbr_brief` lists the open ledger entries in scope for the reviewer's OWN role, and only in a change or final review, and only once that role has sent at least one `sbr_report`; calling `sbr_brief` again after reporting is how a reviewer sees them. `cold_read` is never shown the manuscript, the references or the ledger, in any round.
+- **Pane-box adjustment is intake, not a change.** `POST /panes` writes a new storyboard revision and is refused while a review is batching or running, where the Record change form is the right door.
 ## Sessions
 
 - The plugin starts one orchestrator session per run (`peckboard_orchestrate_create_session`), with a prompt built in `src/prompt.ts`. The orchestrator spawns reviewer subagents itself with `spawn_subagent`, one fresh session per role per review, with a one-line prompt: call `sbr_brief({review_id, role})`.
 - Model per role comes from the run settings (dropdown of `peckboard_list_models`; Fable models are excluded from the list). UI roles have no special model; vision-capable models are required for every role except `dialogue`, `coverage` and `timing_sound`.
 - Status is derived by the plugin from accepted tool calls, never set by an agent. Watchdog as in release-testing: one nudge after a silent turn, fail the role after a second.
 - Planner and reviewer sessions are refused the run-control tools so runs never recurse.
+
+### Session Rules Settled in Card 2
+
+- **A session registers itself.** A reviewer's first `sbr_brief({ review_id, role })` writes its `session_index` entry; a findings reviewer's first `sbr_ledger_update({ run_id, … })` writes one with role `findings_reviewer`. From that call on the session is a run session and is refused `sbr_start` and `sbr_cancel`, so runs never recurse. A second session cannot take a role another session already holds in the same review, and a session cannot change role.
+- **The orchestrator's watchdog only counts turns it was meant to act in.** It ends its turns on purpose while the reviewers work, so a silent turn is ignored (and the counter reset) whenever a review is batching or running. When the run IS waiting for it — no panes yet, or a review finished and the findings or the fixes are its move — one silent turn earns a nudge and the second fails the run.
+- **A reviewer gets one nudge, then its role is failed** (`failed`), which does not hold the review open: the review finishes without it and its ledger entries are not called fixed. The environment builder and the findings reviewer get one nudge and are then left alone with an activity line, because neither holds a review open.
+- **`sbr_report` may be amended.** A reviewer reports only its own role; the orchestrator and the findings reviewer may pass `role` to amend another role's report (the cold-read comparison rows), which does not count as that role's own report.
 
 ## MCP Tools
 
@@ -139,9 +189,9 @@ Validation is strict; errors name the JSON path so the agent can retry. The call
 | Tool | Who | Purpose |
 | --- | --- | --- |
 | `sbr_start`, `sbr_list`, `sbr_get`, `sbr_cancel` | any session except run sessions | Run control. `sbr_start` takes `folder_id`, `title`, `manuscript`, `storyboard_source` (required), `references`, `model`, `settings`; paths must be folder-relative (no absolute path, no `..`). Reading (`sbr_list`, `sbr_get`) is open to every session; `sbr_start` and `sbr_cancel` are refused to any session with a `session_index` entry |
-| `sbr_submit_change` | any session, page | Record a change (summary, panes, environment touched) |
-| `sbr_set_panes` | orchestrator | Register panes and page boxes for a storyboard revision; ingests images (≤1 MiB each) into `img/` chunks |
-| `sbr_phase` | orchestrator | Report intake/environment/review progress text |
+| `sbr_submit_change` | any session, page | Record a change: `summary` (required), `panes`, `env_touched`, `items`, `set_states`. `run_id` is optional inside a run's own session. Names nothing → refused |
+| `sbr_set_panes` | orchestrator | Register panes and page boxes for a NEW storyboard revision; ingests images (≤1 MiB each, png/jpg/webp/gif) into `img/` chunks. Each pane needs `label` plus `image`, or `page_image` and `box`; `sha` and `page_sha` are optional content hashes |
+| `sbr_phase` | orchestrator | Report intake/environment/review progress text. `phase: "review"` also freezes the revisions, creates round 1 and answers with the spawn line per role |
 | `sbr_brief` | reviewers | Returns role instructions, scope, revisions, pane list with image paths, manuscript path, computed geometry results for the role, previous ledger entries in scope (only after the reviewer's first report for change reviews; never for `cold_read`) |
 | `sbr_pane_start`, `sbr_pane_done` | reviewers | Current pane and pane result |
 | `sbr_finding` | reviewers | Severity, pane, box, evidence, fix, optional map pin / object / wall |
@@ -184,18 +234,39 @@ Vanilla JS in `page/`, bundled into `src/generated/pageBundle.ts` (not committed
 
 ### HTTP Routes
 
-The page is global (a sidebar entry at `/plugin-api/v1/storyboarding`) and talks to the plugin only through `/api/plugin-ui/storyboarding/*`, declared in the manifest from the `ROUTES` map so the two cannot drift. Card 1 serves:
+The page is global (a sidebar entry at `/plugin-api/v1/storyboarding`) and talks to the plugin only through `/api/plugin-ui/storyboarding/*`, declared in the manifest from the `ROUTES` map so the two cannot drift. Every route answers `200 {json}` or `400 { error }` with a message that names what was wrong. Reading a run TICKS its clock (see Flow Rules), which is how the batching window works without a timer.
 
 | Route | Answer |
 | --- | --- |
-| `GET /state` | `{ runs, folders, models, roles, phases, defaults }` — runs newest first (each with `live`), the folder and model dropdown data (never a Fable model), the role table (id, name, initials, colour, `text_only`, `reviewer`) and `{ model, batchWindowSec, roundCap }` defaults |
-| `GET /run?id=` | `{ run, activity, roles, phases }` — the run page can be opened straight from `#/run/<id>` with no `GET state` behind it |
+| `GET /state` | `{ runs, folders, models, roles, phases, defaults }` — runs newest first (each with `live`), the folder and model dropdown data (never a Fable model), the role table (id, name, initials, colour, `text_only`, `reviewer`) for all 14 role ids and `{ model, batchWindowSec, roundCap }` defaults. It also ticks EVERY live run |
+| `GET /run?id=` | the whole run screen, below. It can be opened straight from `#/run/<id>` with no `GET state` behind it |
+| `GET /findings?id=&review=` | `{ review_id, findings, counts }` — one earlier review's findings (the run answer carries the live review's inline) and `counts` by severity |
 | `GET /image?sha=&n=` | one base64 chunk: `{ sha, n, chunks, mime, width, height, base64_len, data }`. The bridge carries text only, so the page fetches `n = 0 … chunks - 1` and joins them into a `data:` URL |
 | `POST /start` | `{ run }` — the same validation as `sbr_start`, recorded as `user:<id>` |
-| `POST /cancel` | `{ ok: true }` |
+| `POST /change` | `{ change, review, joined, superseded }` — the Record change form; the same scope, batching and superseding rules as `sbr_submit_change`. Body `{ id, summary, panes, env_touched, items, set_states }` |
+| `POST /panes` | `{ sb_rev, pane_count, adjusted }` — pane-box adjustment on the page images, writing a NEW storyboard revision. Body `{ id, boxes: [{ index \| label, box }] }`. Refused while a review is batching or running |
+| `POST /waive` | `{ entry, open_findings, run }` — waive one `MINOR` ledger entry as `user:<id>`. Body `{ id, ledger_id, note }`. The only way to waive anything |
+| `POST /cancel` | `{ ok: true }` — stops the orchestrator and every reviewer session and cancels the live review |
 
-Card 2 adds the review, finding and pane state to `GET /run` and documents it here.
+`GET /run?id=` answers:
 
+| Key | Shape |
+| --- | --- |
+| `run` | the `runs/<run>` document plus `live` |
+| `activity` | `activity/<run>`'s lines, newest first |
+| `roles` | the role table, as in `GET /state` |
+| `phases` | `[{ id, label }]` for the phase bar |
+| `reviews` | every review in creation order: the `reviews/<run>:<review>` document plus `seconds_left` (0 unless batching), `sessions` (the per-role state as an ARRAY in the run's role order, for the Sessions list) and `findings` (its finding count) |
+| `review` | the id of the review the answer is about: the one batching or running, else the newest |
+| `findings` | that review's findings in full |
+| `ledger` | every `ledger/<run>` entry, sorted by id |
+| `changes` | every change in submission order |
+| `panes` | the panes of the revision the shown review froze, WITHOUT image data: `{ index, label, page, scene, box, image, page_image, image_path, page_image_path, findings }` (`image`/`page_image` are shas for `GET /image`, `findings` is the count against that pane in the shown review) |
+| `panes_sb_rev` | which storyboard revision those panes are, so the header can say so when the run has moved on |
+| `reports` | role id → that role's `reports/` data for the shown review, which is what each reviewer view draws |
+| `counts` | `{ open_findings, ledger: {by status}, severity: {by severity of the shown review}, findings_by_review: { [reviewId]: n } }` |
+
+Card 3's extension points into the flow engine are `envScope` in `src/flow.ts` (what the environment model contributes to a change review's scope) and `geoBrief` in `src/sessionTools.ts` (the computed results a brief carries); both answer "no model yet" today and are the only places card 3 has to touch in card 2's code.
 ## Storyboard Intake
 
 - Image per pane: the orchestrator lists the files and calls `sbr_set_panes`.
@@ -206,7 +277,7 @@ Card 2 adds the review, finding and pane state to `GET /run` and documents it he
 - `npm test` (vitest): store, flow engine (batching, superseding, scope widening, fixed/still/new, closing rules, round cap), geometry engine (every check with planted cases, including the mockup's scenario: one 180° break at S4-01 → S4-02, Ilo's route through W-12, S4-05 drawn CU vs expected MS), tools validation, page rendering with fixtures.
 - `./build.sh` builds `dist/plugin.wasm`; `test/ffi.test.ts` keeps `src/index.d.ts` in sync with host calls.
 - `scripts/mcp-smoke.mjs`: end-to-end against a scratch Peckboard with mock sessions.
-- Final e2e (card 5): the dedicated provider test instance (see the folder's long-term memory note "Provider Testing Uses an Isolated Instance and Subagent Login") with a 12-pane sample storyboard, a manuscript and an environment, run with real models; recorded with the Peckboard browser tools.
+- `scripts/mcp-smoke.mjs`: end-to-end against a scratch Peckboard with mock sessions — run control, then a full mock run (start → set panes → round 1 with a finding → two changes in one batch window → the change review → the ledger settled → the final review → closed), with the page's answers checked at each step.
 
 ## Execution Steps
 

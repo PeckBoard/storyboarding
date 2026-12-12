@@ -72,9 +72,27 @@ describe("manifest", () => {
     expect(m.permissions).not.toContain("process_exec");
   });
 
-  it("declares the four run-control tools with strict schemas", () => {
+  it("declares the run-control and run-session tools with strict schemas", () => {
     const names = m.mcp_tools.map((t: any) => t.name);
-    expect(names).toEqual(["sbr_start", "sbr_list", "sbr_get", "sbr_cancel"]);
+    expect(names).toEqual([
+      "sbr_start",
+      "sbr_list",
+      "sbr_get",
+      "sbr_cancel",
+      "sbr_set_panes",
+      "sbr_phase",
+      "sbr_submit_change",
+      "sbr_brief",
+      "sbr_pane_start",
+      "sbr_pane_done",
+      "sbr_finding",
+      "sbr_report",
+      "sbr_ledger_update",
+    ]);
+    // The environment and geometry tools are card 3's; nothing here may
+    // promise them before they exist.
+    expect(names).not.toContain("sbr_env_get");
+    expect(names).not.toContain("sbr_geo_checks");
     for (const t of m.mcp_tools) {
       expect(t.input_schema.type).toBe("object");
       expect(t.input_schema.additionalProperties).toBe(false);
@@ -117,7 +135,9 @@ describe("page and routes", () => {
     // Fable is never offered.
     expect(r.json.models.map((m: any) => m.id)).toEqual(["claude:claude-opus-5", "claude:claude-sonnet-5-5"]);
     expect(r.json.defaults).toEqual({ model: "claude:claude-opus-5", batchWindowSec: 60, roundCap: 3 });
-    expect(r.json.roles.length).toBe(13);
+    // The eleven reviewers plus the orchestrator, the environment builder and
+    // the findings reviewer.
+    expect(r.json.roles.length).toBe(14);
     expect(r.json.roles.filter((x: any) => x.reviewer).length).toBe(11);
     expect(r.json.roles.find((x: any) => x.id === "dialogue")).toMatchObject({ name: "Dialogue", text_only: true });
     expect(r.json.roles.find((x: any) => x.id === "anatomy")).toMatchObject({ text_only: false });

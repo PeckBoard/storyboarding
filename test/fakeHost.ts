@@ -72,10 +72,19 @@ export function docStore(seed: Record<string, unknown> = {}): {
   };
 }
 
-/// The folders, models and session host functions a run needs, plus the
+/// A 1×1 PNG, as base64 — the stand-in for a drawn pane. Its IHDR says 1×1,
+/// so `imageSize` reads a real size out of it.
+export const PNG_1X1 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+
+/// The folders, models, files and session host functions a run needs, plus the
 /// created sessions and the messages sent to them.
-export function runHost(seed: Record<string, unknown> = {}): {
+export function runHost(
+  seed: Record<string, unknown> = {},
+  files: Record<string, string> = {},
+): {
   docs: Record<string, unknown>;
+  files: Record<string, string>;
   sessions: { id: string; input: any }[];
   sent: { session_id: string; text: string }[];
   terminated: string[];
@@ -87,11 +96,17 @@ export function runHost(seed: Record<string, unknown> = {}): {
   const terminated: string[] = [];
   return {
     docs: store.docs,
+    files,
     sessions,
     sent,
     terminated,
     handlers: {
       ...store.handlers,
+      peckboard_read_file_base64: ({ path }: any) => {
+        const base64 = files[path];
+        if (base64 === undefined) return { error: `path '${path}' is outside the folder or missing` };
+        return { base64, truncated: false, size: Math.floor((base64.length * 3) / 4) };
+      },
       peckboard_list_folders: () => ({ folders: [{ id: "f1", name: "book", path: "/w/book" }] }),
       peckboard_list_models: () => ({
         models: [

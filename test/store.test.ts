@@ -152,8 +152,8 @@ describe("session index", () => {
   it("round-trips run, review and role", () => {
     putSessionIndex("s1", { run_id: "r1", review_id: null, role: "orchestrator" });
     putSessionIndex("s2", { run_id: "r1", review_id: "v1", role: "anatomy" });
-    expect(getSessionIndex("s1")).toEqual({ run_id: "r1", review_id: null, role: "orchestrator" });
-    expect(getSessionIndex("s2")).toEqual({ run_id: "r1", review_id: "v1", role: "anatomy" });
+    expect(getSessionIndex("s1")).toEqual({ run_id: "r1", review_id: null, role: "orchestrator", idle_ends: 0 });
+    expect(getSessionIndex("s2")).toEqual({ run_id: "r1", review_id: "v1", role: "anatomy", idle_ends: 0 });
     expect(getSessionIndex("nope")).toBe(null);
   });
 });

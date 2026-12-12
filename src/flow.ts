@@ -1,0 +1,741 @@
+// The flow engine (PLAN.md, Reviews and Changes): reviews and their rounds,
+// the batching window, superseding, the findings ledger, the round cap and the
+// closing rules. The pure rules live in `rules.ts`; this module reads and
+// writes the documents and talks to the orchestrator session.
+//
+// There is no timer inside a wasm plugin, so the batch window is a DEADLINE
+// on the review document: `tick` compares it with the clock and is called from
+// every MCP tool call, every page route and the `session.agent.ended` hook.
+// A deadline that passed while nothing happened is therefore acted on by the
+// next thing that happens, whatever that is.
+
+import { orchestrateSend, orchestrateTerminate } from "./host";
+import { changeMessage, findingsReviewerMessage, reviewDoneMessage, spawnMessage } from "./prompt";
+import {
+  type EnvScope,
+  allPanes,
+  closingReasons,
+  computeScope,
+  fingerprint,
+  ledgerId as ledgerIdOf,
+  matchLedger,
+  openCount,
+  ownerPauseReason,
+  reconcile,
+  reviewLabel,
+  rolesFinished,
+  rolesWithResult,
+  scopesOverlap,
+  unionScope,
+} from "./rules";
+import {
+  appendActivity,
+  clip,
+  getFindings,
+  getLedger,
+  getPanes,
+  getReview,
+  listReviews,
+  nowIso,
+  putChange,
+  putFindings,
+  putLedger,
+  putReview,
+  putRun,
+} from "./store";
+import {
+  type Change,
+  type Finding,
+  type LedgerEntry,
+  type LedgerStatus,
+  type Review,
+  type ReviewKind,
+  type ReviewerRole,
+  type RoleState,
+  type Run,
+  type Severity,
+  LIMITS,
+  isLedgerSettled,
+  isLive,
+} from "./types";
+
+// ── Ids and small helpers ───────────────────────────────────────────────────
+
+/// A short unique id with a kind prefix (`rv`, `ch`, `fd`).
+export function newId(prefix: string): string {
+  const rand = Math.floor(Math.random() * 0x100000000)
+    .toString(36)
+    .padStart(7, "0");
+  return `${prefix}${Date.now().toString(36)}${rand}`;
+}
+
+export function nowMs(): number {
+  return Date.now();
+}
+
+function touchRun(run: Run): void {
+  run.updated_at = nowIso();
+  putRun(run);
+}
+
+/// Tell the orchestrator something. A missing or dead session is not an
+/// error: the page and the activity log still show what happened.
+function tell(run: Run, text: string): boolean {
+  if (!run.session_id) return false;
+  try {
+    orchestrateSend(run.session_id, text);
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+/// Count an accepted tool call from the orchestrator, so the watchdog can
+/// tell a working turn from a silent one.
+export function bumpRunProgress(run: Run): void {
+  run.progress_seq = (Number(run.progress_seq) || 0) + 1;
+  run.idle_ends = 0;
+}
+
+export function bumpRoleProgress(role: RoleState): void {
+  role.progress_seq = (Number(role.progress_seq) || 0) + 1;
+  role.idle_ends = 0;
+}
+
+// ── Reviews ─────────────────────────────────────────────────────────────────
+
+/// The review that is batching or running (there is at most one), else the
+/// newest review, else null.
+export function activeReview(run: Run): Review | null {
+  const reviews = listReviews(run);
+  const live = reviews.find((r) => r.status === "batching" || r.status === "running");
+  return live ?? (reviews.length ? reviews[reviews.length - 1] : null);
+}
+
+export function freshRoleState(run: Run, role: ReviewerRole, scope: number[]): RoleState {
+  const panes: Record<string, string> = {};
+  const inScope = new Set(scope);
+  for (let i = 0; i < run.pane_count; i++) panes[String(i)] = inScope.has(i) ? "pending" : "n/a";
+  return {
+    role,
+    model: run.settings.models[role] ?? run.model,
+    session_id: null,
+    status: "queued",
+    current_pane: null,
+    activity: "Queued",
+    panes: panes as RoleState["panes"],
+    findings: 0,
+    reports: 0,
+    progress_seq: 0,
+    seq_at_last_end: 0,
+    idle_ends: 0,
+    briefed_at: null,
+    finished_at: null,
+  };
+}
+
+/// Create a review document and record it on the run. `deadline` is null for
+/// the full and final reviews (they start at once) and the batch window's end
+/// for a change review.
+export function createReview(
+  run: Run,
+  kind: ReviewKind,
+  scope: number[],
+  changeIds: string[],
+  deadline: number | null,
+): Review {
+  const reviews = listReviews(run);
+  if (reviews.length >= LIMITS.reviews) {
+    throw new Error(`run ${run.id} already has ${reviews.length} reviews, the limit for one run`);
+  }
+  const round = kind === "change" ? reviews.filter((r) => r.kind === "change").length + 1 : 0;
+  const review: Review = {
+    id: newId("rv"),
+    run_id: run.id,
+    kind,
+    label: reviewLabel(kind, round),
+    scope: [...scope],
+    change_ids: [...changeIds],
+    status: deadline === null ? "running" : "batching",
+    sb_rev: 0,
+    env_rev: 0,
+    batch_deadline: deadline,
+    round,
+    roles: {},
+    tally: { fixed: 0, still: 0, new: 0 },
+    superseded_by: null,
+    created_at: nowIso(),
+    started_at: null,
+    finished_at: null,
+  };
+  // A batching review has no frozen revisions and no role state yet: the
+  // scope can still widen, so the per-role pane lists would be wrong.
+  if (deadline === null) freezeAndStaff(run, review);
+  putReview(review);
+  run.review_ids = [...(run.review_ids ?? []), review.id];
+  run.active_review_id = review.id;
+  touchRun(run);
+  return review;
+}
+
+/// Freeze the revisions the review runs against and build its per-role state
+/// (PLAN.md: "freezes the storyboard and environment revisions").
+function freezeAndStaff(run: Run, review: Review): void {
+  review.sb_rev = run.sb_rev;
+  review.env_rev = run.env_rev;
+  review.roles = {};
+  for (const role of run.settings.roles) review.roles[role] = freshRoleState(run, role, review.scope);
+  review.status = "running";
+  review.started_at = nowIso();
+  review.batch_deadline = null;
+}
+
+/// The batch window closed: freeze, staff and ask the orchestrator to spawn
+/// one fresh reviewer session per role.
+export function startReview(run: Run, review: Review): Review {
+  if (review.status !== "batching") return review;
+  freezeAndStaff(run, review);
+  putReview(review);
+  run.status = "reviewing";
+  run.phase = "review";
+  run.active_review_id = review.id;
+  run.now = clip(
+    `${review.label}: ${review.scope.length} pane${review.scope.length === 1 ? "" : "s"}, ${
+      run.settings.roles.length
+    } reviewers`,
+    LIMITS.activityLine,
+  );
+  touchRun(run);
+  appendActivity(run.id, `${review.label} started on ${review.scope.length} panes`, "info");
+  tell(run, spawnMessage(run, review));
+  return review;
+}
+
+/// A new change touches panes a running review is still checking: that review
+/// is superseded, its sessions are told to stop, and its scope joins the new
+/// batch (PLAN.md, Superseding).
+export function supersede(run: Run, review: Review, bySupersedingId: string): void {
+  review.status = "superseded";
+  review.superseded_by = bySupersedingId;
+  review.finished_at = nowIso();
+  for (const role of Object.values(review.roles)) {
+    if (role.status === "queued" || role.status === "live") {
+      role.status = "stopped";
+      role.activity = "Stopped: the change it was checking moved on";
+      role.current_pane = null;
+      role.finished_at = nowIso();
+      if (role.session_id) {
+        try {
+          orchestrateTerminate(role.session_id);
+        } catch (_e) {
+          // the session already ended
+        }
+      }
+    }
+  }
+  putReview(review);
+  appendActivity(run.id, `${review.label} superseded by a new change`, "info");
+}
+
+// ── Findings and the ledger ─────────────────────────────────────────────────
+
+export interface FindingInput {
+  role: ReviewerRole;
+  pane: number;
+  severity: Severity;
+  message: string;
+  evidence?: string;
+  fix?: string;
+  box?: [number, number, number, number] | null;
+  map_pin?: [number, number] | null;
+  object_id?: string | null;
+  wall_id?: string | null;
+  computed?: boolean;
+  ledger_id?: string | null;
+}
+
+/// Record a finding: write it to the review's findings document and open or
+/// reopen its ledger entry. In a change or final review the finding is `still`
+/// when it matches an entry the ledger already holds and `new` otherwise.
+export function recordFinding(run: Run, review: Review, input: FindingInput): Finding {
+  const items = getFindings(run.id, review.id);
+  if (items.length >= LIMITS.findings) {
+    throw new Error(
+      `review ${review.id} already holds ${items.length} findings, the limit for one review; ` +
+        "report the rest after this one is triaged",
+    );
+  }
+  const ledger = getLedger(run.id);
+  const entries = Object.values(ledger.entries);
+  const existing = matchLedger(entries, {
+    role: input.role,
+    pane: input.pane,
+    message: input.message,
+    ledger_id: input.ledger_id ?? null,
+  });
+  if (input.ledger_id && !existing) {
+    throw new Error(
+      `ledger_id '${input.ledger_id}' is not in this run's ledger; leave it out and the plugin ` +
+        "matches the finding itself, or name an id from your brief",
+    );
+  }
+
+  const ts = nowIso();
+  let lid: string;
+  let kind: "new" | "still" | null = null;
+  if (existing) {
+    lid = existing.id;
+    kind = review.kind === "full" ? null : "still";
+    // A finding that comes back after it was called fixed is a regression;
+    // two of those pause the run for the owner.
+    if (existing.status === "fixed" || existing.status === "resolved-by-evidence") {
+      existing.regressions = (Number(existing.regressions) || 0) + 1;
+    }
+    existing.status = "open";
+    existing.severity = input.severity;
+    existing.message = clip(input.message, LIMITS.message);
+    existing.last_review = review.id;
+    existing.updated_at = ts;
+    ledger.entries[lid] = existing;
+  } else {
+    if (entries.length >= LIMITS.ledger) {
+      throw new Error(`run ${run.id} already holds ${entries.length} ledger entries, the limit for one run`);
+    }
+    lid = ledgerIdOf(ledger.next);
+    kind = review.kind === "full" ? null : "new";
+    const entry: LedgerEntry = {
+      id: lid,
+      status: "open",
+      role: input.role,
+      pane: input.pane,
+      severity: input.severity,
+      message: clip(input.message, LIMITS.message),
+      fingerprint: fingerprint(input.role, input.pane, input.message),
+      first_review: review.id,
+      last_review: review.id,
+      regressions: 0,
+      waiver: null,
+      note: "",
+      updated_at: ts,
+    };
+    ledger.entries[lid] = entry;
+    ledger.next = ledger.next + 1;
+  }
+
+  const finding: Finding = {
+    id: newId("fd"),
+    ledger_id: lid,
+    role: input.role,
+    pane: input.pane,
+    box: input.box ?? null,
+    map_pin: input.map_pin ?? null,
+    object_id: input.object_id ?? null,
+    wall_id: input.wall_id ?? null,
+    severity: input.severity,
+    message: clip(input.message, LIMITS.message),
+    evidence: clip(input.evidence ?? "", LIMITS.evidence),
+    fix: clip(input.fix ?? "", LIMITS.fix),
+    computed: input.computed === true,
+    kind,
+    created_at: ts,
+  };
+
+  putFindings(run.id, review.id, [...items, finding]);
+  putLedger(ledger);
+
+  const role = review.roles[input.role];
+  if (role) {
+    role.findings = (Number(role.findings) || 0) + 1;
+    role.panes[String(input.pane)] = "finding";
+  }
+  if (kind === "new") review.tally.new = (Number(review.tally.new) || 0) + 1;
+  putReview(review);
+
+  run.open_findings = openCount(Object.values(ledger.entries));
+  run.now = clip(`${input.severity} on pane ${input.pane}: ${input.message}`, LIMITS.activityLine);
+  touchRun(run);
+  appendActivity(
+    run.id,
+    `${input.severity} · pane ${input.pane} · ${input.role}${kind ? ` (${kind})` : ""}: ${input.message}`,
+    "finding",
+  );
+  return finding;
+}
+
+/// Set a ledger entry's status (the orchestrator and the findings reviewer;
+/// `waived` is the user's alone, through the page).
+export function setLedgerStatus(
+  run: Run,
+  id: string,
+  status: LedgerStatus,
+  by: string,
+  note: string,
+): LedgerEntry {
+  const ledger = getLedger(run.id);
+  const entry = ledger.entries[id];
+  if (!entry) {
+    const ids = Object.keys(ledger.entries);
+    throw new Error(
+      `ledger_id '${id}' is not in run ${run.id}'s ledger; ids: ${ids.slice(0, 20).join(", ") || "none"}`,
+    );
+  }
+  if (entry.status === "waived" && status !== "waived") {
+    throw new Error(`${id} was waived by the owner; only the owner can change that`);
+  }
+  entry.status = status;
+  entry.note = clip(note, LIMITS.note);
+  entry.updated_at = nowIso();
+  ledger.entries[id] = entry;
+  putLedger(ledger);
+  run.open_findings = openCount(Object.values(ledger.entries));
+  touchRun(run);
+  appendActivity(run.id, `${id} → ${status} (${by})${note ? `: ${note}` : ""}`, "info");
+  return entry;
+}
+
+/// Waive a MINOR finding. Only the user may waive, and only a MINOR
+/// (PLAN.md, Closing). Not an MCP tool: the page's POST waive route.
+export function waiveLedgerEntry(run: Run, id: string, by: string, note: string): LedgerEntry {
+  const ledger = getLedger(run.id);
+  const entry = ledger.entries[id];
+  if (!entry) throw new Error(`ledger_id '${id}' is not in run ${run.id}'s ledger`);
+  if (entry.severity !== "MINOR") {
+    throw new Error(
+      `${id} is a ${entry.severity}; only a MINOR finding can be waived. Fix it, or have the ` +
+        "findings reviewer resolve it by evidence.",
+    );
+  }
+  entry.status = "waived";
+  entry.waiver = { by, at: nowIso(), note: clip(note, LIMITS.note) };
+  entry.note = clip(note, LIMITS.note);
+  entry.updated_at = nowIso();
+  ledger.entries[id] = entry;
+  putLedger(ledger);
+  run.open_findings = openCount(Object.values(ledger.entries));
+  touchRun(run);
+  appendActivity(run.id, `${id} waived by ${by}${note ? `: ${note}` : ""}`, "info");
+  return entry;
+}
+
+// ── Role and review completion ──────────────────────────────────────────────
+
+/// A role is finished when every pane in scope has a result AND it has sent
+/// its report at least once. Its status is then derived, never set by the
+/// agent: `findings` when it reported any, else `clear`.
+export function settleRole(review: Review, role: RoleState): void {
+  if (role.status !== "live" && role.status !== "queued") return;
+  const pending = Object.entries(role.panes).filter(([, st]) => st === "pending" || st === "checking");
+  if (pending.length || role.reports < 1) return;
+  role.status = role.findings > 0 ? "findings" : "clear";
+  role.current_pane = null;
+  role.finished_at = nowIso();
+  role.activity =
+    role.findings > 0
+      ? `Reported ${role.findings} finding${role.findings === 1 ? "" : "s"}`
+      : review.kind === "full"
+        ? "Clear on all panes"
+        : "Clear on the panes in scope";
+}
+
+/// Mark a role failed (the watchdog gave up on it). Its result is not trusted,
+/// so its ledger entries are never called fixed by this review.
+export function failRole(run: Run, review: Review, role: RoleState, why: string): void {
+  role.status = "failed";
+  role.current_pane = null;
+  role.finished_at = nowIso();
+  role.activity = clip(`Failed: ${why}`, LIMITS.activityLine);
+  putReview(review);
+  appendActivity(run.id, `${role.role} failed in ${review.label}: ${why}`, "failed");
+}
+
+/// Finish the review when every role has: reconcile against the ledger, write
+/// the tally, then apply the round cap and the closing rules.
+export function finishReviewIfDone(run: Run, review: Review): boolean {
+  if (review.status !== "running") return false;
+  const roles = Object.values(review.roles);
+  if (!rolesFinished(roles)) return false;
+
+  const ledger = getLedger(run.id);
+  const entries = Object.values(ledger.entries);
+  const found = getFindings(run.id, review.id).map((f) => f.ledger_id);
+  const done = rolesWithResult(roles);
+
+  if (review.kind !== "full") {
+    const { fixed, still } = reconcile({
+      entries,
+      found,
+      scope: review.scope,
+      rolesDone: done,
+      reviewId: review.id,
+    });
+    for (const id of fixed) {
+      const e = ledger.entries[id];
+      if (!e || isLedgerSettled(e.status)) continue;
+      e.status = "fixed";
+      e.last_review = review.id;
+      e.updated_at = nowIso();
+      ledger.entries[id] = e;
+    }
+    review.tally = { fixed: fixed.length, still: still.length, new: Number(review.tally.new) || 0 };
+    putLedger(ledger);
+  } else {
+    review.tally = { fixed: 0, still: 0, new: Number(review.tally.new) || 0 };
+  }
+
+  review.status = "done";
+  review.finished_at = nowIso();
+  putReview(review);
+
+  const after = Object.values(getLedger(run.id).entries);
+  run.open_findings = openCount(after);
+  const findingCount = getFindings(run.id, review.id).length;
+  const failed = roles.filter((r) => r.status === "failed").map((r) => r.role);
+
+  appendActivity(
+    run.id,
+    `${review.label} done: ${findingCount} finding${findingCount === 1 ? "" : "s"}` +
+      (review.kind === "full"
+        ? ""
+        : `, ${review.tally.fixed} fixed / ${review.tally.still} still / ${review.tally.new} new`) +
+      (failed.length ? `, ${failed.join(", ")} failed` : ""),
+    findingCount ? "finding" : "done",
+  );
+
+  // The round cap and a twice-regressed entry pause the run for the owner.
+  const changeDone = listReviews(run).filter((r) => r.kind === "change" && r.status === "done").length;
+  const pause = ownerPauseReason(after, changeDone, run.settings.roundCap);
+  if (pause) {
+    run.status = "needs-owner";
+    run.owner_reason = clip(pause, LIMITS.activityLine);
+    run.phase = "findings";
+    run.now = clip(`Paused for the owner: ${pause}`, LIMITS.activityLine);
+    touchRun(run);
+    appendActivity(run.id, `Paused for the owner: ${pause}`, "failed");
+    tell(run, reviewDoneMessage(run, review, findingCount, pause));
+    return true;
+  }
+
+  if (findingCount > 0) {
+    // A review with findings gets a fresh findings-reviewer session.
+    run.phase = "findings";
+    run.now = clip(
+      `${review.label}: ${findingCount} finding${findingCount === 1 ? "" : "s"} to triage`,
+      LIMITS.activityLine,
+    );
+    touchRun(run);
+    tell(run, findingsReviewerMessage(run, review, findingCount));
+    return true;
+  }
+
+  run.phase = review.kind === "final" ? "close" : "re_review";
+  run.now = clip(`${review.label}: no findings`, LIMITS.activityLine);
+  touchRun(run);
+  tell(run, reviewDoneMessage(run, review, 0, null));
+  closeIfDone(run, review);
+  return true;
+}
+
+/// The closing rules (PLAN.md): a `final` review in which every enabled
+/// reviewer reported clear, and a ledger with nothing left to do.
+export function closeIfDone(run: Run, review: Review): boolean {
+  if (review.kind !== "final" || review.status !== "done") return false;
+  const entries = Object.values(getLedger(run.id).entries);
+  const reasons = closingReasons(review, Object.values(review.roles), entries);
+  if (reasons.length) return false;
+  run.status = "closed";
+  run.phase = "close";
+  run.now = "Closed: every reviewer clear on the final review and the ledger settled";
+  run.owner_reason = null;
+  touchRun(run);
+  appendActivity(run.id, "Run closed: final review clear and every ledger entry settled", "done");
+  return true;
+}
+
+// ── Changes ─────────────────────────────────────────────────────────────────
+
+export interface ChangeInput {
+  summary: string;
+  panes: number[];
+  env_touched: boolean;
+  items: string[];
+  set_states: string[];
+}
+
+/// What the environment model contributes to the scope. Card 3 fills this in
+/// from `env/<run>:<envRev>`; until then there is no model and a touched item
+/// or set state is taken to persist to the end of the storyboard.
+export function envScope(_run: Run): EnvScope | null {
+  return null;
+}
+
+/// Record a change and put it in a change review (PLAN.md, Change review):
+/// it joins the review that is still batching, or supersedes the running one
+/// and starts a new batch.
+export function submitChange(
+  run: Run,
+  input: ChangeInput,
+  by: string,
+): { change: Change; review: Review; joined: boolean; superseded: string | null } {
+  if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
+    throw new Error(`run ${run.id} is ${run.status}; no change can be reviewed`);
+  }
+  if (run.pane_count <= 0) {
+    throw new Error(`run ${run.id} has no panes registered yet; call sbr_set_panes before recording a change`);
+  }
+  const existing = (run.change_ids ?? []).length;
+  if (existing >= LIMITS.changes) {
+    throw new Error(`run ${run.id} already holds ${existing} changes, the limit for one run`);
+  }
+
+  // A deadline that has passed is acted on before this change is placed, so a
+  // late change starts its own batch instead of joining a closed window.
+  tick(run);
+
+  const scope = computeScope(
+    { paneCount: run.pane_count, panes: input.panes, items: input.items, setStates: input.set_states },
+    envScope(run),
+  );
+
+  const change: Change = {
+    id: newId("ch"),
+    run_id: run.id,
+    summary: clip(input.summary, LIMITS.summary),
+    panes: [...input.panes],
+    env_touched: input.env_touched,
+    items: [...input.items],
+    set_states: [...input.set_states],
+    sb_rev: run.sb_rev,
+    env_rev: run.env_rev,
+    submitted_by: by,
+    review_id: null,
+    at: nowIso(),
+  };
+
+  const reviews = listReviews(run);
+  const batching = reviews.find((r) => r.status === "batching");
+  let review: Review;
+  let joined = false;
+  let supersededId: string | null = null;
+
+  if (batching) {
+    // Inside the window: join it and widen its scope. The deadline does not
+    // move, so a stream of changes cannot hold a review open for ever.
+    batching.scope = unionScope(batching.scope, scope);
+    batching.change_ids = [...batching.change_ids, change.id];
+    putReview(batching);
+    review = batching;
+    joined = true;
+  } else {
+    const running = reviews.find((r) => r.status === "running");
+    let carried: number[] = [];
+    if (running && scopesOverlap(running.scope, input.panes.length ? input.panes : scope)) {
+      carried = running.scope;
+      supersededId = running.id;
+    }
+    const deadline = nowMs() + Math.max(1, run.settings.batchWindowSec) * 1000;
+    review = createReview(run, "change", unionScope(scope, carried), [change.id], deadline);
+    if (running && supersededId) supersede(run, running, review.id);
+  }
+
+  change.review_id = review.id;
+  putChange(change);
+  run.change_ids = [...(run.change_ids ?? []), change.id];
+  if (run.status === "needs-owner") {
+    // The owner (or a session) has acted on what paused the run.
+    run.status = "reviewing";
+    run.owner_reason = null;
+  }
+  if (run.status === "intake") run.status = "reviewing";
+  run.phase = "fixes";
+  run.active_review_id = review.id;
+  run.now = clip(`Change recorded: ${change.summary}`, LIMITS.activityLine);
+  touchRun(run);
+  appendActivity(
+    run.id,
+    `Change by ${by}: ${change.summary} (panes ${change.panes.join(", ") || "none"}${
+      change.env_touched ? ", environment" : ""
+    })`,
+    "info",
+  );
+  tell(run, changeMessage(run, review, change, joined));
+  return { change, review, joined, superseded: supersededId };
+}
+
+
+// ── Tick ────────────────────────────────────────────────────────────────────
+
+/// Act on everything the clock has made due for one run: a review whose roles
+/// have all finished, a batch window that closed, and the final review when
+/// the ledger is settled and nothing is pending. Called from every tool call,
+/// every page route and the `session.agent.ended` hook. Safe to call
+/// repeatedly.
+///
+/// ONE REVIEW AT A TIME: a batch window that closes while another review is
+/// still running waits for it. Two reviews running at once would put two
+/// sessions of the same role on the same panes, and the page shows one live
+/// review.
+export function tick(run: Run): { started: string[]; closed: boolean } {
+  const started: string[] = [];
+  if (!isLive(run) && run.status !== "needs-owner") return { started, closed: false };
+
+  // A review whose roles all finished while nothing else happened (the last
+  // role's own call could not finish it from inside itself).
+  for (const review of listReviews(run)) {
+    if (review.status === "running") finishReviewIfDone(run, review);
+  }
+
+  if (!listReviews(run).some((r) => r.status === "running")) {
+    const due = listReviews(run)
+      .filter((r) => r.status === "batching" && (Number(r.batch_deadline) || 0) <= nowMs())
+      .sort((a, b) => (Number(a.batch_deadline) || 0) - (Number(b.batch_deadline) || 0));
+    if (due.length) {
+      startReview(run, due[0]);
+      started.push(due[0].id);
+    }
+  }
+
+  if (run.status === "reviewing") maybeStartFinalReview(run, started);
+  return { started, closed: run.status === "closed" };
+}
+
+/// The final review runs by itself once nothing is pending and every ledger
+/// entry is settled (PLAN.md, Closing). Status is derived, never asked for.
+function maybeStartFinalReview(run: Run, started: string[]): void {
+  if (run.pane_count <= 0) return;
+  const reviews = listReviews(run);
+  if (reviews.some((r) => r.status === "batching" || r.status === "running")) return;
+  if (!reviews.some((r) => r.kind === "full" && r.status === "done")) return;
+  const entries = Object.values(getLedger(run.id).entries);
+  if (entries.some((e) => !isLedgerSettled(e.status))) return;
+  // One final review per pair of revisions: a closed run or a final review
+  // that already ran on these revisions must not start another.
+  if (
+    reviews.some(
+      (r) => r.kind === "final" && r.sb_rev === run.sb_rev && r.env_rev === run.env_rev && r.status !== "superseded",
+    )
+  ) {
+    return;
+  }
+  const review = createReview(run, "final", allPanes(run.pane_count), [], null);
+  run.status = "reviewing";
+  run.phase = "review";
+  run.now = `Final review on every pane (storyboard r${run.sb_rev}, environment r${run.env_rev})`;
+  touchRun(run);
+  appendActivity(run.id, `Final review started on all ${run.pane_count} panes`, "info");
+  tell(run, spawnMessage(run, review));
+  started.push(review.id);
+}
+
+/// `tick` for a review the caller already holds, returning its current state.
+export function reviewAfterTick(run: Run, reviewId: string): Review | null {
+  tick(run);
+  return getReview(run.id, reviewId);
+}
+
+// ── Panes ───────────────────────────────────────────────────────────────────
+
+/// Pane statuses outside a review's scope stay `n/a`; this fills the pane map
+/// of a review whose scope changed before it started.
+export function panesOf(run: Run, sbRev: number): ReturnType<typeof getPanes> {
+  return getPanes(run.id, sbRev);
+}

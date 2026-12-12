@@ -116,3 +116,27 @@ export function orchestrateSend(sessionId: string, text: string): void {
 export function orchestrateTerminate(sessionId: string): void {
   hostCall("peckboard_orchestrate_terminate", { session_id: sessionId });
 }
+
+// ── Folder files (project_files_read permission) ──────────────────────────────
+// Only callable INSIDE a tool call, and always against the CALLING session's
+// folder (peckboard/src/plugin/host.rs, `read_file_base64_impl`). Pane image
+// ingestion therefore happens in `sbr_set_panes` — a tool the run's
+// orchestrator calls — and never in a page route.
+
+export interface FileBytes {
+  base64: string;
+  truncated: boolean;
+  size: number;
+}
+
+/// Read one file under the calling session's folder as base64. Core caps the
+/// read at 1 MiB and flags a clipped read as `truncated`.
+export function readFileBase64(path: string): FileBytes {
+  const result = hostCall("peckboard_read_file_base64", { path });
+  const base64 = typeof result?.base64 === "string" ? result.base64 : "";
+  return {
+    base64,
+    truncated: result?.truncated === true,
+    size: typeof result?.size === "number" ? result.size : 0,
+  };
+}

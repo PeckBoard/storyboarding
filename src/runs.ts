@@ -1,7 +1,7 @@
-// Run lifecycle (PLAN.md, Execution Steps card 1): create a run and its
-// orchestrator session, read runs, cancel a run. The reviews, the batching and
-// the reviewer sessions are card 2; a run created here sits in `intake` with
-// no panes until then.
+// Run lifecycle (PLAN.md): create a run and its orchestrator session, read
+// runs, cancel a run. The reviews, the batching and the reviewer sessions are
+// the flow engine (flow.ts); a run created here sits in `intake` until its
+// orchestrator registers the panes.
 
 import {
   type ModelChoice,
@@ -11,17 +11,20 @@ import {
   orchestrateTerminate,
   requireFolder,
 } from "./host";
-import { kickoffMessage, systemPrompt } from "./prompt";
+import { capsOf, kickoffMessage, systemPrompt } from "./prompt";
+import { SESSION_TOOL_NAMES } from "./sessionTools";
 import {
   RUNS,
   appendActivity,
   assertFits,
   clip,
-  getRun,
+  listReviews,
   listRuns,
   nowIso,
+  putReview,
   putRun,
   putSessionIndex,
+  requireRun,
 } from "./store";
 import {
   type ReviewerRole,
@@ -34,6 +37,7 @@ import {
   ROLE_INFO,
   isLive,
 } from "./types";
+import { assertRelPath } from "./validate";
 import { errMsg } from "./verdict";
 
 function str(v: unknown): string {
@@ -72,32 +76,8 @@ function reqString(obj: Record<string, any>, field: string, max: number, where =
   return s;
 }
 
-/// A folder-relative path: the plugin and the sessions resolve every file
-/// against the run's folder, so an absolute path or a `..` escape is refused
-/// here rather than at read time.
-export function assertRelPath(name: string, value: unknown): string {
-  const raw = typeof value === "string" ? value.trim() : "";
-  if (!raw) throw new Error(`${name} is required: a path relative to the run's folder`);
-  if (raw.length > LIMITS.path) {
-    throw new Error(`${name} is ${raw.length} characters, over the limit of ${LIMITS.path}`);
-  }
-  if (raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw)) {
-    throw new Error(`${name} must be relative to the run's folder, not an absolute path ('${raw}')`);
-  }
-  if (raw.includes("\\")) throw new Error(`${name} must use '/' as the path separator ('${raw}')`);
-  if (raw.split("/").some((part) => part === "..")) {
-    throw new Error(`${name} must stay inside the run's folder; '..' is not allowed ('${raw}')`);
-  }
-  return raw.replace(/^\.\//, "").replace(/\/+$/, "");
-}
-
-export function requireRun(id: unknown): Run {
-  const runId = str(id);
-  if (!runId) throw new Error("id is required");
-  const run = getRun(runId);
-  if (!run) throw new Error(`run ${runId} not found`);
-  return run;
-}
+/// Re-exported so the run-control tools and the tests keep one import site.
+export { assertRelPath, requireRun };
 
 /// Mark a run failed with a reason (written; one activity line).
 export function failRun(run: Run, reason: string): void {
@@ -278,6 +258,13 @@ export function startRun(body: StartInput, startedBy: string): Run {
     model,
     session_id: null,
     review_ids: [],
+    active_review_id: null,
+    change_ids: [],
+    env_session_id: null,
+    progress_seq: 0,
+    seq_at_last_end: 0,
+    idle_ends: 0,
+    owner_reason: null,
     pane_count: 0,
     open_findings: 0,
     now: "Starting the orchestrator session",
@@ -286,7 +273,7 @@ export function startRun(body: StartInput, startedBy: string): Run {
     created_at: ts,
     updated_at: ts,
   };
-  const prompt = systemPrompt(run);
+  const prompt = systemPrompt(run, capsOf(SESSION_TOOL_NAMES));
   assertFits(RUNS, run.id, run);
   putRun(run);
   appendActivity(
@@ -334,11 +321,33 @@ function stopSession(run: Run): void {
   }
 }
 
-/// Stop the orchestrator and mark the run cancelled. A run that is already
-/// closed, cancelled or failed is left as it is.
+/// Stop the orchestrator and every reviewer session, cancel the review that
+/// is batching or running, and mark the run cancelled. A run that is already
+/// closed, cancelled or failed is left as it is. `needs-owner` is cancellable
+/// too: it is waiting for a person, who may decide to stop it.
 export function cancelRun(id: unknown, by: string): Run {
   const run = requireRun(id);
-  if (!isLive(run)) return run;
+  if (!isLive(run) && run.status !== "needs-owner") return run;
+  for (const review of listReviews(run)) {
+    if (review.status !== "batching" && review.status !== "running") continue;
+    review.status = "cancelled";
+    review.finished_at = nowIso();
+    for (const role of Object.values(review.roles)) {
+      if (role.status !== "queued" && role.status !== "live") continue;
+      role.status = "stopped";
+      role.current_pane = null;
+      role.activity = "Stopped: the run was cancelled";
+      role.finished_at = nowIso();
+      if (role.session_id) {
+        try {
+          orchestrateTerminate(role.session_id);
+        } catch (_e) {
+          // the session already ended
+        }
+      }
+    }
+    putReview(review);
+  }
   run.status = "cancelled";
   run.now = clip(`Cancelled by ${by}`, LIMITS.activityLine);
   run.updated_at = nowIso();
