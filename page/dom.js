@@ -14,10 +14,9 @@ export function h(tag, props, ...kids) {
       else if (k === "value") n.value = v;
       else if (k === "style" && typeof v === "object") Object.assign(n.style, v);
       else if (k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
-      // An object style sets ordinary properties; a custom property (`--w`)
-      // goes through as a style STRING, because assigning one on the style
-      // object only makes an expando.
-      else if (k === "style" && typeof v === "object") Object.assign(n.style, v);
+      // Everything else is a plain attribute (data-*, aria-*, type, datetime,
+      // role): without this fallback they are silently dropped.
+      else n.setAttribute(k, v === true ? "" : String(v));
     }
   }
   append(n, kids);

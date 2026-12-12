@@ -240,6 +240,15 @@ describe("runs list", () => {
     expect(el.querySelector("img")).toBe(null);
     expect(el.textContent).toContain("<img src=x onerror=alert(1)>");
   });
+
+  it("keeps the plain attributes a row needs (data-run, type)", () => {
+    // h() must fall through to setAttribute for anything it has no special
+    // case for: the list restores keyboard focus through [data-run].
+    const el = runsList([run()], Date.now(), () => {});
+    const row = el.querySelector('[data-testid="sb-run"]') as HTMLElement;
+    expect(row.getAttribute("data-run")).toBe("sbabc");
+    expect(row.getAttribute("type")).toBe("button");
+  });
 });
 
 describe("run view", () => {
