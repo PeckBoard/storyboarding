@@ -247,10 +247,16 @@ describe("the full review", () => {
     expect(getReport(seeded.runId, seeded.reviewId, "anatomy")!.data).toEqual({ headline: "clean" });
   });
 
-  it("refuses a pane outside the scope and a finished role's extra calls", () => {
+  it("refuses a pane outside the scope, and lets a role that reported keep working", () => {
     const seeded = seedReviewing({ labels: ["S4-01", "S4-02"] });
     const { sid } = reviewRole(seeded.reviewId, "anatomy");
-    expect(err("sbr_pane_start", { pane: 0 }, sid)).toContain("already clear");
+    // Its review is still running and the ledger is only shown after the first
+    // report, so a finished role may look again and file what it still sees.
+    expect(review(seeded.runId, seeded.reviewId).roles.anatomy.status).toBe("clear");
+    ok("sbr_pane_start", { pane: 0 }, sid);
+    ok("sbr_finding", { pane: 0, severity: "MINOR", message: "One more, seen on a second look" }, sid);
+    ok("sbr_pane_done", { pane: 0, result: "finding" }, sid);
+    expect(review(seeded.runId, seeded.reviewId).roles.anatomy.status).toBe("findings");
     const other = reviewerSid("dialogue");
     ok("sbr_brief", { review_id: seeded.reviewId, role: "dialogue" }, other);
     expect(err("sbr_pane_start", { pane: 7 }, other)).toContain("pane must be a pane index from 0 to 1");

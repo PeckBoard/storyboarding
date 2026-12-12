@@ -484,10 +484,14 @@ export function waiveLedgerEntry(run: Run, id: string, by: string, note: string)
 
 /// A role is finished when every pane in scope has a result AND it has sent
 /// its report at least once. Its status is then derived, never set by the
-/// agent: `findings` when it reported any, else `clear`.
+/// agent: `findings` when it reported any, else `clear`. It is derived AGAIN
+/// on every later call, because a reviewer may file a finding after its first
+/// report — that is when the ledger is shown to it (PLAN.md, Flow Rules) — and
+/// a role that has just reported one must not still read `clear`.
 export function settleRole(review: Review, role: RoleState): void {
-  if (role.status !== "live" && role.status !== "queued") return;
+  if (role.status === "failed" || role.status === "stopped") return;
   const pending = Object.entries(role.panes).filter(([, st]) => st === "pending" || st === "checking");
+  if (pending.length || role.reports < 1) return;
   if (pending.length || role.reports < 1) return;
   role.status = role.findings > 0 ? "findings" : "clear";
   role.current_pane = null;

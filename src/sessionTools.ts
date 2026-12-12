@@ -190,10 +190,16 @@ function reviewerContext(
   const review = requireRunningReview(fresh, requireReview(fresh, entry.review_id));
   const role = review.roles[entry.role];
   if (!role) throw new Error(`${entry.role} is not a reviewer of ${review.label}`);
-  if (isRoleDone(role.status)) {
+  // A role that has reported is finished for the page's purposes, but its
+  // review is still running and the LEDGER is only shown to it after that
+  // first report (PLAN.md, Flow Rules): refusing it here would make "report
+  // one again only if you can still see it" impossible, which is what the
+  // card 5 run hit. Only a role the watchdog failed, or one a supersede
+  // stopped, is really over.
+  if (role.status === "failed" || role.status === "stopped") {
     throw new Error(
-      `your part of ${review.label} is already ${role.status}; end your turn. A new round gets a ` +
-        "fresh session.",
+      `your part of ${review.label} is ${role.status}; end your turn. A new round gets a fresh ` +
+        "session.",
     );
   }
   return { run: fresh, review, role, sid };

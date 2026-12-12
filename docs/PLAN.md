@@ -250,6 +250,12 @@ The first real-model run (card 5, 2026-12-12) found that **no reviewer could see
 - **Intake of page images** therefore goes in two calls: register each page once as a pane with `box [0, 0, 1, 1]`, look at it with `sbr_pane_image({ pane, page: true })`, then call `sbr_set_panes` again with the real panes and boxes — the second call makes the revision the review freezes.
 - The reviewer instructions, the orchestrator's system prompt and the `storyboard-review` skill all say this; `test/paneImage.test.ts` covers the answer, the refusals and the two directions of the page/pane error.
 
+### A Reported Role May Still Work (Settled in Card 5)
+
+The same run found the ledger rule unusable: a reviewer is shown the open ledger entries in its scope only AFTER its first `sbr_report` (so its own pass stays independent), but a role whose panes all had a result and that had reported was finished, and every further `sbr_finding` was refused. The shot-grammar reviewer said so in its own words. "Report one of these again only if you can still see it" therefore could not be done.
+
+A role's state is still DERIVED, but it is no longer terminal while its review runs: `sbr_pane_start`, `sbr_pane_done`, `sbr_finding` and `sbr_report` are refused only when the role is `failed` (the watchdog gave up) or `stopped` (its review was superseded or cancelled), and `settleRole` re-derives the status on every later call, so a role that was `clear` and then files one reads `findings`. A review that has already finished refuses everything, as before, because the review itself is no longer `running`. `test/lateFinding.test.ts` covers the second brief, the `still` finding after it, and the failed-role refusal.
+
 ## Reviewer Views
 
 Each role's view on the page is built from its `reports/` document plus its findings and pane statuses. Report schemas (all optional fields may be absent until reported):
