@@ -224,6 +224,7 @@ const BEATS = [
     title: "Suit Check",
     room: "A",
     mode: "normal",
+    swap: true,
     prose:
       "Airlock A, inner hatch sealed, the suit rack half empty. Mara works down Ilo's seals with two fingers, the way she was taught. Above the bench the first aid kit — FA-1, stencilled white on red — hangs on its wall clamp where it has hung since the first rotation.",
     action: "Mara checks Ilo's seals at the suit rack; FA-1 on the wall behind them.",
@@ -243,7 +244,6 @@ const BEATS = [
     title: "Comms Dead",
     room: "A",
     mode: "normal",
-    swap: true,
     prose:
       "Ilo thumbs his collar switch and gets nothing but his own breathing. Mara is already turned to the hatch, one hand on the valve HV-03, counting the minutes they do not have.",
     action: "Ilo taps his dead comms; Mara turns to hatch D-2.",

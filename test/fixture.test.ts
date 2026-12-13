@@ -51,10 +51,12 @@ const panes = LABELS.map((label, index) => ({ index, label, scene: "S4" }));
 const out = runGeometry({
   env,
   panes,
-  // Model a framing reviewer who classifies every drawing: eleven full-figure
-  // wides and the planted close-up in S4-05.
+  // Report each drawing's shot size and Mara's position relative to Ilo.
   drawn: Object.fromEntries(
-    panes.map(({ index }) => [index, { shot_framing: index === 4 ? "CU" : "WS" }]),
+    panes.map(({ index, label }) => [
+      index,
+      { shot_framing: index === 4 ? "CU" : "WS", side: label === "S4-01" ? "right" : "left" },
+    ]),
   ),
 });
 
@@ -102,6 +104,11 @@ describe("the sample-chapter fixture", () => {
     expect(bad[0].data.expected).toBe("MS");
   });
 
+  it("matches Mara’s drawn side wherever the camera separates the two characters", () => {
+    expect(facts("drawn_side", false)).toEqual([]);
+    // S4-03 and S4-04 project the pair too close together to compare sides.
+    expect(facts("drawn_side").map((f) => f.pane)).toEqual([0, 1, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
   it("preserves the sightline through W-12 on S4-07", () => {
     expect(facts("sightline", false)).toMatchObject([{ pane: 6, wall_id: "W-12" }]);
   });

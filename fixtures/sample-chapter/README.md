@@ -65,7 +65,7 @@ appears after the framing reviewer reports the drawn shots for all twelve panes.
 
 | # | Defect | Where | Role | The Check That Should Catch It |
 | --- | --- | --- | --- | --- |
-| 1 | The 180° line is crossed on the cut: Mara is drawn frame **left** in S4-01 and frame **right** in S4-02, with the camera swinging to the other side of the pair | panes 0 → 1 | `geospatial` | Computed `line_180` fact, not ok, on pane index 1, naming S4-01 as the previous pane (MAJOR). `shot_grammar` is shown the same result as advice |
+| 1 | The 180° line is crossed on the cut: Mara is drawn frame **right** in S4-01 and frame **left** in S4-02, with the camera swinging to the other side of the pair | panes 0 → 1 | `geospatial` | Computed `line_180` fact, not ok, on pane index 1, naming S4-01 as the previous pane (MAJOR). `shot_grammar` is shown the same result as advice |
 | 2 | Ilo walks through the solid bulkhead `W-12`: he is in Corridor C in S4-07 and inside the Ops Room in S4-08, and the straight line between the two positions crosses x = 20 at y 4.84, inside W-12 and past door D-3 (y 3.4–4.7) | panes 6 → 7 | `geospatial` | Computed `route_wall` fact, not ok, on pane index 7, `wall_id` `W-12`, character `ilo` (BLOCKER). The drawing makes it explicit: S4-08 shows Ilo through the plate with no door |
 | 3 | S4-05 is drawn as a tight close-up, but the camera stands 4 m from the pair's midpoint with a 55° horizontal field of view, which frames a medium shot | pane 4 | `framing` | A framing report for all twelve panes yields one failed `drawn_shot` fact: S4-05, drawn `CU`, expected `MS`. The eleven full-figure shots each match `WS` |
 | 4 | The manuscript mounts a **first aid kit, `FA-1`**, on the wall of Airlock A (S4-01, and Mara goes back for it in S4-11) and it is drawn in S4-01 and S4-02 — but the environment model has no such item | model | `inventory` | The `required` row `FA-1` in room `A` has no matching entry in `items`: the audit reports it missing from the model |
@@ -76,7 +76,7 @@ should be confirmed rather than filed as drawing faults: a `sightline` fact on p
 (Mara and Ilo talk through `W-12`, which S4-07 draws as it is) and a clean `camera_room`
 fact on all twelve panes.
 
-Every pane carries its own label. Mara switches from frame left to frame right on the
+Every pane carries its own label. Mara switches from frame right to frame left on the
 S4-01 → S4-02 cut. Both figures are 1.75 m, and no modeled item moves during the scene.
 
 ## Regenerating
@@ -93,4 +93,5 @@ refuses to write an image whose text would be clipped or fall outside the frame,
 any image of 1 MiB or more.
 
 `test/fixture.test.ts` runs the geometry engine over `environment.json` with a drawn
-shot for every pane and checks the planted defects.
+shot size and character side for every pane. It checks the planted geometry defects and
+requires zero drawn-side mismatches.
