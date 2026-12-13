@@ -51,8 +51,11 @@ const panes = LABELS.map((label, index) => ({ index, label, scene: "S4" }));
 const out = runGeometry({
   env,
   panes,
-  // What only vision can tell: S4-05 is DRAWN as a close-up.
-  drawn: { "4": { shot_framing: "CU" } },
+  // Model a framing reviewer who classifies every drawing: eleven full-figure
+  // wides and the planted close-up in S4-05.
+  drawn: Object.fromEntries(
+    panes.map(({ index }) => [index, { shot_framing: index === 4 ? "CU" : "WS" }]),
+  ),
 });
 
 function facts(check: string, ok?: boolean) {
@@ -60,7 +63,7 @@ function facts(check: string, ok?: boolean) {
 }
 
 describe("the sample-chapter fixture", () => {
-  it("is the mockup's scenario, pane for pane", () => {
+  it("keeps the mockup's character positions and S4-05 camera", () => {
     expect(Object.keys(raw.cameras)).toHaveLength(MOCK_PANE_COUNT);
     expect(out.missing).toEqual([]);
     expect(out.panes).toHaveLength(MOCK_PANE_COUNT);
@@ -69,16 +72,8 @@ describe("the sample-chapter fixture", () => {
       expect([p.mara.x, p.mara.y]).toEqual(MOCK_MARA[i]);
       expect(p.ilo.x).toBeCloseTo(MOCK_ILO[i][0], 9);
       expect(p.ilo.y).toBeCloseTo(MOCK_ILO[i][1], 9);
-      const want = mockCamera(i);
-      const got = raw.cameras[String(i)];
-      expect(got.x).toBeCloseTo(want.x, 9);
-      expect(got.y).toBeCloseTo(want.y, 9);
-      expect(got.z).toBe(want.z);
-      expect(got.yawDeg).toBeCloseTo(want.yawDeg, 9);
-      expect(got.pitchDeg).toBeCloseTo(want.pitchDeg, 9);
-      expect(got.fovDeg).toBe(want.fovDeg);
-      expect(got.aspect).toBeCloseTo(want.aspect, 9);
     }
+    expect(raw.cameras["4"]).toEqual(mockCamera(4));
   });
 
   it("breaks the 180° line exactly once, on the cut S4-01 → S4-02", () => {
@@ -96,13 +91,19 @@ describe("the sample-chapter fixture", () => {
     expect(bad[0].characters).toEqual(["ilo"]);
   });
 
-  it("expects a medium shot in S4-05, where the pane is drawn as a close-up", () => {
+  it("matches the drawn shot on every pane except the S4-05 close-up", () => {
+    expect(facts("drawn_shot", true)).toHaveLength(MOCK_PANE_COUNT - 1);
+    expect(facts("drawn_shot").map((f) => f.pane)).toEqual(panes.map((p) => p.index));
     expect(out.expected_shot["4"]).toBe("MS");
     const bad = facts("drawn_shot", false);
     expect(bad).toHaveLength(1);
     expect(bad[0].pane).toBe(4);
     expect(bad[0].data.drawn).toBe("CU");
     expect(bad[0].data.expected).toBe("MS");
+  });
+
+  it("preserves the sightline through W-12 on S4-07", () => {
+    expect(facts("sightline", false)).toMatchObject([{ pane: 6, wall_id: "W-12" }]);
   });
 
   it("keeps every pane camera inside a room", () => {

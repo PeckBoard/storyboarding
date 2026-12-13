@@ -10,8 +10,8 @@
 // is text a vision model can read (and the renderer refuses to write an image
 // whose text would be clipped or would fall outside the frame).
 //
-// The numbers in ENVIRONMENT below are the mockup's scenario, copied from
-// `test/mockEnv.ts` (which copies them from `design/f-reviewer-views.html`).
+// The set and character positions come from the mockup (`test/mockEnv.ts`).
+// The pane cameras are placed to frame the fixture's drawings.
 // `test/fixture.test.ts` runs the geometry engine over the generated
 // `environment.json` and fails if the planted defects stop being planted.
 //
@@ -117,18 +117,18 @@ const ILO = MARA.map(([x, y]) => [x - 1.1, y + 0.6]);
 
 /// `[angle° around the midpoint of the pair, distance in metres]` per pane.
 const CAMDEF = [
-  [20, 2],
-  [300, 3],
-  [160, 3],
-  [270, 2],
+  [20, 5.2],
+  [295, 5.2],
+  [330, 5.3],
+  [330, 5.1],
   [200, 4],
-  [180, 4],
-  [300, 3],
-  [250, 3.5],
-  [200, 3],
-  [270, 4],
-  [230, 4],
-  [160, 1.6],
+  [180, 5.3],
+  [310, 5.3],
+  [250, 5.3],
+  [240, 5.3],
+  [270, 5.3],
+  [230, 5.3],
+  [240, 5.3],
 ];
 
 const PANE_COUNT = 12;
@@ -955,7 +955,7 @@ function environmentMd(env) {
     "",
     "- Metres throughout. `x` runs **east**, `y` runs **south** (SVG orientation), `z` is up.",
     "- `yawDeg` runs from east towards south; `pitchDeg` is positive looking **up**.",
-    "- Pane cameras: `z` 1.5 m (eye height), `fovDeg` 55°, `aspect` 400 / 240 ≈ 1.6667.",
+    "- Pane cameras: `z` 1.5 m (eye height), `fovDeg` 55° horizontal, `aspect` 400 / 240 ≈ 1.6667.",
     `- Every pane camera in this scene has the same pitch, ${num(PITCH_DEG)}° (it drops 0.1 m of`,
     "  height per metre of distance to the pair it frames).",
     "- Wall `height` is 2.6 m everywhere.",

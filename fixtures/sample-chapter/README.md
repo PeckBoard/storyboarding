@@ -58,9 +58,8 @@ Then, as the orchestrator:
 - As the inventory reviewer, `sbr_env_upsert` with only the `required` array of
   `environment.json` — that is the list the audit compares against `items`.
 
-Once the model is committed the geometry engine already finds defects 1–3 of the table below
-without any drawing being read; defect 3 needs the `framing` reviewer to report
-`panes[4].shot = "CU"` first.
+Once the model is committed, the geometry engine can detect defects 1 and 2. Defect 3
+appears after the framing reviewer reports the drawn shots for all twelve panes.
 
 ## Planted Defects
 
@@ -68,7 +67,7 @@ without any drawing being read; defect 3 needs the `framing` reviewer to report
 | --- | --- | --- | --- | --- |
 | 1 | The 180° line is crossed on the cut: Mara is drawn frame **left** in S4-01 and frame **right** in S4-02, with the camera swinging to the other side of the pair | panes 0 → 1 | `geospatial` | Computed `line_180` fact, not ok, on pane index 1, naming S4-01 as the previous pane (MAJOR). `shot_grammar` is shown the same result as advice |
 | 2 | Ilo walks through the solid bulkhead `W-12`: he is in Corridor C in S4-07 and inside the Ops Room in S4-08, and the straight line between the two positions crosses x = 20 at y 4.84, inside W-12 and past door D-3 (y 3.4–4.7) | panes 6 → 7 | `geospatial` | Computed `route_wall` fact, not ok, on pane index 7, `wall_id` `W-12`, character `ilo` (BLOCKER). The drawing makes it explicit: S4-08 shows Ilo through the plate with no door |
-| 3 | S4-05 is drawn as a tight close-up — head and shoulders filling the frame — although the pane camera stands 4 m from the pair, which frames a medium shot | pane 4 | `framing` | `expected_shot["4"]` is `MS`; once the framing reviewer reports the drawn shot as `CU`, the computed `drawn_shot` fact on pane index 4 is not ok (MAJOR) |
+| 3 | S4-05 is drawn as a tight close-up, but the camera stands 4 m from the pair's midpoint with a 55° horizontal field of view, which frames a medium shot | pane 4 | `framing` | A framing report for all twelve panes yields one failed `drawn_shot` fact: S4-05, drawn `CU`, expected `MS`. The eleven full-figure shots each match `WS` |
 | 4 | The manuscript mounts a **first aid kit, `FA-1`**, on the wall of Airlock A (S4-01, and Mara goes back for it in S4-11) and it is drawn in S4-01 and S4-02 — but the environment model has no such item | model | `inventory` | The `required` row `FA-1` in room `A` has no matching entry in `items`: the audit reports it missing from the model |
 | 5 | Manuscript line **13** (`MARA: “Then follow the wall to the door.”`) appears in no pane: the S4-07 balloons carry lines 11 and 12 only | pane 6 | `dialogue` | The dialogue report's lines table leaves line 13 with `pane: null` — one line of the chapter is covered by no pane |
 
@@ -77,9 +76,8 @@ should be confirmed rather than filed as drawing faults: a `sightline` fact on p
 (Mara and Ilo talk through `W-12`, which S4-07 draws as it is) and a clean `camera_room`
 fact on all twelve panes.
 
-Everything else is ordinary and consistent: Mara is frame left and Ilo frame right in every
-pane but S4-02, both figures are 1.75 m, every pane carries its own label and its beat's
-lines, and no item moves during the scene.
+Every pane carries its own label. Mara switches from frame left to frame right on the
+S4-01 → S4-02 cut. Both figures are 1.75 m, and no modeled item moves during the scene.
 
 ## Regenerating
 
@@ -94,5 +92,5 @@ images by screenshotting real HTML with Playwright, borrowed from the Peckboard 
 refuses to write an image whose text would be clipped or fall outside the frame, and refuses
 any image of 1 MiB or more.
 
-`test/fixture.test.ts` runs the geometry engine over `environment.json` and fails if the
-planted defects stop being planted.
+`test/fixture.test.ts` runs the geometry engine over `environment.json` with a drawn
+shot for every pane and checks the planted defects.
