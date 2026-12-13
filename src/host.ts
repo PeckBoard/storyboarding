@@ -1,29 +1,17 @@
-// FFI layer: the Peckboard core host functions this plugin calls, and the
-// host_call marshaling helper. Host calls are kept LAZY (inside functions) so
-// the pure modules load under vitest without an Extism runtime.
+// The Peckboard host functions this plugin calls, through the component SDK
+// (capabilities `store`, `projects`, `models`, `sessions-orchestrate`,
+// `files-read`). `hostCall` throws `HostError` on a denial (`denied: …`), a
+// failed operation or an `{"error": …}` reply. Calls stay inside functions so
+// the pure modules load under vitest (tests install fakes with
+// `setHostFunctionsForTesting`, test/fakeHost.ts).
 //
-// KEEP IN SYNC with src/index.d.ts: an undeclared host call traps at runtime
-// with "not a function" (test/ffi.test.ts guards it, both ways).
+// `manifest.json` must request the capability of every host function called
+// here: the component imports only the functions of requested capabilities,
+// and a missing one fails at run time (test/manifest.test.ts guards it).
 
-type HostFn = (offset: bigint) => bigint;
+import { hostCall } from "peckboard-plugin-sdk";
 
-/// Call a host function and parse its JSON response, surfacing an
-/// `{"error": ...}` envelope (or a trap) as a thrown Error.
-export function hostCall(name: string, input: unknown): any {
-  const f = (Host.getFunctions() as Record<string, HostFn>)[name];
-  if (typeof f !== "function") {
-    throw new Error(`host function ${name} is not available`);
-  }
-  const mem = Memory.fromString(JSON.stringify(input));
-  const out = f(mem.offset);
-  const parsed = JSON.parse(Memory.find(out).readString());
-  if (parsed && parsed.error !== undefined && parsed.error !== null) {
-    throw new Error(String(parsed.error));
-  }
-  return parsed;
-}
-
-// ── Plugin document store (data_store permission) ────────────────────────────
+// ── Plugin document store (capability `store`) ──────────────────────────────
 // One document is capped at 256 KiB by core (PLUGIN_DOC_MAX_BYTES); this
 // plugin keeps every document under 250,000 bytes (store.ts, DOC_BUDGET_BYTES).
 
@@ -45,7 +33,7 @@ export function storeDelete(collection: string, key: string): void {
   hostCall("peckboard_store_delete", { collection, key });
 }
 
-// ── Folders (ungated) ───────────────────────────────────────────────────────
+// ── Folders (capability `projects`) ─────────────────────────────────────────
 
 export interface Folder {
   id: string;
@@ -71,7 +59,7 @@ export function requireFolder(id: unknown): Folder {
   );
 }
 
-// ── Models (models_read permission) ─────────────────────────────────────────
+// ── Models (capability `models`) ────────────────────────────────────────────
 
 export interface ModelChoice {
   id: string;
@@ -87,7 +75,7 @@ export function listModels(): ModelChoice[] {
   return Array.isArray(result?.models) ? result.models : [];
 }
 
-// ── Sessions (session_orchestrate permission) ───────────────────────────────
+// ── Sessions (capability `sessions-orchestrate`) ────────────────────────────
 // Context-free on purpose: they work from a page request, a tool call and
 // inside lifecycle dispatches, and take the target folder explicitly, so a
 // run may live in any folder.
@@ -117,10 +105,10 @@ export function orchestrateTerminate(sessionId: string): void {
   hostCall("peckboard_orchestrate_terminate", { session_id: sessionId });
 }
 
-// ── Folder files (project_files_read permission) ──────────────────────────────
-// Only callable INSIDE a tool call, and always against the CALLING session's
-// folder (peckboard/src/plugin/host.rs, `read_file_base64_impl`). Pane image
-// ingestion therefore happens in `sbr_set_panes` — a tool the run's
+// ── Folder files (capability `files-read`) ──────────────────────────────────
+// Only answered for a call with a folder scope, and always against the
+// CALLER's folder (core `plugin/api/files.rs`, `caller_folder_root`). Pane
+// image ingestion therefore happens in `sbr_set_panes` — a tool the run's
 // orchestrator calls — and never in a page route.
 
 export interface FileBytes {

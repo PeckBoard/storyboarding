@@ -1,5 +1,5 @@
 // Shared response helpers: verdict envelopes and small HTTP wrappers. Pure,
-// safe to import under vitest without an Extism runtime. Same shapes as the
+// safe to import under vitest without a component host. Same shapes as the
 // other first-party plugins (see release-testing/src/verdict.ts).
 
 /// A `Verdict::Skip`: this plugin has no opinion, pass through unchanged.
@@ -30,10 +30,11 @@ export function jsonResponse(status: number, value: unknown): string {
 }
 
 /// Wrap an HTML body as a `Verdict::Allow` HTTP response.
-///
-/// Core stamps no security headers on `/plugin-api/*` (`src/security.rs`,
-/// `security_headers`) and passes a plugin's own response headers through, so
-/// a page that needs a Content-Security-Policy passes it in `extra` (the
+/// Core appends its own plugin-page CSP (connect / img / media / font / frame /
+/// form / object / base) to `/plugin-api/*` responses and passes a plugin's
+/// own response headers through, so a page that needs a stricter policy, or
+/// any `script-src`, passes it in `extra` (the Storyboards page does:
+/// `PAGE_CSP` in page.ts).
 /// Storyboards page does: `PAGE_CSP` in page.ts).
 export function htmlResponse(status: number, body: string, extra?: Record<string, string>): string {
   return JSON.stringify({

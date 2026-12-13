@@ -2,10 +2,7 @@ import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { docStore, hostCalls, runHost, setHandlers } from "./fakeHost";
 import { dispatch } from "../src/lib";
-import { manifestObject, PERMISSIONS, PLUGIN_ID, PLUGIN_NAME } from "../src/manifest";
 import { API, PAGE_PATH, UI_ROUTES } from "../src/http";
-import { REVIEWER_ROLES } from "../src/types";
-import { version } from "../package.json";
 
 function body(out: string): { status: number; json: any; text: string } {
   const v = JSON.parse(out);
@@ -20,94 +17,11 @@ function body(out: string): { status: number; json: any; text: string } {
   return { status: v.payload.status, json, text };
 }
 
-describe("manifest", () => {
-  const m: any = manifestObject();
-
-  it("carries the identity core requires", () => {
-    expect(m.id).toBe("storyboarding");
-    expect(m.id).toBe(PLUGIN_ID);
-    expect(m.name).toBe("Storyboards");
-    expect(m.name).toBe(PLUGIN_NAME);
-    expect(m.version).toBe(version);
-    expect(m.version).toBe("0.1.1");
-    expect(m.description.length).toBeGreaterThan(20);
-    expect(m.repository).toBe("https://github.com/PeckBoard/storyboarding");
-  });
-
-  it("contributes the Storyboards sidebar entry and serves its page", () => {
-    expect(m.sidebar_items).toEqual([
-      expect.objectContaining({ id: "storyboarding", label: "Storyboards", path: PAGE_PATH }),
-    ]);
-    // The same page on a folder's Folders-page entry, whose requests carry the
-    // folder's scope (GET files lists it live there).
-    expect(m.folder_items).toEqual([
-      expect.objectContaining({ id: "storyboarding", label: "Storyboards", path: PAGE_PATH }),
-    ]);
-    expect(m.http_routes).toEqual([`GET ${PAGE_PATH}`]);
-    expect(m.ui_routes).toEqual(UI_ROUTES);
-    expect(m.ui_routes).toContain(`GET ${API}/state`);
-    expect(m.ui_routes).toContain(`GET ${API}/image`);
-  });
-
-  it("declares the hooks it handles", () => {
-    expect(m.hooks).toEqual([
-      "mcp.tool.invoke",
-      "http.request.before",
-      "http.request.authed",
-      "session.agent.ended",
-    ]);
-  });
-
-  it("requests only the permissions the plan needs", () => {
-    expect(m.permissions).toEqual(PERMISSIONS);
-    // Every one is in ALLOWED_PERMISSIONS (peckboard/src/plugin/manager.rs);
-    // `process_exec` is deliberately absent — the orchestrator session runs
-    // pdftoppm itself (PLAN.md, Storyboard Intake).
-    expect([...m.permissions].sort()).toEqual(
-      [
-        "contribute_sidebar",
-        "data_store",
-        "models_read",
-        "project_files_read",
-        "project_files_write",
-        "provide_mcp_tools",
-        "session_orchestrate",
-        "user_authority",
-      ].sort(),
-    );
-    expect(m.permissions).not.toContain("process_exec");
-  });
-
-  it("declares the run-control and run-session tools with strict schemas", () => {
-    const names = m.mcp_tools.map((t: any) => t.name);
-    expect(names).toEqual([
-      "sbr_start",
-      "sbr_list",
-      "sbr_get",
-      "sbr_cancel",
-      "sbr_set_panes",
-      "sbr_phase",
-      "sbr_submit_change",
-      "sbr_brief",
-      "sbr_pane_image",
-      "sbr_pane_start",
-      "sbr_pane_done",
-      "sbr_finding",
-      "sbr_report",
-      "sbr_ledger_update",
-      "sbr_env_get",
-      "sbr_env_upsert",
-      "sbr_env_commit",
-      "sbr_geo_checks",
-    ]);
-    for (const t of m.mcp_tools) {
-      expect(t.input_schema.type).toBe("object");
-      expect(t.input_schema.additionalProperties).toBe(false);
-      expect(String(t.description).length).toBeGreaterThan(40);
-    }
-    const start = m.mcp_tools.find((t: any) => t.name === "sbr_start");
-    expect(start.input_schema.required).toEqual(["folder_id", "title", "manuscript", "storyboard_source"]);
-    expect(start.input_schema.properties.settings.properties.roles.items.enum).toEqual([...REVIEWER_ROLES]);
+// The manifest itself is checked against the code in test/manifest.test.ts.
+describe("routes", () => {
+  it("derives the authed routes from the handlers", () => {
+    expect(UI_ROUTES).toContain(`GET ${API}/state`);
+    expect(UI_ROUTES).toContain(`GET ${API}/image`);
   });
 });
 

@@ -3,15 +3,16 @@
 //
 //   node peck-plugins/storyboarding/scripts/scratch-peckboard.mjs
 //
-// Env: SB_WASM (default peck-plugins/storyboarding/dist/plugin.wasm),
+// Env: SB_WASM (default peck-plugins/storyboarding/dist/storyboarding.wasm),
 // SB_BIN (default target/verify/peckboard), SB_SCRATCH_DIR (default
 // tmp-sb-scratch), SB_FROM_REGISTRY=1 (install storyboarding from the public
 // plugin registry after boot instead of copying SB_WASM).
 //
 // Starts its own server (fresh data dir + HOME inside the checkout, NOT in
 // /tmp, random high port, PECKBOARD_NO_RESUME=1), installs the plugin by
-// copying the wasm to <data>/plugins/storyboarding.wasm before boot, approves
-// it, registers a sample story folder (a manuscript, a reference and a
+// copying the component to <data>/plugins/storyboarding.wasm before boot,
+// grants every capability it requests, registers a sample story folder (a
+// manuscript, a reference and a
 // directory of pane images) as a folder, writes connection info (base URL,
 // login, token, folder id) to tmp-sb-scratch/info.json, then waits. Create
 // the file tmp-sb-scratch/stop to stop ONLY this server and delete its data
@@ -30,7 +31,7 @@ const D = fs.mkdtempSync(path.resolve("tmp-sb-data-"));
 const HOME = fs.mkdtempSync(path.resolve("tmp-sb-home-"));
 fs.mkdirSync(path.join(D, "plugins"));
 const fromRegistry = process.env.SB_FROM_REGISTRY === "1";
-const wasm = process.env.SB_WASM || "peck-plugins/storyboarding/dist/plugin.wasm";
+const wasm = process.env.SB_WASM || "peck-plugins/storyboarding/dist/storyboarding.wasm";
 if (!fromRegistry) fs.copyFileSync(wasm, path.join(D, "plugins/storyboarding.wasm"));
 
 // Sample story folder: a manuscript, a character sheet and three pane images.
@@ -132,7 +133,8 @@ try {
     const inst = await j("POST", "/api/plugins/registry/install", { id: "storyboarding" }, token);
     console.log("registry install:", JSON.stringify(inst));
   }
-  await j("POST", "/api/plugins/storyboarding/approval", { decision: "approve" }, token);
+  // A grant without `grant` gives everything the manifest requests.
+  await j("POST", "/api/plugins/storyboarding/grants", { decision: "grant" }, token);
   await new Promise((r) => setTimeout(r, 1500));
   const folder = await j("POST", "/api/folders", { name: "chapter4", path: story }, token);
   const info = {

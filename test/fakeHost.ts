@@ -1,43 +1,52 @@
-// A stand-in for the Extism host boundary (same shape as release-testing's),
-// so the tests can drive real plugin code paths (`Host.getFunctions()` +
-// `Memory`). Importing this module installs the fake; each test then declares
-// only the host functions it cares about.
+// A stand-in for the component host boundary, so the tests can drive real
+// plugin code paths through the SDK's `hostCall` (installed with
+// `setHostFunctionsForTesting`). Importing this module installs the fake; each
+// test then declares only the host functions it cares about, by their old
+// `peckboard_*` names. A handler may return `{error}` or throw (a denial is
+// `throw new Error("denied: …")`): the SDK turns both into a `HostError`.
 
-const memory = new Map<bigint, string>();
-let nextOffset = 1n;
+import { setHostFunctionsForTesting } from "peckboard-plugin-sdk";
+
+/// Every host function the plugin may call (the functions of the capabilities
+/// manifest.json requests that src/ uses). A name outside this list is not
+/// installed, exactly as the component would not import it.
+export const HOST_FUNCTIONS = [
+  "store_put",
+  "store_get",
+  "store_list",
+  "store_delete",
+  "list_folders",
+  "list_models",
+  "orchestrate_create_session",
+  "orchestrate_send",
+  "orchestrate_terminate",
+  "read_file_base64",
+  "list_project_files",
+];
 
 /// Every host call the code under test made, in order.
 export const hostCalls: { name: string; input: any }[] = [];
 
 let handlers: Record<string, (input: any) => unknown> = {};
 
-function alloc(text: string): bigint {
-  const offset = nextOffset++;
-  memory.set(offset, text);
-  return offset;
+function installFake(): void {
+  const table: Record<string, (input: string) => string> = {};
+  for (const short of HOST_FUNCTIONS) {
+    const name = `peckboard_${short}`;
+    table[short] = (raw: string) => {
+      const input = JSON.parse(raw || "{}");
+      hostCalls.push({ name, input });
+      return JSON.stringify(handlers[name] ? handlers[name](input) : {});
+    };
+  }
+  setHostFunctionsForTesting(table);
 }
 
-(globalThis as any).Memory = {
-  fromString: (s: string) => ({ offset: alloc(s) }),
-  find: (offset: bigint) => ({ readString: () => memory.get(offset) ?? "" }),
-};
-
-(globalThis as any).Host = {
-  getFunctions: () =>
-    new Proxy(
-      {},
-      {
-        get: (_target, name: string) => (offset: bigint) => {
-          const input = JSON.parse(memory.get(offset) ?? "{}");
-          hostCalls.push({ name, input });
-          return alloc(JSON.stringify(handlers[name] ? handlers[name](input) : {}));
-        },
-      },
-    ),
-};
+installFake();
 
 /// Replace the declared host functions and clear the call log.
 export function setHandlers(next: Record<string, (input: any) => unknown>): void {
+  installFake();
   handlers = next;
   hostCalls.length = 0;
 }

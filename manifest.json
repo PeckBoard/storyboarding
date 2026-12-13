@@ -1,0 +1,960 @@
+{
+  "id": "storyboarding",
+  "name": "Storyboards",
+  "version": "1.0.0",
+  "description": "Storyboarding: review a storyboard against its manuscript. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size); changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
+  "concurrency": 1,
+  "capabilities": [
+    "store",
+    "files-read",
+    "projects",
+    "models",
+    "sessions-orchestrate",
+    "sessions-read",
+    "user-authority"
+  ],
+  "hooks": [
+    "mcp.tool.invoke",
+    "http.request.before",
+    "http.request.authed",
+    "session.agent.ended"
+  ],
+  "mcp_tools": [
+    {
+      "name": "sbr_start",
+      "description": "Start a storyboard review run: a structured review of a storyboard against its manuscript with one Peckboard session per reviewer role, shown live on the Storyboards page. Every path is relative to the run's folder. The run is created in intake with an orchestrator session; panes, the environment model and the reviews follow from there. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "folder_id": {
+            "type": "string",
+            "description": "Peckboard folder id holding the manuscript and the storyboard."
+          },
+          "title": {
+            "type": "string",
+            "description": "What is being reviewed, e.g. \"Chapter 4 — Airlock\" (max 200 characters)."
+          },
+          "manuscript": {
+            "type": "string",
+            "description": "Folder-relative path of the manuscript file."
+          },
+          "storyboard_source": {
+            "type": "string",
+            "description": "Folder-relative path of the storyboard: a directory of one image per pane, a directory of page images, or a PDF."
+          },
+          "references": {
+            "type": "array",
+            "description": "Folder-relative paths of reference material: character sheets, beat sheets, style notes (max 40).",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": "string",
+            "description": "Model id for the orchestrator session, e.g. claude:claude-opus-5. Defaults to the strongest available Claude model. Fable models are not used."
+          },
+          "settings": {
+            "type": "object",
+            "description": "Run settings; every field has a default.",
+            "properties": {
+              "batchWindowSec": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 3600,
+                "description": "Seconds a change review batches before it runs (default 60)."
+              },
+              "roundCap": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20,
+                "description": "Change reviews that may leave a blocker or major open before the run pauses for the owner (default 3)."
+              },
+              "roles": {
+                "type": "array",
+                "description": "Enabled reviewer roles (default: all eleven).",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "dialogue",
+                    "anatomy",
+                    "character",
+                    "environment",
+                    "shot_grammar",
+                    "coverage",
+                    "cold_read",
+                    "timing_sound",
+                    "geospatial",
+                    "framing",
+                    "inventory"
+                  ]
+                }
+              },
+              "models": {
+                "type": "object",
+                "description": "Reviewer role id → model id, for roles that should not use the run's model. Every role except dialogue, coverage and timing_sound reads drawings, so give those a vision-capable model.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": ["folder_id", "title", "manuscript", "storyboard_source"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_list",
+      "description": "List storyboard review runs, newest first, with their status, phase and counts.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "intake",
+              "reviewing",
+              "needs-owner",
+              "closed",
+              "cancelled",
+              "failed"
+            ],
+            "description": "Only runs in this status."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Runs to return (default 20)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_get",
+      "description": "Read one storyboard review run: its settings, revisions, status, the orchestrator session id and its recent activity.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Run id from sbr_start or sbr_list."
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_cancel",
+      "description": "Cancel a storyboard review run: its orchestrator session is stopped and the run is marked cancelled. A run that is already closed, cancelled or failed is left as it is. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Run id from sbr_list."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it is cancelled (max 400 characters)."
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_set_panes",
+      "description": "Register the panes of a storyboard revision: one entry per pane, in the storyboard's order. Each pane names its own image file, or the page image it is drawn on plus its rectangle on that page. The images are read from the run's folder and stored in the plugin (at most 1 MiB each, PNG, JPEG, WEBP or GIF), so the page and the reviewers see exactly what was reviewed. Every call makes a NEW storyboard revision; a review that is already running keeps the one it froze. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "panes": {
+            "type": "array",
+            "description": "The panes, in order (max 400).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "description": "The storyboard's own label, e.g. \"S4-01\" (max 40 characters). Unique within the revision."
+                },
+                "page": {
+                  "type": "integer",
+                  "description": "1-based page number of the storyboard, 0 when it has no pages."
+                },
+                "image": {
+                  "type": "string",
+                  "description": "Folder-relative path of the pane's own image file."
+                },
+                "page_image": {
+                  "type": "string",
+                  "description": "Folder-relative path of the page image the pane is drawn on."
+                },
+                "box": {
+                  "type": "array",
+                  "description": "The pane's rectangle on its page image as [x, y, w, h] in 0–1 page coordinates. Required when the pane has no image of its own.",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 4,
+                  "maxItems": 4
+                },
+                "sha": {
+                  "type": "string",
+                  "description": "Content hash of the pane image (e.g. from sha256sum), so an image registered twice is stored once. Optional: the plugin hashes the bytes itself when it is left out."
+                },
+                "page_sha": {
+                  "type": "string",
+                  "description": "Content hash of the page image."
+                }
+              },
+              "required": ["label"],
+              "additionalProperties": false
+            }
+          },
+          "note": {
+            "type": "string",
+            "description": "One line for the page's live status (max 400 characters)."
+          }
+        },
+        "required": ["panes"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_phase",
+      "description": "Report which phase of the run you are in, with one line of what you are doing; the page shows both. Phase \"review\" also FREEZES the storyboard and environment revisions and creates round 1, the full review over every pane: its answer lists the reviewer sessions to spawn, one per enabled role, with the model and the one-line prompt for each. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "intake",
+              "environment",
+              "freeze",
+              "review",
+              "findings",
+              "fixes",
+              "re_review",
+              "close"
+            ],
+            "description": "The phase you are in."
+          },
+          "note": {
+            "type": "string",
+            "description": "What you are doing now (max 400 characters)."
+          }
+        },
+        "required": ["phase"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_submit_change",
+      "description": "Record a change to the storyboard or the environment. The change is reviewed: it joins the change review that is still batching, or starts a new one whose window other changes can join. The scope is the panes you name ± 1, plus every later pane where an item or set state you name persists — so name what you touched or those panes are not re-checked. A change that touches panes a running review is still checking supersedes that review.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run. Optional inside a run's own session (the plugin knows which run you are in)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What changed, in one line (max 400 characters)."
+          },
+          "panes": {
+            "type": "array",
+            "description": "Pane indexes that were redrawn or re-registered.",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "env_touched": {
+            "type": "boolean",
+            "description": "True when the environment model changed."
+          },
+          "items": {
+            "type": "array",
+            "description": "Ids of environment items you moved, added or removed.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "set_states": {
+            "type": "array",
+            "description": "Ids of set states you changed (a hatch, a light, a valve).",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["summary"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_brief",
+      "description": "Everything you need to review one role of one review: your role instructions, the panes in scope with the path of each pane image, the manuscript and reference paths, the computed geometry results for your role, the shape your report must have, and — in a change review, after your first report — the findings earlier rounds left open in your scope. Calling it registers this session as that role's reviewer, so call it first and only for your own role. A cold reader is never given the manuscript or any earlier finding.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "review_id": {
+            "type": "string",
+            "description": "The review id from the prompt you were spawned with."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "dialogue",
+              "anatomy",
+              "character",
+              "environment",
+              "shot_grammar",
+              "coverage",
+              "cold_read",
+              "timing_sound",
+              "geospatial",
+              "framing",
+              "inventory"
+            ],
+            "description": "Your role, from that prompt."
+          }
+        },
+        "required": ["review_id", "role"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_pane_image",
+      "description": "LOOK at a pane: the answer carries the drawing itself as an image, so you see exactly what was reviewed. This is the only way to see a pane — a Peckboard session has no file tool that can read an image. Call it for each pane in your scope before you judge it. `page: true` gives the whole storyboard page the pane is drawn on instead, with its rectangle on that page. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Pane index, 0-based, as the brief lists it."
+          },
+          "page": {
+            "type": "boolean",
+            "description": "Answer with the whole page image the pane is drawn on (default false)."
+          }
+        },
+        "required": ["pane"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_pane_start",
+      "description": "Say which pane you are checking now, so the page can follow you. One pane at a time, in the order the brief lists them. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Pane index, 0-based, as the brief lists it."
+          },
+          "note": {
+            "type": "string",
+            "description": "What you are checking in it (max 400 characters)."
+          }
+        },
+        "required": ["pane"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_pane_done",
+      "description": "Report the result for a pane: clear (nothing wrong), finding (you reported at least one with sbr_finding) or n/a (your role has nothing to check in it). Your status is derived from these calls, so a pane without one is a pane that still looks unchecked. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Pane index, 0-based, as the brief lists it."
+          },
+          "result": {
+            "type": "string",
+            "enum": ["clear", "finding", "n/a"],
+            "description": "The result for this pane."
+          },
+          "note": {
+            "type": "string",
+            "description": "One line for the page (max 400 characters)."
+          }
+        },
+        "required": ["pane", "result"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_finding",
+      "description": "Report one problem you found in one pane: what is wrong, the evidence you saw and the fix you propose. The plugin gives it a stable ledger id and, in a change review, decides whether it is new or a problem an earlier round already found. One call per problem. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Pane index, 0-based, as the brief lists it."
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["BLOCKER", "MAJOR", "MINOR"],
+            "description": "BLOCKER: the storyboard cannot be drawn on as it is. MAJOR: it must change. MINOR: it should change (only a MINOR can be waived by the owner)."
+          },
+          "message": {
+            "type": "string",
+            "description": "What is wrong, in one or two sentences (max 600 characters)."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What you saw that shows it (max 1200 characters)."
+          },
+          "fix": {
+            "type": "string",
+            "description": "The fix you propose (max 600 characters)."
+          },
+          "box": {
+            "type": "array",
+            "description": "Rectangle on the pane as [x, y, w, h] in 0–1 coordinates (0,0 is the top left).",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "map_pin": {
+            "type": "array",
+            "description": "Where it is on the 2D plan, as [x, y] in metres.",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "object_id": {
+            "type": "string",
+            "description": "Id of the environment item it is about."
+          },
+          "wall_id": {
+            "type": "string",
+            "description": "Id of the wall it is about."
+          },
+          "ledger_id": {
+            "type": "string",
+            "description": "The ledger id from your brief, when you can still see a problem an earlier round found. Leave it out and the plugin matches the finding itself."
+          }
+        },
+        "required": ["pane", "severity", "message"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_report",
+      "description": "Send your role's view data for this review — the table the page shows under your name. The shape is in your brief (`report_shape`) and is checked strictly: an error names the exact field. Top-level keys are merged with what you sent before, so you can report in parts. Your part of a review is finished when every pane in scope has a result and your report is in. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "review_id": {
+            "type": "string",
+            "description": "The review. Optional: your own review is the default."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "dialogue",
+              "anatomy",
+              "character",
+              "environment",
+              "shot_grammar",
+              "coverage",
+              "cold_read",
+              "timing_sound",
+              "geospatial",
+              "framing",
+              "inventory"
+            ],
+            "description": "Whose report this is. A reviewer may only send its own; the orchestrator and the findings reviewer may amend another role's (the cold-read comparison rows)."
+          },
+          "data": {
+            "type": "object",
+            "description": "The role's view data, in the shape your brief gave you."
+          }
+        },
+        "required": ["data"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_ledger_update",
+      "description": "Set the status of one findings-ledger entry: open, fixed, resolved-by-evidence (the drawing proves the finding wrong) or needs-decision (only the owner can settle it). For the orchestrator and the findings reviewer. A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run. Optional inside a run's own session."
+          },
+          "ledger_id": {
+            "type": "string",
+            "description": "The entry, e.g. \"SB-F003\" (from sbr_get or a brief)."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["open", "fixed", "resolved-by-evidence", "needs-decision"],
+            "description": "The status to set."
+          },
+          "note": {
+            "type": "string",
+            "description": "Why, in one line (max 400 characters)."
+          }
+        },
+        "required": ["ledger_id", "status"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_env_get",
+      "description": "Read one revision of the environment model: rooms, walls, doors, items, characters, the per-pane character positions and pane cameras, the set states and the inventory reviewer's required list, plus how many computed geometry problems that revision has. Without env_rev you get the revision YOUR review was frozen against, or the draft when you are the environment builder. Calling it as a fresh session registers you as this run's environment builder.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run. Optional inside a run's own session."
+          },
+          "env_rev": {
+            "type": "integer",
+            "description": "Which revision to read. Default: the one your review froze, else the draft."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_env_upsert",
+      "description": "Edit the environment model's DRAFT revision. Units are metres, x east and y SOUTH (as on the plan), z up. Every list is upserted BY ID: an id the model already holds is updated field by field (what you leave out keeps its value), a new id must carry every field without a default, and nothing is ever renamed — `remove` is the only way an entry leaves the model. Openings are GAPS BETWEEN WALL SEGMENTS: split a wall into two segments where a door is, and add the door itself to `doors`. The geometry checks need, for every pane they cover, a camera and the position of each character in it. Nothing is reviewed until sbr_env_commit. For the environment builder; the inventory reviewer may write only `required`.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run. Optional inside a run's own session."
+          },
+          "rooms": {
+            "type": "array",
+            "description": "Rooms, as rectangles on the plan.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable id, e.g. \"A\"."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Name shown on the plan, e.g. \"Airlock A\"."
+                },
+                "x": {
+                  "type": "number",
+                  "description": "West edge, in metres."
+                },
+                "y": {
+                  "type": "number",
+                  "description": "North edge, in metres (y runs south)."
+                },
+                "w": {
+                  "type": "number",
+                  "description": "Width, in metres."
+                },
+                "h": {
+                  "type": "number",
+                  "description": "Depth, in metres."
+                },
+                "level": {
+                  "type": "integer",
+                  "description": "Deck or storey; 0 by default."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "walls": {
+            "type": "array",
+            "description": "Wall segments. An opening is a gap between two segments, so a route through a door is clear without the door being consulted.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable id, e.g. \"W-12\" (several segments may share one id)."
+                },
+                "x1": {
+                  "type": "number",
+                  "description": "One end, x."
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "One end, y."
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "The other end, x."
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "The other end, y."
+                },
+                "height": {
+                  "type": "number",
+                  "description": "Height in metres; 2.6 by default."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "doors": {
+            "type": "array",
+            "description": "Doors, hatches and windows, as the segment of the gap they fill.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable id, e.g. \"D-3\"."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": ["door", "hatch", "window"],
+                  "description": "What it is."
+                },
+                "x1": {
+                  "type": "number",
+                  "description": "One end, x."
+                },
+                "y1": {
+                  "type": "number",
+                  "description": "One end, y."
+                },
+                "x2": {
+                  "type": "number",
+                  "description": "The other end, x."
+                },
+                "y2": {
+                  "type": "number",
+                  "description": "The other end, y."
+                },
+                "statesByPane": {
+                  "type": "object",
+                  "description": "An object keyed by PANE INDEX (as a string), e.g. { \"0\": …, \"1\": … }. The state it is in from that pane on (\"open\", \"closed\")."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "items": {
+            "type": "array",
+            "description": "Set dressing and fixtures: anything the storyboard can get wrong.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable id, e.g. \"HV-03\"."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "What it is, e.g. \"Valve\"."
+                },
+                "room": {
+                  "type": "string",
+                  "description": "Id of the room it stands in; it must be in the model."
+                },
+                "x": {
+                  "type": "number",
+                  "description": "Position, x."
+                },
+                "y": {
+                  "type": "number",
+                  "description": "Position, y."
+                },
+                "w": {
+                  "type": "number",
+                  "description": "Size east-west, in metres."
+                },
+                "d": {
+                  "type": "number",
+                  "description": "Size north-south, in metres."
+                },
+                "h": {
+                  "type": "number",
+                  "description": "Height, in metres."
+                },
+                "rotationDeg": {
+                  "type": "number",
+                  "description": "Rotation on the plan; 0 by default."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "Where it comes from, e.g. \"manuscript p.41\"."
+                },
+                "provisional": {
+                  "type": "boolean",
+                  "description": "True while you are not sure it is there."
+                },
+                "positionsByPane": {
+                  "type": "object",
+                  "description": "An object keyed by PANE INDEX (as a string), e.g. { \"0\": …, \"1\": … }. Where it stands in that pane, as { x, y }, when it is moved during the scene. The object-jump check reads these: a move with no set-state change recorded is a finding."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "characters": {
+            "type": "array",
+            "description": "The characters whose positions the panes place.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable id, e.g. \"mara\"."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Name as the manuscript writes it."
+                },
+                "heightM": {
+                  "type": "number",
+                  "description": "Height in metres; 1.75 by default (it sets the expected shot size)."
+                },
+                "colour": {
+                  "type": "string",
+                  "description": "Colour on the plan, as #rrggbb."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "positions": {
+            "type": "object",
+            "description": "An object keyed by PANE INDEX (as a string), e.g. { \"0\": …, \"1\": … }. Each value is character id → { x, y, facingDeg }: where each character stands in that pane. The 180° line, the routes and the sightlines are computed from these."
+          },
+          "cameras": {
+            "type": "object",
+            "description": "An object keyed by PANE INDEX (as a string), e.g. { \"0\": …, \"1\": … }. Each value is the pane camera: { x, y, z, yawDeg, pitchDeg, fovDeg, aspect }. yawDeg runs from east towards south like the plan's y, pitchDeg is positive looking UP; z 1.5, pitch 0, fov 55 and aspect 1.667 by default. The expected shot size and the in-frame check are computed from these."
+          },
+          "set_states": {
+            "type": "array",
+            "description": "States of the set that change during the scene (a hatch, a light, a valve). A moved item is only motivated when a set state changes value in the same pane.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable id, e.g. \"hatch-d2\"."
+                },
+                "label": {
+                  "type": "string",
+                  "description": "What it is, for the page's state rows."
+                },
+                "valuesByPane": {
+                  "type": "object",
+                  "description": "An object keyed by PANE INDEX (as a string), e.g. { \"0\": …, \"1\": … }. The value it takes from that pane on."
+                },
+                "motivatedBy": {
+                  "type": "string",
+                  "description": "The beat that causes the change."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "required": {
+            "type": "array",
+            "description": "The inventory reviewer's independently derived list of what each room must hold. Only the environment builder and the inventory reviewer may write it.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable id of the required item."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "What it is."
+                },
+                "room": {
+                  "type": "string",
+                  "description": "Id of the room it must be in."
+                },
+                "w": {
+                  "type": "number",
+                  "description": "Expected size east-west."
+                },
+                "d": {
+                  "type": "number",
+                  "description": "Expected size north-south."
+                },
+                "h": {
+                  "type": "number",
+                  "description": "Expected height."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "Where the requirement comes from."
+                }
+              },
+              "required": ["id"],
+              "additionalProperties": false
+            }
+          },
+          "remove": {
+            "type": "object",
+            "description": "Ids to take out of the model, by kind: { rooms, walls, doors, items, characters, set_states, required }. A room that still holds items is refused by name."
+          },
+          "note": {
+            "type": "string",
+            "description": "One line for the page's live status."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_env_commit",
+      "description": "Freeze the draft as a NEW environment revision and record it on the run. The geometry engine runs on it and its answer says what it found, per check. The reviews that start from now on are frozen against this revision and carry its computed findings; a review that is already running keeps the revision it froze, so record a change (with env_touched) when you correct the model during a review. For the environment builder.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run. Optional inside a run's own session."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What this revision changed, in one line."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_geo_checks",
+      "description": "The computed geometry results for a range of panes of your review: the 180° line, routes against walls, sightlines, camera positions, object jumps, the expected shot size and the in-frame check, each with the numbers behind it. Every result that is a problem is ALREADY a computed finding of the review: confirm it against the drawing and report a finding of your own only for what the drawing shows and the model does not. For the geospatial and framing reviewers.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run. Optional inside a run's own session."
+          },
+          "review_id": {
+            "type": "string",
+            "description": "The review. Optional: your own review is the default."
+          },
+          "from": {
+            "type": "integer",
+            "description": "First pane index of the range; 0 by default."
+          },
+          "to": {
+            "type": "integer",
+            "description": "Last pane index of the range; the last pane by default."
+          },
+          "pane": {
+            "type": "integer",
+            "description": "One pane only (the same as from = to = this)."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "routes": {
+    "public": [
+      {
+        "method": "GET",
+        "path": "/plugin-api/v1/storyboarding"
+      }
+    ],
+    "authed": [
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/state"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/run"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/files"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/findings"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/env"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/image"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/start"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/change"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/panes"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/waive"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/cancel"
+      }
+    ]
+  },
+  "ui": {
+    "items": [
+      {
+        "kind": "sidebar",
+        "id": "storyboarding",
+        "label": "Storyboards",
+        "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M7 3v18\"/><path d=\"M3 7.5h4\"/><path d=\"M3 12h18\"/><path d=\"M3 16.5h4\"/><path d=\"M17 3v18\"/><path d=\"M17 7.5h4\"/><path d=\"M17 16.5h4\"/></svg>",
+        "path": "/plugin-api/v1/storyboarding"
+      },
+      {
+        "kind": "folder",
+        "id": "storyboarding",
+        "label": "Storyboards",
+        "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M7 3v18\"/><path d=\"M3 7.5h4\"/><path d=\"M3 12h18\"/><path d=\"M3 16.5h4\"/><path d=\"M17 3v18\"/><path d=\"M17 7.5h4\"/><path d=\"M17 16.5h4\"/></svg>",
+        "path": "/plugin-api/v1/storyboarding"
+      }
+    ]
+  }
+}

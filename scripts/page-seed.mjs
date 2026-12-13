@@ -163,7 +163,9 @@ async function mcp(token, method, params, retry = true) {
 async function tool(token, name, a = {}) {
   const res = await mcp(token, "tools/call", { name, arguments: a });
   if (res.error) throw new Error(`${name}: ${res.error.message}`);
-  const text = (res.result?.content ?? []).map((c) => c.text ?? "").join("");
+  // Core may append messages queued for the session to a tool result (a
+  // second content item, or text after the result): keep the result only.
+  const text = String(res.result?.content?.[0]?.text ?? "").split("[Peckboard] New message")[0];
   let v;
   try {
     v = JSON.parse(text);

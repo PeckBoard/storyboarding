@@ -66,14 +66,35 @@ Cards 1 (skeleton), 2 (flow engine), 3 (environment and geometry) and 4
   `sbr_geo_checks`.
 
 ```bash
-npm install
-./build.sh    # esbuild + extism-js → dist/plugin.wasm
+npm ci        # also bundles the page (prepare)
 npm test      # bundle + vitest
+npm run build # bundle + peck-plugin-build → dist/storyboarding.wasm
 ```
 
-Needs Node 20+ and `extism-js` on `PATH`. `esbuild.js` bundles `page/main.js`
-into `src/generated/pageBundle.ts` (not committed) and then the plugin into
-`dist/index.js`.
+Needs Node 20+ and the `peck-plugin` tool of the Peckboard plugin SDK
+(`PECK_PLUGIN=<path>` or on `PATH`). `scripts/bundle-page.mjs` bundles
+`page/main.js` into `src/generated/pageBundle.ts` (not committed) together
+with its sha256, which the page's Content-Security-Policy pins; the SDK's
+`peck-plugin-build` then builds the component (QuickJS) with the static
+`manifest.json` embedded.
+
+### Capabilities
+
+| Capability             | Why                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------ |
+| `store`                | runs, panes, images, reviews, findings, ledger, environment, reports, the file index |
+| `files-read`           | list the scoped folder (New run file pickers); read pane images in `sbr_set_panes`   |
+| `projects`             | `list_folders`: the folder dropdown and `folder_id` validation                       |
+| `models`               | the model dropdowns of the New run form                                              |
+| `sessions-orchestrate` | create the orchestrator and reviewer sessions, send to them, nudge them, stop them   |
+| `sessions-read`        | the `session.agent.ended` watchdog (the hook's payload)                              |
+| `user-authority`       | the authenticated page routes act for the signed-in user                             |
+
+No `exec` (the orchestrator session runs `pdftoppm` itself), no `files-write`
+(the plugin writes no folder file), no network. `manifest.json`'s `mcp_tools`
+and `routes.authed` are generated from the code:
+`PECK_UPDATE_MANIFEST=1 npm test -- manifest` rewrites them, and
+`test/manifest.test.ts` fails when they drift.
 
 ## Try It on a Scratch Peckboard
 
@@ -84,7 +105,7 @@ dir and HOME inside the checkout, a random high port and
 
 ```bash
 # 1. build, then start the scratch server (leave it running)
-peck-plugins/storyboarding/build.sh
+npm --prefix peck-plugins/storyboarding run build
 node peck-plugins/storyboarding/scripts/scratch-peckboard.mjs
 
 # 2. in another shell: drive the MCP tools end to end
@@ -104,7 +125,7 @@ plugin directory, after `npm run bundle`) serves the built page with its CSP
 in Peckboard's sandbox and answers it from `test/fixtures/airlock.mjs`
 (`?at=change|running|noenv|empty&theme=light|dark`).
 
-`scratch-peckboard.mjs` installs the wasm, approves the plugin, registers a
+`scratch-peckboard.mjs` installs the component, grants it, registers a
 sample story folder (a manuscript, a reference and three pane images) and
 writes `tmp-sb-scratch/info.json` with the base URL, the login, an API token
 and the folder id. Open that base URL in a browser, sign in with the printed
@@ -123,7 +144,7 @@ that the tools are listed and answer (for a registry install). It prints one
 line per check and exits non-zero on a failure.
 
 Never run `scripts/verify.sh`, a workspace `cargo test` or the Peckboard e2e
-suite for this plugin: its checks are `npm test` and `./build.sh`.
+suite for this plugin: its checks are `npm test` and `npm run build`.
 
 ## The Sample Chapter Fixture
 
@@ -156,12 +177,14 @@ and the installed skill in the same commit.
 
 ## Release
 
-Bump `version` in `package.json`, commit, and push a matching tag (`v0.1.0`).
-`.github/workflows/release.yml` tests, builds and attaches `storyboarding.wasm`
-to the GitHub release and prints its sha256 for the registry entry in
-`PeckBoard/plugins`. To check a published release the way a user gets it, start
+Bump `version` in `manifest.json` and `package.json`, commit, and push a
+matching tag (`v1.0.0`). `.github/workflows/release.yml` calls the Peckboard
+plugin SDK's reusable `build-plugin.yml`, which builds `storyboarding.wasm`
+and attaches it to the GitHub release; its sha256 goes into the registry entry
+in `PeckBoard/plugins` (`registry-v2.json`). To check a published release the
+way a user gets it, start
 the scratch server with `SB_FROM_REGISTRY=1` (it installs from the public
-registry instead of copying `dist/plugin.wasm`; the binary must meet the
+registry instead of copying `dist/storyboarding.wasm`; the binary must meet the
 entry's `min_peckboard`, set `SB_BIN`) and run `SB_EXPECT_VERSION=<version>
 node peck-plugins/storyboarding/scripts/mcp-smoke.mjs <info.json>
 --status-only`.
@@ -170,7 +193,7 @@ node peck-plugins/storyboarding/scripts/mcp-smoke.mjs <info.json>
 
 | File | Role |
 | --- | --- |
-| `src/manifest.ts` | Identity, hooks, permissions, sidebar entry, routes, tool schemas |
+| `manifest.json` | Identity, capabilities, hooks, sidebar and folder entries, routes, tool schemas (static; tools and routes generated from the code) |
 | `src/lib.ts` | Hook and tool dispatch |
 | `src/state.ts` | `GET state`, `GET run`, `GET findings`, `GET env`, `GET image` |
 | `src/userActions.ts` | The owner's page actions: record change, adjust pane boxes, waive |
@@ -189,10 +212,11 @@ node peck-plugins/storyboarding/scripts/mcp-smoke.mjs <info.json>
 | `src/store.ts` | Document layout, size checks, the image chunk store, activity, session index |
 | `src/prompt.ts` | The orchestrator's prompt, the flow's messages and the reviewer briefs |
 | `src/types.ts` | Roles, statuses, phases, limits, document types |
-| `src/host.ts` | Host-function FFI (keep in sync with `src/index.d.ts`) |
+| `src/host.ts` | Host functions through the component SDK (`hostCall`) |
 | `src/page.ts` | The page shell and its Content-Security-Policy |
 | `page/` | The page (bundled into the wasm): `main.js` bridge and routes, `run.js` run screen, `lenses.js` reviewer views, `map2d.js` plan, `geo.js` geometry and 3D renderer, `forms.js` dropdowns and forms, `images.js`, `style.js` |
-| `test/` | vitest: scaffold, FFI, store, rules, flow, schemas, images, tools, page routes, geometry, environment tools, page (on `test/fixtures/airlock.mjs`) |
-Every `hostCall("peckboard_*")` must also be declared in `src/index.d.ts`, or
-it fails at runtime with "not a function" while vitest passes;
-`test/ffi.test.ts` guards both directions.
+| `test/` | vitest: manifest, component (`handle` over fake host functions, denials), scaffold, store, rules, flow, schemas, images, tools, page routes, geometry, environment tools, page (on `test/fixtures/airlock.mjs`) |
+
+Every `hostCall("peckboard_*")` needs its capability in `manifest.json`, or
+it fails at runtime with "not available" while vitest passes;
+`test/manifest.test.ts` guards it.
