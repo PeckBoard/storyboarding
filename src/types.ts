@@ -209,6 +209,9 @@ export const LIMITS = {
   /// Computed geometry results cached per environment revision.
   geoChecks: 4000,
   idleEnds: 2,
+  /// Nudges a reviewer gets for turns that DID make progress but ended with
+  /// its part unfinished and no report; the next such turn fails the role.
+  roleNudges: 3,
 } as const;
 
 export const DEFAULT_BATCH_WINDOW_SEC = 60;
@@ -299,6 +302,10 @@ export interface SessionIndex {
   /// Silent turns of a session that has no review state of its own (the
   /// environment builder, the findings reviewer); the watchdog's counter.
   idle_ends?: number;
+  /// Accepted tool calls of such a session and their count when its last
+  /// turn ended: a turn that moved it on is not a silent turn.
+  progress_seq?: number;
+  seq_at_last_end?: number;
 }
 
 /// `img/<sha>`: the header of a chunked image.
@@ -371,6 +378,9 @@ export interface RoleState {
   progress_seq: number;
   seq_at_last_end: number;
   idle_ends: number;
+  /// Nudges sent after a turn that made progress but left the role
+  /// unfinished with no report (LIMITS.roleNudges caps them).
+  nudges?: number;
   briefed_at: string | null;
   finished_at: string | null;
 }

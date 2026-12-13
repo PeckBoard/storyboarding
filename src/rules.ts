@@ -128,6 +128,10 @@ export interface ReconcileInput {
   /// Roles that finished with a usable result. A role the watchdog failed
   /// proves nothing, so its entries are never called fixed.
   rolesDone: string[];
+  /// Role → panes in scope that role finished without a result for (its
+  /// session ended its turn after its report). An entry of that role on one
+  /// of those panes is not called fixed either.
+  unchecked?: Record<string, number[]>;
   /// The review being reconciled: an entry this review itself opened is new,
   /// not still open from an earlier round.
   reviewId: string;
@@ -148,6 +152,7 @@ export function reconcile(input: ReconcileInput): { fixed: string[]; still: stri
     }
     if (isLedgerSettled(e.status)) continue;
     if (!inScope.has(e.pane) || !done.has(e.role)) continue;
+    if ((input.unchecked?.[e.role] ?? []).includes(e.pane)) continue;
     fixed.push(e.id);
   }
   return { fixed, still };

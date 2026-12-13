@@ -24,10 +24,12 @@ describe("sbr_pane_image", () => {
     expect(out.width).toBe(1);
     expect(out.height).toBe(1);
 
-    // Looking at a pane is work: the page follows the reviewer.
+    // Looking at a pane moves the page's live line, but it is not a pane
+    // result and never marks the pane `checking` (card 5d), nor is it
+    // progress for the watchdog.
     const review = getReview(seeded.runId, seeded.reviewId)!;
     expect(review.roles.anatomy.current_pane).toBe(2);
-    expect(review.roles.anatomy.panes["2"]).toBe("checking");
+    expect(review.roles.anatomy.panes["2"]).toBe("pending");
     expect(review.roles.anatomy.activity).toContain(seeded.labels[2]);
   });
 

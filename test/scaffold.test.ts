@@ -29,7 +29,7 @@ describe("manifest", () => {
     expect(m.name).toBe("Storyboards");
     expect(m.name).toBe(PLUGIN_NAME);
     expect(m.version).toBe(version);
-    expect(m.version).toBe("0.1.0");
+    expect(m.version).toBe("0.1.1");
     expect(m.description.length).toBeGreaterThan(20);
     expect(m.repository).toBe("https://github.com/PeckBoard/storyboarding");
   });

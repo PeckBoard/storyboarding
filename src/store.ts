@@ -288,6 +288,8 @@ export function getSessionIndex(sessionId: string): SessionIndex | null {
     review_id: typeof v.review_id === "string" && v.review_id ? v.review_id : null,
     role: v.role as Role,
     idle_ends: Number(v.idle_ends) || 0,
+    progress_seq: Number(v.progress_seq) || 0,
+    seq_at_last_end: Number(v.seq_at_last_end) || 0,
   };
 }
 
@@ -299,13 +301,14 @@ export function deleteSessionIndex(sessionId: string): void {
   storeDelete(SESSION_INDEX, sessionId);
 }
 
-/// Reset the silent-turn count of a session that has no review state of its
-/// own (the environment builder, the findings reviewer): called when one of
-/// its tool calls is accepted, so the watchdog starts again from zero.
+/// Count an accepted tool call of a session that has no review state of its
+/// own (the environment builder, the findings reviewer) and reset its
+/// silent-turn count, so the watchdog can tell a working turn from a silent
+/// one.
 export function clearSessionIdle(sessionId: string): void {
   const entry = getSessionIndex(sessionId);
-  if (!entry || !entry.idle_ends) return;
-  putSessionIndex(sessionId, { ...entry, idle_ends: 0 });
+  if (!entry) return;
+  putSessionIndex(sessionId, { ...entry, idle_ends: 0, progress_seq: (Number(entry.progress_seq) || 0) + 1 });
 }
 
 // ── Panes ───────────────────────────────────────────────────────────────────

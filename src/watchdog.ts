@@ -11,10 +11,19 @@
 
 import { orchestrateSend } from "./host";
 import { failRun } from "./runs";
-import { finishReviewIfDone, failRole, tick } from "./flow";
+import {
+  finishReviewIfDone,
+  failRole,
+  finishWithReport,
+  panesWithoutResult,
+  releaseChecking,
+  settleRole,
+  tick,
+} from "./flow";
 import { nudgeMessage, roleNudgeMessage } from "./prompt";
 import {
   appendActivity,
+  getPanes,
   getReview,
   getRun,
   getSessionIndex,
@@ -24,7 +33,7 @@ import {
   putRun,
   putSessionIndex,
 } from "./store";
-import { type Review, type Run, LIMITS, isLive } from "./types";
+import { type Review, type RoleState, type Run, LIMITS, isLive } from "./types";
 import { errMsg } from "./verdict";
 
 function str(v: unknown): string {
@@ -115,8 +124,19 @@ function orchestratorEnded(run: Run, sid: string, payload: any): Record<string, 
   }
   return { ok: true, nudged: true };
 }
-
-// ── A reviewer ──────────────────────────────────────────────────────────────
+// ── A reviewer ────────────────────────────────────────────────────────────────────────
+// A reviewer's turn end is the moment to look at its AUTHORITATIVE state,
+// because nothing else will wake it (card 5d): a role that stayed `live`
+// after its session ended its turn held two reviews open on the released
+// plugin. So, in order:
+//   1. it is not looking at anything now: release `checking` panes
+//      (`releaseChecking`) and settle it — a role whose only gap was a stale
+//      `checking` pane finishes here;
+//   2. a role that has filed its report finishes with what it reported
+//      (`finishWithReport`), its unchecked panes proving nothing;
+//   3. otherwise it is unfinished: a turn with no accepted call is a silent
+//      turn (one nudge, then fail); a turn that did make progress gets a
+//      nudge naming what is missing, at most LIMITS.roleNudges times.
 
 function reviewerEnded(
   run: Run,
@@ -132,16 +152,50 @@ function reviewerEnded(
   if (role.status !== "queued" && role.status !== "live") return { ok: true, status: role.status };
 
   const seq = Number(role.progress_seq) || 0;
-  const last = Number(role.seq_at_last_end) || 0;
-  if (seq !== last) {
-    role.seq_at_last_end = seq;
-    role.idle_ends = 0;
+  const progressed = seq !== (Number(role.seq_at_last_end) || 0);
+  role.seq_at_last_end = seq;
+  const how = howEnded(payload);
+
+  releaseChecking(review, role);
+  settleRole(review, role);
+  if (role.status === "clear" || role.status === "findings") {
     putReview(review);
-    return { ok: true, progress: true };
+    finishReviewIfDone(run, review);
+    return { ok: true, finished: role.status };
+  }
+  if (role.reports >= 1) {
+    const missing = finishWithReport(review, role);
+    putReview(review);
+    if (missing.length) {
+      appendActivity(
+        run.id,
+        `${roleId} ended its turn after its report with ${missing.length} pane` +
+          `${missing.length === 1 ? "" : "s"} in scope unchecked; it finished with what it reported`,
+        "info",
+      );
+    }
+    finishReviewIfDone(run, review);
+    return { ok: true, finished: role.status, unchecked: missing };
+  }
+
+  const missingPanes = paneLabelsOf(run, review, panesWithoutResult(review, role));
+  if (progressed) {
+    role.idle_ends = 0;
+    role.nudges = (Number(role.nudges) || 0) + 1;
+    if (role.nudges > LIMITS.roleNudges) {
+      failRole(
+        run,
+        review,
+        role,
+        `its session ended ${role.nudges} turns without finishing its part or sending sbr_report (last turn ${how})`,
+      );
+      finishReviewIfDone(run, review);
+      return { ok: true, failed: true };
+    }
+    return nudgeRole(run, review, role, how, { panes: missingPanes, progressed: true });
   }
 
   role.idle_ends = (Number(role.idle_ends) || 0) + 1;
-  const how = howEnded(payload);
   if (role.idle_ends >= LIMITS.idleEnds) {
     failRole(
       run,
@@ -154,11 +208,34 @@ function reviewerEnded(
     finishReviewIfDone(run, review);
     return { ok: true, failed: true };
   }
-  role.activity = "Nudged: its turn ended without a report";
+  return nudgeRole(run, review, role, how, role.briefed_at ? { panes: missingPanes, progressed: false } : undefined);
+}
+
+function paneLabelsOf(run: Run, review: Review, indexes: number[]): string[] {
+  const panes = getPanes(run.id, review.sb_rev);
+  return indexes.map((i) => `${i} (${panes[i]?.label ?? `pane ${i}`})`);
+}
+
+function nudgeRole(
+  run: Run,
+  review: Review,
+  role: RoleState,
+  how: string,
+  missing?: { panes: string[]; progressed: boolean },
+): Record<string, unknown> {
+  role.activity = missing?.progressed
+    ? "Nudged: its turn ended before its part was finished"
+    : "Nudged: its turn ended without a report";
   putReview(review);
-  appendActivity(run.id, `Watchdog: ${roleId} ended a turn (${how}) without progress; nudged it`, "info");
+  appendActivity(
+    run.id,
+    `Watchdog: ${role.role} ended a turn (${how}) ` +
+      (missing?.progressed ? "with its part unfinished" : "without progress") +
+      "; nudged it",
+    "info",
+  );
   try {
-    orchestrateSend(sid, roleNudgeMessage(review, roleId));
+    orchestrateSend(role.session_id ?? "", roleNudgeMessage(review, role.role, missing));
   } catch (e) {
     failRole(run, review, role, `its session could not be resumed: ${errMsg(e)}`);
     finishReviewIfDone(run, review);
@@ -168,14 +245,23 @@ function reviewerEnded(
 }
 
 // ── The environment builder and the findings reviewer ───────────────────────
-// Neither holds a review open, so a silent turn is nudged once and then left
-// alone: the orchestrator is told through the activity log and can spawn a
-// fresh one. The count lives on the session's own index entry.
+// Neither holds a review open, so a turn that made progress (an accepted
+// sbr_* call since its last turn end) is taken as the job done and left
+// alone, and a SILENT turn is nudged once and then left alone: the
+// orchestrator is told through the activity log and can spawn a fresh one.
+// The counters live on the session's own index entry. (Card 5c: the findings
+// reviewer was told it "stopped without finishing" right after writing its
+// ledger updates, because every turn end counted as silent.)
 
 function helperEnded(run: Run, sid: string, roleId: string, payload: any): Record<string, unknown> {
   const entry = getSessionIndex(sid);
   if (!entry) return { ok: true };
-  const idle = (Number((entry as { idle_ends?: number }).idle_ends) || 0) + 1;
+  const seq = Number(entry.progress_seq) || 0;
+  if (seq !== (Number(entry.seq_at_last_end) || 0)) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    return { ok: true, progress: true };
+  }
+  const idle = (Number(entry.idle_ends) || 0) + 1;
   putSessionIndex(sid, { ...entry, idle_ends: idle });
   const how = howEnded(payload);
   if (idle > LIMITS.idleEnds) return { ok: true, given_up: true };

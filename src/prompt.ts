@@ -152,12 +152,28 @@ export function nudgeMessage(run: Run): string {
   );
 }
 
-export function roleNudgeMessage(review: Review, role: string): string {
+export function roleNudgeMessage(
+  review: Review,
+  role: string,
+  missing?: { panes: string[]; progressed: boolean },
+): string {
+  const left = missing?.panes.length
+    ? ` Still without a result: ${missing.panes.join(", ")}; and no sbr_report yet.`
+    : missing
+      ? " Every pane in scope has a result, but there is no sbr_report yet."
+      : "";
+  const opening = missing?.progressed
+    ? `Storyboarding review ${review.id}: your turn ended before your part was finished.${left} `
+    : `Storyboarding review ${review.id}: your last turn ended without calling any sbr_* tool ` +
+      `(looking at a pane with sbr_pane_image does not count).${left} `;
   return (
-    `Storyboarding review ${review.id}: your last turn ended without calling any sbr_* tool. ` +
+    opening +
     `Call sbr_brief({ review_id: "${review.id}", role: "${role}" }) if you have not yet, then check ` +
     "each pane in scope (sbr_pane_start / sbr_pane_done), report what you find with sbr_finding, " +
-    "and finish with sbr_report. Another silent turn ends your part of this review."
+    "and finish with sbr_report. " +
+    (missing?.progressed
+      ? "Ending turns without finishing ends your part of this review."
+      : "Another silent turn ends your part of this review.")
   );
 }
 

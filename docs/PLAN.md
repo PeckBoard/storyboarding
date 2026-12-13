@@ -215,7 +215,7 @@ These answer the questions the summary above leaves open. The code is `src/flow.
 
 - **A session registers itself.** A reviewer's first `sbr_brief({ review_id, role })` writes its `session_index` entry; a findings reviewer's first `sbr_ledger_update({ run_id, … })` writes one with role `findings_reviewer`. From that call on the session is a run session and is refused `sbr_start` and `sbr_cancel`, so runs never recurse. A second session cannot take a role another session already holds in the same review, and a session cannot change role.
 - **The orchestrator's watchdog only counts turns it was meant to act in.** It ends its turns on purpose while the reviewers work, so a silent turn is ignored (and the counter reset) whenever a review is batching or running. When the run IS waiting for it — no panes yet, or a review finished and the findings or the fixes are its move — one silent turn earns a nudge and the second fails the run.
-- **A reviewer gets one nudge, then its role is failed** (`failed`), which does not hold the review open: the review finishes without it and its ledger entries are not called fixed. The environment builder and the findings reviewer get one nudge and are then left alone with an activity line, because neither holds a review open.
+- **A reviewer gets one nudge, then its role is failed** (`failed`), which does not hold the review open: the review finishes without it and its ledger entries are not called fixed. The environment builder and the findings reviewer get one nudge and are then left alone with an activity line, because neither holds a review open. Card 5d refined what a reviewer's turn end does (A Turn End Settles the Role) and what counts as a helper's silent turn.
 - **`sbr_report` may be amended.** A reviewer reports only its own role; the orchestrator and the findings reviewer may pass `role` to amend another role's report (the cold-read comparison rows), which does not count as that role's own report.
 
 ## MCP Tools
@@ -246,7 +246,7 @@ The first real-model run (card 5, 2026-12-12) found that **no reviewer could see
 - **Who.** Any session with a `session_index` entry — reviewers, the orchestrator, the environment builder, the findings reviewer. Everyone else is refused by name.
 - **Which revision.** A reviewer sees the revision ITS review froze; every other run session sees the run's latest.
 - **`page: true`** answers with the whole page image the pane is drawn on, and its rectangle on that page, for a pane registered as a box on a page. A pane with no image of its own says so and names the call to make instead, and the other way round.
-- **It counts as work**: the call sets the reviewer's current pane and `checking`, so the page follows a reviewer that is looking rather than reporting.
+- **It is not a pane result** (changed in card 5d): the call moves the page's live line ("Looking at S4-04", or "Comparing with S4-02" for a pane outside the review's scope) and sets the current pane only for a pane IN scope. It never sets or leaves a pane `checking`, and it is not progress for the watchdog. The released v0.1.0 set `checking` on whatever pane was read, so an out-of-scope comparison read held a role open for good.
 - **Intake of page images** therefore goes in two calls: register each page once as a pane with `box [0, 0, 1, 1]`, look at it with `sbr_pane_image({ pane, page: true })`, then call `sbr_set_panes` again with the real panes and boxes — the second call makes the revision the review freezes.
 - The reviewer instructions, the orchestrator's system prompt and the `storyboard-review` skill all say this; `test/paneImage.test.ts` covers the answer, the refusals and the two directions of the page/pane error.
 
@@ -379,3 +379,26 @@ Four defects the run found, all fixed and covered by tests:
 4. **`scripts/mcp-smoke.mjs` read a tool result as an error on core 0.1.190**, which appends a queued-message text block to a tool result; it now takes the first block that parses as JSON.
 
 Not shown by the run: the findings reviewer, the final review and the close (the run was cancelled after the change review, with 137 ledger entries open), and the page-image intake path. Both are covered by `scripts/mcp-smoke.mjs` and the unit tests only.
+
+### Card 5c Watchdog Decision (2026-12-13)
+
+The reviewer watchdog needs to recover an incomplete role when its session has ended, even when the last turn made progress. In the earlier run `sbmxl1jhis03am6lt`, the environment reviewer ended its 54-second turn at 23:32:45 after filing a report. The change scope was pane indexes 3–7. At event 19 the reviewer opened index 2 as a comparison, and the plugin changed that out-of-scope pane to `checking`. The final pane result said there were no panes left in scope while returning role status `live`. That role stayed live until the owner cancelled at 23:44:56. In run `sbmxl375l8118nrwp`, all eleven roles finished Round 1 and Change Review 1 with usable results and no forced stop.
+
+Keep comparison image reads available and limit pane progress mutations and completion checks to the frozen review scope. On turn end, check the authoritative pane and report state. If the role remains incomplete, give it a targeted nudge naming the missing results and fail it if recovery makes no progress. Add a separate inactivity deadline to cover a provider turn that never ends. The deadline needs to work when the Storyboards page is closed. A timed-out role must leave its ledger entries open and remain ineligible to clear the final review. Keep the released watchdog in place for this run so the evidence reflects the published artifact.
+
+The helper watchdog also logged that the findings reviewer stopped without finishing after it had written ledger updates and all twelve cold-read comparison rows. Helper progress and completion need to be checked before the watchdog sends that message.
+
+The published artifact reproduced the scope bug on Change Review 15 of `sbmxl375l8118nrwp` (`rvmxl63ze01e2tioc`). Shot Grammar session `e94f0e4a-2e0a-46ba-932a-cba69a843a77` opened excluded index 6 at event 35, filed one report, and ended its turn at event 77. The role remained live with only out-of-scope pane 6 checking. A later verified overlapping change used the normal supersede workflow so this incomplete role could no longer hold the run.
+
+### A Turn End Settles the Role (Card 5d, v0.1.1)
+
+The two stuck roles above are fixed in v0.1.1 (`src/sessionTools.ts` `toolPaneImage`, `src/flow.ts` `settleRole` / `releaseChecking` / `finishWithReport`, `src/watchdog.ts` `reviewerEnded` / `helperEnded`, `src/rules.ts` `reconcile`; `test/stuckChecking.test.ts` reproduces both cases).
+
+- **An image read never touches a pane's state** (Pane Images, above). Only `sbr_pane_start` sets `checking`, only for a pane in scope.
+- **Only the panes in scope decide a role.** `settleRole` counts the panes of `review.scope` without a result; a pane outside the scope never holds a role open, whatever state an older plugin left on it.
+- **A reviewer's turn end reads the authoritative state**, because nothing else will wake its session:
+  1. The session is not looking at anything now: a pane outside the scope goes back to `n/a`, a pane in scope still `checking` (started, no result) goes back to `pending`, and the current pane is cleared. The role is then settled, so a role whose only gap was a stale `checking` pane finishes here.
+  2. **A role that has filed its report finishes with what it reported** (`clear` or `findings`). Panes in scope it left without a result stay `pending` and an activity line says how many; `reconcile` is handed those panes (`unchecked`) and never calls an entry of that role on one of them `fixed`. So "fixed is claimed only for a role that finished with a usable result" now holds per pane.
+  3. Otherwise the role is unfinished with no report. A turn with **no accepted call** (`sbr_pane_image` reads do not count) is a **silent turn**: one nudge, then `failed`. A turn that made progress but did not finish gets a nudge that names the panes still without a result; after `LIMITS.roleNudges` (3) such nudges the next one fails the role, so a reviewer that keeps ending turns cannot hold a review open for ever.
+- **Helper progress.** The environment builder's and the findings reviewer's `session_index` entries now carry `progress_seq` / `seq_at_last_end`; an accepted call bumps `progress_seq` (registration counts as one). A helper turn that moved on is left alone; only a silent one is nudged, then given up on. That is what told the card 5c findings reviewer it had "stopped without finishing" right after its ledger updates.
+- **Not done in v0.1.1:** the separate inactivity deadline for a provider turn that never ends (above). A role whose session never ends its turn is still only caught by the owner or a supersede.

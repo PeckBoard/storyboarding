@@ -82,7 +82,7 @@ function envCaller(
   tick(first);
   const run = requireRun(first.id);
   if (!entry) {
-    putSessionIndex(sid, { run_id: run.id, review_id: null, role: "environment_builder" });
+    putSessionIndex(sid, { run_id: run.id, review_id: null, role: "environment_builder", progress_seq: 1 });
     entry = getSessionIndex(sid)!;
     run.env_session_id = sid;
     run.updated_at = nowIso();

@@ -490,12 +490,15 @@ export function waiveLedgerEntry(run: Run, id: string, by: string, note: string)
 /// a role that has just reported one must not still read `clear`.
 export function settleRole(review: Review, role: RoleState): void {
   if (role.status === "failed" || role.status === "stopped") return;
-  const pending = Object.entries(role.panes).filter(([, st]) => st === "pending" || st === "checking");
-  if (pending.length || role.reports < 1) return;
-  if (pending.length || role.reports < 1) return;
+  // Only the panes in scope decide it: a pane outside the scope is never this
+  // review's work, whatever state an older plugin left on it. A role that has
+  // already finished (the watchdog may finish one at its turn end with panes
+  // unchecked, `finishWithReport`) is only re-derived.
+  const finished = role.status === "clear" || role.status === "findings";
+  if (!finished && (panesWithoutResult(review, role).length || role.reports < 1)) return;
   role.status = role.findings > 0 ? "findings" : "clear";
   role.current_pane = null;
-  role.finished_at = nowIso();
+  role.finished_at = role.finished_at ?? nowIso();
   role.activity =
     role.findings > 0
       ? `Reported ${role.findings} finding${role.findings === 1 ? "" : "s"}`
@@ -504,6 +507,49 @@ export function settleRole(review: Review, role: RoleState): void {
         : "Clear on the panes in scope";
 }
 
+/// The panes in the review's scope this role has not given a result yet.
+export function panesWithoutResult(review: Review, role: RoleState): number[] {
+  return review.scope.filter((i) => {
+    const st = role.panes[String(i)];
+    return st === undefined || st === "pending" || st === "checking";
+  });
+}
+
+/// The role's session has ended its turn, so it is not looking at anything
+/// now. A pane outside the scope goes back to `n/a` (the released plugin let
+/// an image read mark one `checking`, which held the role open for good), a
+/// pane in scope still `checking` goes back to `pending` (started, never
+/// given a result), and the role has no current pane.
+export function releaseChecking(review: Review, role: RoleState): void {
+  const scope = new Set(review.scope);
+  for (const [key, st] of Object.entries(role.panes)) {
+    if (!scope.has(Number(key))) {
+      if (st !== "n/a") role.panes[key] = "n/a";
+    } else if (st === "checking") {
+      role.panes[key] = "pending";
+    }
+  }
+  role.current_pane = null;
+}
+
+/// A role whose session has ended its turn AFTER filing its report finishes
+/// with what it reported. Panes in scope it left without a result stay
+/// `pending`, and `finishReviewIfDone` never calls an entry on one of those
+/// panes fixed on this role's word (`reconcile`, `unchecked`).
+export function finishWithReport(review: Review, role: RoleState): number[] {
+  const missing = panesWithoutResult(review, role);
+  role.status = role.findings > 0 ? "findings" : "clear";
+  role.current_pane = null;
+  role.finished_at = nowIso();
+  role.activity = clip(
+    (role.findings > 0
+      ? `Reported ${role.findings} finding${role.findings === 1 ? "" : "s"}`
+      : "Reported no findings") +
+      (missing.length ? `; ended its turn with ${missing.length} pane${missing.length === 1 ? "" : "s"} unchecked` : ""),
+    LIMITS.activityLine,
+  );
+  return missing;
+}
 /// Mark a role failed (the watchdog gave up on it). Its result is not trusted,
 /// so its ledger entries are never called fixed by this review.
 export function failRole(run: Run, review: Review, role: RoleState, why: string): void {
@@ -526,6 +572,14 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   const entries = Object.values(ledger.entries);
   const found = getFindings(run.id, review.id).map((f) => f.ledger_id);
   const done = rolesWithResult(roles);
+  // Panes a finished role never gave a result (it ended its turn after its
+  // report, `finishWithReport`): its word proves nothing about those.
+  const unchecked: Record<string, number[]> = {};
+  for (const r of roles) {
+    if (!done.includes(r.role)) continue;
+    const missing = panesWithoutResult(review, r);
+    if (missing.length) unchecked[r.role] = missing;
+  }
 
   if (review.kind !== "full") {
     const { fixed, still } = reconcile({
@@ -533,6 +587,7 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
       found,
       scope: review.scope,
       rolesDone: done,
+      unchecked,
       reviewId: review.id,
     });
     for (const id of fixed) {

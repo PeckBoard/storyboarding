@@ -853,7 +853,7 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
 
   // A fresh findings reviewer registers itself here, so it is from now on
   // refused the run-control tools like every other run session.
-  if (!entry) putSessionIndex(sid, { run_id: fresh.id, review_id: null, role: "findings_reviewer" });
+  if (!entry) putSessionIndex(sid, { run_id: fresh.id, review_id: null, role: "findings_reviewer", progress_seq: 1 });
   else clearSessionIdle(sid);
   const by = entry ? `the ${entry.role}` : "the findings reviewer";
   const updated = setLedgerStatus(fresh, ledgerId, status, by, note);
@@ -927,14 +927,21 @@ export function toolPaneImage(args: any, context: any): unknown {
   }
   const img = readImage(sha);
   if (!img) throw new Error(`image ${sha} of pane ${pane} (${p.label}) is not stored`);
-  // Reading a pane is work: the page's live line follows the reviewer.
-  if (review && entry.role) {
+  // Reading a pane is NOT a pane result and never changes a pane's state: a
+  // reviewer opens neighbouring, out-of-scope panes to compare, and the card
+  // 5 runs showed an image read leaving such a pane `checking` holds the role
+  // open for good. It only moves the page's live line, and only follows the
+  // reviewer onto a pane in its scope. It is not progress for the watchdog
+  // either: a turn that only looked is a silent turn.
+  if (review && review.status === "running" && entry.role) {
     const state = review.roles[entry.role as ReviewerRole];
     if (state && !isRoleDone(state.status)) {
-      state.current_pane = pane;
-      if (state.panes[String(pane)] !== "finding") state.panes[String(pane)] = "checking";
-      state.activity = clip(`Looking at ${p.label}${wantPage ? " (page image)" : ""}`, LIMITS.activityLine);
-      bumpRoleProgress(state);
+      const inScope = review.scope.includes(pane);
+      if (inScope) state.current_pane = pane;
+      state.activity = clip(
+        `${inScope ? "Looking at" : "Comparing with"} ${p.label}${wantPage ? " (page image)" : ""}`,
+        LIMITS.activityLine,
+      );
       putReview(review);
     }
   }
