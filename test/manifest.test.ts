@@ -95,7 +95,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.0.0");
+    expect(manifest.version).toBe("1.0.1");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -116,8 +116,11 @@ describe("manifest.json", () => {
       expect(CAPABILITY[fn], `no capability mapping for ${fn}`).toBeDefined();
       needed.add(CAPABILITY[fn]);
     }
-    // `session.agent.ended` needs `sessions-read` (its payload); the authed
-    // page routes act for the signed-in user (`user-authority`).
+    // `session.agent.ended` needs `sessions-read` (its payload) but the code
+    // calls none of its functions, so it is `hooks_only`; the authed page
+    // routes act for the signed-in user (`user-authority`).
+    expect(needed.has("sessions-read")).toBe(false);
+    expect(manifest.hooks_only).toEqual(["sessions-read"]);
     needed.add("sessions-read");
     needed.add("user-authority");
     expect([...manifest.capabilities].sort()).toEqual([...needed].sort());

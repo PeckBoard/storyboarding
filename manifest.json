@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Storyboarding: review a storyboard against its manuscript. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size); changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -13,6 +13,7 @@
     "sessions-read",
     "user-authority"
   ],
+  "hooks_only": ["sessions-read"],
   "hooks": [
     "mcp.tool.invoke",
     "http.request.before",
