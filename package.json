@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "peckboard-plugin-sdk": "https://github.com/PeckBoard/peckboard/releases/download/plugin-sdk-v1.0.0-rc.2/peckboard-plugin-sdk.tgz"
+    "peckboard-plugin-sdk": "https://github.com/PeckBoard/peckboard/releases/download/plugin-sdk-v1.0.0-rc.3/peckboard-plugin-sdk.tgz"
   },
   "devDependencies": {
     "esbuild": "^0.23.1",
