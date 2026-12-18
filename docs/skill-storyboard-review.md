@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v1.4.0, installed with `skill_update`). The skill body below and the
+> (v1.5.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -66,8 +66,79 @@ environment builder, the findings reviewer — is refused `sbr_start` and
 `sbr_cancel`, so runs never recurse. A reviewer also cannot change the
 storyboard, the manuscript or the model.
 
-## Intake
+## Write Mode
 
+When there is a chapter but no storyboard yet, start the run in write mode and
+the plugin draws the storyboard first, then reviews it exactly as above:
+
+```text
+sbr_start({ folder_id, title, mode: "write", source, artist_model, references, model, settings })
+```
+
+- **source**: exactly one of `{ path }` (folder-relative `pdf`, `docx`, `odt`,
+  `md`, `txt`, `html` or `epub`) or `{ url }` (`http`/`https`, no credentials
+  in it). Do not pass `manuscript` or `storyboard_source`; the plugin sets
+  them to `.storyboards/<run id>/manuscript.md` and `.storyboards/<run id>/panes/`.
+- **artist_model**: a `codex:` or `grok:` model with native image generation.
+- **references**: the character sheets matter most here — the artist draws
+  every character from them (name each sheet after its character id, e.g.
+  `refs/mara-sheet.png` for cast `MARA`, so each pane brief can point at it).
+- **Before you start**: the artist converts every image with `magick`,
+  `convert` or `ffmpeg` through `run_command`, and the orchestrator runs
+  `mkdir` and `sh` once. Plugin-created sessions are ordinary chat sessions
+  whose commands wait for your approval, so approve the converter **'always'**
+  the first time it asks (or allowlist it beforehand) — otherwise every pane
+  waits on you.
+
+The orchestrator then works through extra phases before the review:
+
+1. **Ingest**: creates `.storyboards/<run id>/panes/`, probes once which
+   converter exists (`sh -c 'for t in magick convert ffmpeg; do command -v
+   "$t"; done; true'` — one `command -v` per tool, since dash stops at the
+   first miss; the first one printed is the converter), extracts the text
+   (`parse_web` / `fetch_url` for a URL,
+   `pdftotext -layout` for a PDF, `pandoc -t gfm` for a document, a copy for
+   `md`/`txt`), cleans it without rewriting a word, writes `manuscript.md` and
+   calls `sbr_manuscript_set`.
+2. **Plan**: writes the shot plan — one beat per pane, every manuscript line
+   covered, dialogue attributed verbatim, an establishing shot per new
+   location, the 180° rule kept, varied shot sizes, image prompts that spell
+   out the in-world text the story or style notes need ("chest patch reads
+   'M'") — and calls `sbr_shot_plan_set`. Room and camera are left null: the
+   plugin derives them per pane from the committed environment model (the
+   camera's room, else the cast's).
+3. **Environment**: a builder session builds the model with the `sbr_env_*`
+   tools from the manuscript and the shot plan, one camera per pane;
+   `sbr_env_get` lists the shot plan's rows as its panes until they are drawn.
+4. **Draw**: `sbr_draw_start({ run_id, converter })` creates the **artist**
+   session. It draws one pane per turn (greyscale storyboard line art unless
+   the style notes ask for colour, 16:9; no speech balloons, captions, pane
+   labels or header bands — the dialogue lives in the shot plan and the page
+   shows the labels — but signs, name patches and labels the story needs are
+   drawn), converts it to a JPEG of at most 1 MiB under
+   `.storyboards/<run id>/panes/` (with only the converter the probe found;
+   with none found, `magick` → `convert` → `ffmpeg`) and reports
+   it with `sbr_pane_drawn`. Each brief names the first pane each character
+   was drawn in as their canonical look. After the last pane the plugin
+   registers the panes and starts round 1 by itself.
+   If the artist ends three turns in a row without handing a pane in, the run
+   pauses as `needs-owner` ("The artist has not handed in …"): open the
+   artist's session — it is most likely waiting for a command approval —
+   approve it ('always'), and the run picks itself back up when the pane is
+   handed in.
+
+In write mode the reviewers check dialogue, coverage and timing against the
+shot plan (their brief carries each pane's beat, action and dialogue), not
+against text in the image: a missing speech balloon is not a finding, and
+neither is a missing pane label or header band (the plugin renders those).
+
+From round 1 on, the review, ledger, round cap and closing rules are the same.
+The one difference: a pane whose art must change goes back to the artist with
+`sbr_redraw({ run_id, pane_ids, notes })` instead of to the owner, and the
+plugin records the change itself once every listed pane is redrawn — do not
+also call `sbr_submit_change` or `sbr_set_panes` for it.
+
+## Intake
 The orchestrator registers the panes with `sbr_set_panes`, one entry per pane:
 
 - **One image per pane**: list the files, sort them by name, pass `label` and
@@ -194,12 +265,19 @@ reopened and its regression count goes up.
   `sbr_report` (call `sbr_brief` again to see them), so its own pass stays
   independent. `cold_read` is never shown it.
 - After a review with findings the orchestrator launches ONE fresh findings
-  reviewer (system prompt `review`), which verifies each finding against the
-  pane and the manuscript, reconciles overlapping reports, adds the cold-read
-  comparison rows (`sbr_report` with `role: "cold_read"`), and sets each entry
-  with `sbr_ledger_update`: `needs-decision` when only the owner can settle it,
+  reviewer (system prompt `review`). Its first call is
+  `sbr_brief({ review_id, role: "findings_reviewer" })`, which registers it
+  (so it can look at panes with `sbr_pane_image`) and lists the open ledger
+  entries. It verifies each finding against the pane and the manuscript,
+  reconciles overlapping reports, adds the cold-read comparison rows
+  (`sbr_report` with `role: "cold_read"`), and sets each entry with
+  `sbr_ledger_update`: `needs-decision` when only the owner can settle it,
   `resolved-by-evidence` when the drawing proves the finding wrong, `fixed` only
-  when the fix can be seen. It does not fix the storyboard.
+  when the fix can be seen. It does not fix the storyboard. If it stops without
+  finishing, the orchestrator is told to spawn a fresh one.
+- An orchestrator that gives up (a note with `sbr_phase` and nothing else,
+  twice, while the run waits on it) pauses the run as `needs-owner` with its
+  note as the reason, instead of leaving it idle in `reviewing`.
 - **Only the user waives, and only a `MINOR`** — on the Storyboards page, with a
   note. A waived entry cannot be reopened by a session. Put every
   `needs-decision` entry and every proposed waiver to the user with `ask_user`.
@@ -242,8 +320,13 @@ After `roundCap` finished change reviews that still leave a `BLOCKER` or
 the open entries, what was tried and the specific blocker to the user, and wait
 for direction. Recording a change picks the run back up: a person has acted.
 Stop and report in the same way when a required source, design decision or
+Stop and report in the same way when a required source, design decision or
 permission blocks progress.
 
+A session whose turn crashes on a usage, rate or quota limit (any role, both
+modes) also pauses the run as `needs-owner` ("<role> hit a usage limit: …")
+instead of being nudged; once that session works again (the limit reset and
+you resumed it), the run picks itself back up.
 ## Closing
 
 When the ledger is settled (every entry `fixed`, `resolved-by-evidence` or

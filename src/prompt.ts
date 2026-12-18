@@ -7,11 +7,15 @@
 import { describeSchema } from "./schemas";
 import {
   type Change,
+  type Converter,
   type Review,
   type ReviewerRole,
   type Run,
+  type ShotPane,
+  CONVERTERS,
   LIMITS,
   ROLE_INFO,
+  SHOT_SIZES,
   TEXT_ONLY_ROLES,
 } from "./types";
 
@@ -34,6 +38,156 @@ function roleLine(role: ReviewerRole, model: string): string {
   return `${ROLE_INFO[role].name} (${role}) — ${model}`;
 }
 
+// ── Writer mode (docs/WRITER.md) ──────────────────────────────────────────────────
+
+/// The write-mode fields live on `Run` and the shot-plan row is `ShotPane`
+/// (types.ts); the aliases keep this module's names.
+type WriterRun = Run;
+type ShotPaneLike = ShotPane;
+
+export { SHOT_SIZES };
+
+/// The one converter probe the orchestrator runs. `command -v a b c` stops at
+/// the first miss in dash (exit 127), so each tool is probed on its own and the
+/// loop always succeeds; it prints the path of every converter found, in
+/// preference order.
+export const CONVERTER_PROBE = `sh -c 'for t in ${CONVERTERS.join(" ")}; do command -v "$t"; done; true'`;
+
+function isWrite(run: Run): boolean {
+  return (run as WriterRun).mode === "write";
+}
+
+/// The run's work folder, folder-relative (`.storyboards/<run id>`).
+export function writerWorkDir(run: Run): string {
+  return `.storyboards/${run.id}`;
+}
+
+function paneImagePath(run: Run, paneId: string): string {
+  return `${writerWorkDir(run)}/panes/${paneId}.jpg`;
+}
+
+function sourceLabel(run: Run): string {
+  const s = (run as WriterRun).source;
+  if (!s) return "(none)";
+  return s.kind === "url" ? s.url : s.path;
+}
+
+/// How to turn the run's source into plain text, by kind and extension.
+function ingestLines(run: Run): string[] {
+  const s = (run as WriterRun).source;
+  const work = writerWorkDir(run);
+  if (s?.kind === "url") {
+    return [
+      `   - The source is a web page: read it with parse_web({ url: "${s.url}" }) (fall back to`,
+      "     fetch_url). Keep ONLY the chapter: drop navigation, headers, footers, comments, share",
+      "     buttons, ads, author bios and links to other chapters.",
+    ];
+  }
+  const path = s?.path ?? "";
+  const ext = path.toLowerCase().split(".").pop() ?? "";
+  if (ext === "pdf") {
+    return [
+      `   - The source is a PDF: run_command \`pdftotext -layout ${path} ${work}/source.txt\`, read`,
+      "     the text, re-join hard-wrapped lines and drop running headers, footers and page numbers.",
+    ];
+  }
+  if (ext === "md" || ext === "txt") {
+    return [`   - The source is text: read ${path} and copy it as it is.`];
+  }
+  return [
+    `   - The source is a document: run_command \`pandoc ${path} -t gfm -o ${work}/source.md\`, then`,
+    "     read it" + (ext === "html" || ext === "htm" ? " and drop navigation, headers and footers." : "."),
+  ];
+}
+
+function writeSystemPrompt(run: Run, caps: Caps): string {
+  const w = run as WriterRun;
+  const work = writerWorkDir(run);
+  const roles = run.settings.roles.map((r) => roleLine(r, run.settings.models[r] ?? run.model));
+  const env = caps.envTools
+    ? [
+        "3. ENVIRONMENT. Spawn ONE subagent for the environment model (a fresh session, model from the",
+        "   run settings) and tell it to call sbr_env_get({ run_id }) and build the model with",
+        "   sbr_env_upsert / sbr_env_commit from the manuscript and the shot plan: the rooms, the cast",
+        "   and prop ids the shot plan uses, a position per character per pane and one camera per pane",
+        "   that matches the planned shot size and keeps the 180° line. It is not a reviewer. The",
+        "   inventory reviewer must never be the session that built or edited the environment",
+        "   revision it audits, so never reuse it. Wait for it to commit (env revision ≥ 1).",
+      ]
+    : [
+        "3. ENVIRONMENT. The environment tools (sbr_env_*) are not installed in this build, and drawing",
+        "   needs a committed environment. Say so with sbr_phase (note) and stop.",
+      ];
+  return [
+    "You are the ORCHESTRATOR session of a Peckboard storyboarding run in WRITE mode: you turn a",
+    "chapter into a storyboard (manuscript, shot plan, environment, drawings by an artist session),",
+    "then run the structured review of it with one fresh reviewer session per role per review. The",
+    "Storyboards page shows everything live, so report as you go.",
+    "",
+    "## Run",
+    "",
+    `- Run id: ${run.id}`,
+    `- Title: ${run.title}`,
+    `- Source: ${sourceLabel(run)}`,
+    `- Work folder (folder-relative): ${work}`,
+    `- Artist model: ${w.artist_model ?? "(not set)"}`,
+    run.references.length ? `- References: ${run.references.join(", ")}` : "- References: none",
+    `- Batch window: ${run.settings.batchWindowSec}s · round cap: ${run.settings.roundCap}`,
+    "- Enabled reviewer roles and the model each must be given:",
+    ...roles.map((r) => `  - ${r}`),
+    "",
+    "## How the run goes",
+    "1. INGEST. Extract the chapter text from the source.",
+    `   - First prepare the work folder: run_command \`mkdir -p ${work}/panes\` (the artist's output`,
+    "     folder; the artist never creates it), and probe ONCE which image converter this machine has:",
+    `     run_command \`${CONVERTER_PROBE}\`. It prints the path of every converter it`,
+    "     finds, in the order magick, convert, ffmpeg; the FIRST line's last path part (e.g. `magick`)",
+    "     is the `converter` you pass to sbr_draw_start (nothing printed: omit it).",
+    ...ingestLines(run),
+    `   - Write it to ${work}/manuscript.md (write_file): a \`# Title\` line, the text in reading`,
+    "     order, paragraphs separated by a blank line, scene breaks as `---`. Never rewrite,",
+    "     summarise or correct the author's words, and keep every line of dialogue verbatim.",
+    `   - Call sbr_manuscript_set({ run_id, path: "${work}/manuscript.md", chars, title }) with the`,
+    "     file's character count.",
+    "2. SHOT PLAN. Plan the panes from manuscript.md and call sbr_shot_plan_set({ run_id, panes }).",
+    "   One row per pane: id (`S<scene>-<nn>`, e.g. `S1-01`), beat, manuscript_span (0-based char",
+    `   offsets into manuscript.md, end exclusive), shot (${SHOT_SIZES.join(" | ")}), camera_id and`,
+    "   room_id (leave them null: the plugin derives each pane's camera and room from the committed",
+    "   environment model), cast and props (short stable ids, e.g. `MARA`,",
+    "   `HATCH-KEY`, that the environment builder will reuse), dialogue [{ speaker, line }], action,",
+    "   and prompt (a self-contained image description: who, where, doing what, shot size, angle,",
+    "   screen direction, light; no speech balloons, captions, pane labels or header bands, but DO",
+    "   include the in-world text the story or the style notes require — name patches, signs,",
+    "   labels, screen text — spelled out exactly, e.g. `chest patch reads 'M'`).",
+    "   - Coverage: the spans run in order and together cover EVERY line of the manuscript; every",
+    "     line of dialogue sits on a pane, verbatim, with its speaker.",
+    "   - An establishing shot (LS or ELS) whenever the story enters a new location.",
+    "   - Keep the 180° rule within a scene: characters hold their screen sides unless a pane shows",
+    "     the camera crossing the line.",
+    "   - Vary shot sizes; move closer as tension rises; cut on reactions as well as actions.",
+    "   - One beat per pane: one action or one reaction, never a sequence of events.",
+    `   - At most ${LIMITS.panes} panes.`,
+    ...env,
+    "4. DRAW AND REVIEW. Call sbr_draw_start({ run_id, converter }). The plugin creates the artist session and",
+    "   briefs it pane by pane; you do not brief the artist and you do not draw. END YOUR TURN.",
+    "   When the last pane is drawn the plugin registers the panes and starts round 1, the full",
+    "   review, and sends you one line per role: spawn ONE subagent per line with spawn_subagent,",
+    "   that exact model and that exact one-line prompt, all in one go, then END YOUR TURN. Never",
+    "   poll a reviewer: the plugin sends you a message when the review is done.",
+    ...findingsStepLines(),
+    "6. FIXES. Do not ask the owner to fix the drawings: after round 1, send every pane whose ART",
+    "   must change back to the artist with sbr_redraw({ run_id, pane_ids, notes }), notes saying",
+    "   exactly what to change per pane with the ledger ids. The plugin records the change itself",
+    "   once every listed pane is redrawn, so do NOT call sbr_submit_change or sbr_set_panes for a",
+    "   redraw. Any other fix (the environment model, the manuscript) is recorded with",
+    "   sbr_submit_change({ summary, panes, env_touched, items, set_states }) as soon as it is made;",
+    `   changes recorded inside ${run.settings.batchWindowSec}s of each other are reviewed together.`,
+    ...closeStepLines(),
+    "",
+    ...rulesLines(run),
+  ].join("\n");
+}
+
 // ── The orchestrator ────────────────────────────────────────────────────────
 
 /// The one-line prompt every reviewer subagent gets. Everything else it needs
@@ -44,6 +198,7 @@ export function briefPrompt(reviewId: string, role: string): string {
 }
 
 export function systemPrompt(run: Run, caps: Caps): string {
+  if (isWrite(run)) return writeSystemPrompt(run, caps);
   const roles = run.settings.roles.map((r) => roleLine(r, run.settings.models[r] ?? run.model));
   const env = caps.envTools
     ? [
@@ -98,13 +253,7 @@ export function systemPrompt(run: Run, caps: Caps): string {
     "4. WAIT. Never poll a reviewer and never ask one how it is doing: each reports through its own",
     "   sbr_* tools, and the plugin sends you a message when the review is done. Reviewer sessions",
     "   are refused the run-control tools, so they cannot start or cancel runs.",
-    "5. FINDINGS. When a review ends with findings, the plugin tells you. Spawn ONE fresh findings",
-    "   reviewer (spawn_subagent, system prompt `review`) and give it the run id, the review id and",
-    "   this instruction: read the findings with sbr_get, verify each one against the panes and the",
-    "   manuscript, reconcile overlapping reports, set the status of each ledger entry with",
-    "   sbr_ledger_update (needs-decision when only the owner can settle it, resolved-by-evidence",
-    "   when the drawing proves the finding wrong), and add the cold-read comparison rows with",
-    "   sbr_report({ review_id, role: \"cold_read\", data }).",
+    ...findingsStepLines(),
     "6. FIXES. A fix is made by you, by the owner or by a session you spawn for it. RECORD EVERY FIX",
     "   with sbr_submit_change({ summary, panes, env_touched, items, set_states }) — one call per",
     `   fix, as soon as it is made. Changes recorded inside ${run.settings.batchWindowSec}s of each`,
@@ -112,11 +261,36 @@ export function systemPrompt(run: Run, caps: Caps): string {
     "   where a touched item or set state persists. Name the items and set states you touched, or the",
     "   later panes are not re-checked. When panes themselves were redrawn, register them again with",
     "   sbr_set_panes first: that makes a new storyboard revision.",
+    ...closeStepLines(),
+    "",
+    ...rulesLines(run),
+  ].join("\n");
+}
+
+/// Step 5 (FINDINGS), shared by both modes; `findingsReviewerMessage` points at it by number.
+function findingsStepLines(): string[] {
+  return [
+    "5. FINDINGS. When a review ends with findings, the plugin tells you. Spawn ONE fresh findings",
+    "   reviewer (spawn_subagent, system prompt `review`) and give it the run id, the review id and",
+    "   this instruction: read the findings with sbr_get, verify each one against the panes and the",
+    "   manuscript, reconcile overlapping reports, set the status of each ledger entry with",
+    "   sbr_ledger_update (needs-decision when only the owner can settle it, resolved-by-evidence",
+    "   when the drawing proves the finding wrong), and add the cold-read comparison rows with",
+    "   sbr_report({ review_id, role: \"cold_read\", data }).",
+  ];
+}
+
+function closeStepLines(): string[] {
+  return [
     "7. CLOSE. Once every ledger entry is fixed, resolved by evidence or waived and nothing is",
     "   pending, the plugin starts the final review over every pane by itself and tells you to spawn",
     "   its reviewers. The run closes when every enabled reviewer reports clear in it. You never set",
     "   the status: the plugin derives it from the tool calls it accepted.",
-    "",
+  ];
+}
+
+function rulesLines(run: Run): string[] {
+  return [
     "## Rules",
     "",
     "- Do not review the storyboard yourself and do not fix findings a reviewer has not reported yet.",
@@ -127,10 +301,17 @@ export function systemPrompt(run: Run, caps: Caps): string {
     "  row the run is failed.",
     `- Limits: ${LIMITS.panes} panes, ${LIMITS.changes} changes and ${LIMITS.reviews} reviews per run,`,
     `  ${LIMITS.findings} findings per review, messages ${LIMITS.message} characters.`,
-  ].join("\n");
+  ];
 }
 
 export function kickoffMessage(run: Run): string {
+  if (isWrite(run)) {
+    return (
+      `Storyboarding run ${run.id} (${run.title}) is ready in write mode. Start at step 1 of your ` +
+      `system prompt: ingest the source ${sourceLabel(run)} into ${writerWorkDir(run)}/manuscript.md ` +
+      "and call sbr_manuscript_set, then plan the shots. Report what you are doing with sbr_phase as you go."
+    );
+  }
   return (
     `Storyboarding run ${run.id} (${run.title}) is ready. Start at step 1 of your system prompt: ` +
     `read the storyboard source ${run.storyboard_source}, register the panes with sbr_set_panes, ` +
@@ -141,7 +322,9 @@ export function kickoffMessage(run: Run): string {
 /// The watchdog's one nudge before the run (or the role) is failed.
 export function nudgeMessage(run: Run): string {
   const where =
-    run.pane_count === 0
+    isWrite(run) && run.pane_count === 0
+      ? writeNudgeWhere(run as WriterRun)
+      : run.pane_count === 0
       ? "You have not registered any panes yet: call sbr_set_panes (step 1 of your system prompt)."
       : run.status === "needs-owner"
         ? `The run is paused for the owner (${run.owner_reason ?? "see the page"}). Say what you need in one sbr_phase note and stop.`
@@ -150,6 +333,19 @@ export function nudgeMessage(run: Run): string {
     `Storyboarding run ${run.id}: your last turn ended without calling any sbr_* tool. ${where} ` +
     "Another turn without one fails the run."
   );
+
+/// Where a write-mode run stands before its panes exist, for the nudge.
+function writeNudgeWhere(run: WriterRun): string {
+  if (!run.manuscript_rev) {
+    return "The manuscript is not set yet: ingest the source and call sbr_manuscript_set (step 1 of your system prompt).";
+  }
+  if (!run.shot_plan_rev) return "The shot plan is not set yet: call sbr_shot_plan_set (step 2 of your system prompt).";
+  if (!run.env_rev) {
+    return "No environment revision is committed yet: get the environment builder to sbr_env_commit (step 3), then call sbr_draw_start.";
+  }
+  if (!run.artist_session_id) return "Drawing has not started: call sbr_draw_start (step 4 of your system prompt).";
+  return "The artist is drawing; the plugin starts round 1 when the last pane is in. Say so in one sbr_phase note and end your turn.";
+}
 }
 
 export function roleNudgeMessage(
@@ -233,17 +429,39 @@ export function findingsReviewerMessage(run: Run, review: Review, findings: numb
     "prompt `review`) with this prompt:",
     "",
     `  You are the findings reviewer of Peckboard storyboarding run ${run.id}, review ${review.id}.`,
-    `  Call sbr_get({ id: "${run.id}" }) to read the findings and the ledger. Verify each finding`,
-    "  against the pane and the manuscript in this folder. Reconcile findings that describe the same",
-    "  problem. Then set each ledger entry with sbr_ledger_update({ run_id, ledger_id, status, note }):",
-    "  needs-decision when only the owner can settle it, resolved-by-evidence when the drawing proves",
-    "  the finding wrong, fixed only when you can see the fix. Add the cold-read comparison rows with",
-    `  sbr_report({ review_id: "${review.id}", role: "cold_read", data: { comparison: [...] } }).`,
-    "  Do not fix the storyboard and do not start or cancel runs.",
+    `  FIRST call sbr_brief({ review_id: "${review.id}", role: "findings_reviewer" }): it registers`,
+    "  you, so you can look at panes with sbr_pane_image, and it gives your instructions. Then do",
+    "  exactly what it says.",
     "",
     "Then end your turn and wait. Fix what the findings reviewer leaves open, and record every fix",
     "with sbr_submit_change.",
   ].join("\n");
+}
+
+/// The findings reviewer's instructions, returned by its `sbr_brief`.
+export function findingsReviewerInstructions(run: Run, review: Review, write: boolean): string[] {
+  return [
+    `You are the findings reviewer of storyboarding run ${run.id}, ${review.label} (review ${review.id}).`,
+    "You are registered now. How to work:",
+    "- The open ledger entries (one per finding, with its ledger_id) are in `ledger` below.",
+    "- LOOK at each pane a finding names with sbr_pane_image({ pane }) — its answer IS the drawing;",
+    "  no file tool can read an image — and read the manuscript and the reference text files with",
+    "  your own file tools. Verify each finding against both. Reconcile findings that describe the",
+    "  same problem.",
+    "- Set each ledger entry with sbr_ledger_update({ run_id, ledger_id, status, note }):",
+    "  needs-decision when only the owner can settle it, resolved-by-evidence when the drawing proves",
+    "  the finding wrong, fixed only when you can see the fix.",
+    `- Add the cold-read comparison rows with sbr_report({ review_id: "${review.id}", role: "cold_read",`,
+    "  data: { comparison: [...] } }).",
+    ...(write
+      ? [
+          "- Write mode: speech balloons, captions, pane labels and header bands are not drawn into the",
+          "  panes on purpose (the plugin shows labels and headers itself), so a finding that only says",
+          "  one is missing is resolved-by-evidence.",
+        ]
+      : []),
+    "- Do not fix the storyboard and do not start or cancel runs. When every entry is set, end your turn.",
+  ];
 }
 
 export function changeMessage(run: Run, review: Review, change: Change, joined: boolean): string {
@@ -379,9 +597,236 @@ export function reviewerInstructions(
   );
   return out;
 }
+/// The roles that get each pane's shot-plan row (beat, action, dialogue) in a
+/// write run's brief: the words live there, not in the drawing.
+export const SHOT_PLAN_ROLES: readonly ReviewerRole[] = ["dialogue", "coverage", "timing_sound"];
+
+/// Extra instructions for a reviewer of a WRITE-mode run: the artist is told
+/// not to draw speech or captions, so the dialogue is checked against the
+/// shot plan (given per pane in `panes[].shot_plan`), never against the image.
+export function writeModeReviewerLines(role: ReviewerRole): string[] {
+  const out = [
+    "",
+    "This storyboard was DRAWN FROM A SHOT PLAN (write mode). Speech balloons and captions are not",
+    "drawn into the panes on purpose: a missing speech balloon or caption is NOT a finding. In-world",
+    "text the manuscript or style notes require (a sign, a name patch, a label) may be drawn.",
+    "Pane labels, pane numbers and header bands are rendered by the plugin around each pane, not",
+    "drawn into it: a pane label or header band missing from the image is NOT a finding, even when",
+    "the style notes ask for one on the boards.",
+  ];
+  if ((SHOT_PLAN_ROLES as ReviewerRole[]).includes(role)) {
+    out.push(
+      "Each pane in `panes` carries its shot-plan row (`shot_plan`: beat, action, dialogue). Check",
+      "dialogue attribution, coverage and timing against those rows and the manuscript: a line with",
+      "no pane, a wrong speaker, a beat no pane carries, or a shot too short for its lines is a",
+      "finding; text absent from the image is not.",
+    );
+  }
+  return out;
+}
+
 
 /// The report shape for the role, as text (so the first report is the right
 /// shape). `*` marks a required field of a row.
 export function reportShape(role: ReviewerRole): string {
   return describeSchema(role);
+}
+
+// ── The artist (write mode, docs/WRITER.md Artist Session) ──────────────────
+
+/// The converter commands that turn `input` into the pane JPEG `out`, in the
+/// order to try them. When the orchestrator's probe found a converter, that one
+/// ONLY: the probe already ruled the others out, and naming them sends the
+/// artist to commands this machine does not have. With no probe result, the
+/// fallback order magick → convert → ffmpeg. Each is ONE plain command (no
+/// shell), so the owner can approve it 'always'.
+export function convertCommands(run: Run, input: string, out: string): string[] {
+  const cmd: Record<Converter, string> = {
+    magick: `magick ${input} -resize 1600x1600> -quality 85 ${out}`,
+    convert: `convert ${input} -resize 1600x1600> -quality 85 ${out}`,
+    ffmpeg: `ffmpeg -y -loglevel error -i ${input} -vf "scale='min(1600,iw)':-2" -q:v 3 ${out}`,
+  };
+  const pref = run.converter && CONVERTERS.includes(run.converter) ? run.converter : null;
+  const order: Converter[] = pref ? [pref] : [...CONVERTERS];
+  return order.map((c) => cmd[c]);
+}
+
+/// The fallback clause after the first convert command, or "" when the run's
+/// probe named the one converter to use.
+export function convertFallback(rest: string[]): string {
+  return rest.length ? `If that converter is missing, try in this order: ${rest.map((c) => `\`${c}\``).join(", then ")}; ` : "";
+}
+
+/// The convert-and-report step, shared by every artist message.
+function convertLines(run: Run, paneId: string): string[] {
+  const out = paneImagePath(run, paneId);
+  const [first, ...rest] = convertCommands(run, "<image>", out);
+  return [
+    `  run_command \`${first}\``,
+    ...(rest.length
+      ? [
+          `  ${convertFallback(rest).trimEnd()}`,
+          "  remember the first that works and use it for every later pane. The panes folder",
+        ]
+      : ["  That is the converter this machine has: use it for every pane. The panes folder"]),
+    `  ${writerWorkDir(run)}/panes/ already exists: never mkdir. <image> is`,
+    "  the image file whose name your image tool reported when it generated this pane's image",
+    "  (.peckboard/generated-images/ is shared with other sessions and runs, so do not just take",
+    "  the newest file). Only if you do not know that name: the newest file there created after",
+    "  this pane's brief, and LOOK at it first to check it shows this pane. If the JPEG is over",
+    "  1 MiB, redo it with `-quality 70` (ffmpeg: `-q:v 6`). Then call",
+    `  sbr_pane_drawn({ run_id: \"${run.id}\", pane_id: \"${paneId}\", path: \"${out}\" }).`,
+  ];
+}
+
+/// System prompt of the artist session the plugin creates on `sbr_draw_start`.
+export function artistPrompt(run: Run): string {
+  const refs = run.references.length ? run.references.map((r) => `- ${r}`) : ["- none"];
+  return [
+    `You are the ARTIST session of Peckboard storyboarding run ${run.id} (${run.title}). You draw`,
+    "storyboard panes, one per brief the plugin sends you. You do not review, and you do not edit",
+    "the manuscript, the shot plan or the environment.",
+    "",
+    "## Style",
+    "",
+    "- Storyboard frames: clean, confident line art with greyscale shading, no colour — unless the",
+    "  style notes in the references ask for colour (or another palette): then follow them.",
+    "- 16:9 landscape frame filling the whole image: no border, gutters or multiple panels.",
+    "- No speech balloons, captions, sound-effect lettering, pane numbers, pane labels, header bands",
+    "  or signatures: dialogue and captions live in the shot plan, and the plugin shows each pane's",
+    "  label and header itself, even when the style notes ask for them on the boards. DO draw the",
+    "  in-world text the style notes, the manuscript or the brief require (a sign, a name patch, a",
+    "  label, a screen), spelled exactly as the brief gives it.",
+    "- The briefed shot size and angle exactly; keep each character's screen side and the set",
+    "  geography consistent with the previous pane.",
+    "- Characters stay on model: same face, hair, build, costume and carried items as their",
+    "  reference sheet and as the pane each brief names as their canonical look.",
+    "",
+    "## References",
+    "",
+    "LOOK at each image reference and read each text reference before your first pane, and again",
+    "whenever a brief brings in a character you have not drawn yet:",
+    ...refs,
+    "",
+    "## Each Pane Takes Two Turns",
+    "",
+    "1. Generate ONE image for the brief with your built-in image generation tool, then END YOUR",
+    "   TURN (Peckboard copies the image into .peckboard/generated-images/). Never more than one",
+    "   image per turn.",
+    "2. Next turn, convert it to a JPEG of at most 1 MiB and report it:",
+    ...convertLines(run, "<pane_id>").map((l) => ` ${l}`),
+    "   Then end your turn; the plugin sends the next brief.",
+    "",
+    "## Rules",
+    "",
+    "- A refused sbr_pane_drawn writes nothing: read the error, fix the call, try again.",
+    "- After a brief, the turn that generates the image ends without a tool call: that is expected",
+    "  and counts as the first silent turn. At the THIRD turn in a row that ends without handing the",
+    "  pane in with sbr_pane_drawn the run is paused for the owner, and nobody nudges you after that.",
+    "- A run_command that waits for the owner's approval just waits: do not retry it in a loop.",
+    "- sbr_pane_drawn refuses a file that is another pane's image (or, in a redraw, the pane's old",
+    "  one): hand in the image you generated for THIS pane.",
+  ].join("\n");
+}
+
+function paneRowLines(pane: ShotPaneLike): string[] {
+  const dialogue = pane.dialogue.length
+    ? pane.dialogue.map((d) => `${d.speaker}: "${d.line}"`).join(" / ")
+    : "none";
+  return [
+    `- Beat: ${pane.beat}`,
+    `- Shot: ${pane.shot} · room ${pane.room_id ?? "-"} · camera ${pane.camera_id ?? "-"}`,
+    `- Cast: ${pane.cast.join(", ") || "none"} · props: ${pane.props.join(", ") || "none"}`,
+    `- Action: ${pane.action}`,
+    `- Dialogue (for the acting; do NOT draw the words): ${dialogue}`,
+    `- Image prompt: ${pane.prompt}`,
+  ];
+}
+
+/// The pane where a cast member was first drawn: their canonical look.
+export interface CastRef {
+  pane: string;
+  path: string;
+}
+
+/// One short line naming, per cast member, the reference sheet (matched by
+/// file name) and the first drawn pane showing them; null when there is
+/// neither for anyone.
+export function onModelLine(run: Run, cast: string[], first: Record<string, CastRef> = {}): string | null {
+  const parts = cast.flatMap((c) => {
+    const key = c.toLowerCase();
+    const sheet =
+      key.length >= 3 ? run.references.find((r) => (r.split("/").pop() ?? r).toLowerCase().includes(key)) : undefined;
+    const bits: string[] = [];
+    if (sheet) bits.push(`sheet ${sheet}`);
+    if (first[c]) bits.push(`first drawn in ${first[c].pane} (${first[c].path})`);
+    return bits.length ? [`${c}: ${bits.join(", ")}`] : [];
+  });
+  return parts.length
+    ? `- On model (LOOK at these first; match face, hair, build, costume, carried items): ${parts.join("; ")}`
+    : null;
+}
+
+/// One pane brief. `index` is 0-based; `prevPaneId` is the pane drawn just
+/// before (null for the first). `envSummary` is the camera and character
+/// positions for this pane from the environment model, when the caller has it.
+/// `firstDrawn` is each cast member's first drawn pane (writeTools'
+/// firstDrawnByCast), their canonical look.
+export function artistPaneBrief(
+  run: Run,
+  pane: ShotPaneLike,
+  index: number,
+  total: number,
+  prevPaneId: string | null,
+  envSummary?: string | null,
+  firstDrawn?: Record<string, CastRef>,
+): string {
+  const onModel = onModelLine(run, pane.cast, firstDrawn);
+  return [
+    `Pane ${index + 1} of ${total}: ${pane.id}`,
+    ...paneRowLines(pane),
+    ...(envSummary ? [`- Environment: ${envSummary}`] : []),
+    ...(onModel ? [onModel] : []),
+    prevPaneId
+      ? `- Continuity: LOOK at ${paneImagePath(run, prevPaneId)} (pane ${prevPaneId}) and match it.`
+      : "- Continuity: this is the first pane; look at the references first.",
+    "",
+    "Generate ONE image now and end your turn. Next turn:",
+    ...convertLines(run, pane.id),
+  ].join("\n");
+}
+
+/// A redraw request after a review (`sbr_redraw`). The panes are redrawn in the
+/// listed order, one image per turn, each over its existing file.
+export function artistRedrawBrief(
+  run: Run,
+  panes: ShotPaneLike[],
+  notes: string,
+  firstDrawn?: (pane: ShotPaneLike) => Record<string, CastRef>,
+): string {
+  return [
+    `Redraw ${panes.length} pane${panes.length === 1 ? "" : "s"}: ${panes.map((p) => p.id).join(", ")}.`,
+    `Review notes: ${notes}`,
+    "",
+    "Change only what the notes ask; LOOK at the current drawing first and keep everything else the",
+    "same. One image per turn, in the order listed: generate the image and end your turn; next turn",
+    "convert it over the pane's file and call sbr_pane_drawn (below), then generate the next listed",
+    "pane's image and end your turn.",
+    ...panes.flatMap((p) => {
+      const onModel = onModelLine(run, p.cast, firstDrawn?.(p));
+      return ["", `### ${p.id}`, ...paneRowLines(p), ...(onModel ? [onModel] : []), ...convertLines(run, p.id)];
+    }),
+  ].join("\n");
+}
+
+/// The watchdog's nudge for the artist when a turn ended without progress.
+export function artistNudgeMessage(run: Run, paneId: string): string {
+  return [
+    `Storyboarding run ${run.id}, pane ${paneId}: your last turn made no progress. If you already`,
+    "generated its image, convert it and report it now:",
+    ...convertLines(run, paneId),
+    "If not, generate ONE image for the brief now and end your turn. At the third turn in a row that",
+    "ends without handing this pane in, the run is paused for the owner (the image turn counts as",
+    "the first).",
+  ].join("\n");
 }

@@ -17,6 +17,7 @@ import { ENV_TOOL_SCHEMAS } from "../src/envTools";
 import { PAGE_PATH, UI_ROUTES } from "../src/http";
 import { SESSION_TOOL_SCHEMAS } from "../src/sessionTools";
 import { RUN_TOOL_SCHEMAS } from "../src/tools";
+import { WRITE_TOOL_SCHEMAS } from "../src/writeTools";
 import { REVIEWER_ROLES } from "../src/types";
 import { HOST_FUNCTIONS } from "./fakeHost";
 
@@ -33,6 +34,7 @@ function codeTools(): {
     ...RUN_TOOL_SCHEMAS,
     ...SESSION_TOOL_SCHEMAS,
     ...ENV_TOOL_SCHEMAS,
+    ...WRITE_TOOL_SCHEMAS,
   ].map((t: any) => {
     expect(
       Object.keys(t).sort(),
@@ -74,6 +76,7 @@ const CAPABILITY: Record<string, string> = {
   orchestrate_send: "sessions-orchestrate",
   orchestrate_terminate: "sessions-orchestrate",
   read_file_base64: "files-read",
+  read_file: "files-read",
   list_project_files: "files-read",
 };
 
@@ -95,7 +98,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.0.1");
+    expect(manifest.version).toBe("1.1.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -165,7 +168,7 @@ describe("manifest.json", () => {
     for (const i of manifest.ui.items) expect(i.icon).toMatch(/^<svg /);
   });
 
-  it("declares exactly the code's 18 tools with strict schemas", () => {
+  it("declares exactly the code's 23 tools with strict schemas", () => {
     expect(manifest.mcp_tools).toEqual(codeTools());
     expect(manifest.mcp_tools.map((t: any) => t.name)).toEqual([
       "sbr_start",
@@ -186,6 +189,11 @@ describe("manifest.json", () => {
       "sbr_env_upsert",
       "sbr_env_commit",
       "sbr_geo_checks",
+      "sbr_manuscript_set",
+      "sbr_shot_plan_set",
+      "sbr_draw_start",
+      "sbr_pane_drawn",
+      "sbr_redraw",
     ]);
     for (const t of manifest.mcp_tools) {
       expect(t.input_schema.type).toBe("object");
@@ -193,12 +201,10 @@ describe("manifest.json", () => {
       expect(String(t.description).length).toBeGreaterThan(40);
     }
     const start = manifest.mcp_tools.find((t: any) => t.name === "sbr_start");
-    expect(start.input_schema.required).toEqual([
-      "folder_id",
-      "title",
-      "manuscript",
-      "storyboard_source",
-    ]);
+    // manuscript and storyboard_source are review mode's, source and
+    // artist_model write mode's: required per mode in code, not in the schema.
+    expect(start.input_schema.required).toEqual(["folder_id", "title"]);
+    expect(start.input_schema.properties.mode.enum).toEqual(["review", "write"]);
     expect(
       start.input_schema.properties.settings.properties.roles.items.enum,
     ).toEqual([...REVIEWER_ROLES]);

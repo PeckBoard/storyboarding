@@ -20,15 +20,15 @@ export const REVIEWER_ROLES = [
 
 export type ReviewerRole = (typeof REVIEWER_ROLES)[number];
 
-/// Every role id that can own a session: the reviewers plus the orchestrator
 /// Every role id that can own a session: the reviewers plus the orchestrator,
-/// the environment builder and the findings reviewer (none of which is a
-/// reviewer role).
+/// the environment builder, the findings reviewer and (write mode) the
+/// artist — none of which is a reviewer role.
 export const ROLES = [
   ...REVIEWER_ROLES,
   "orchestrator",
   "environment_builder",
   "findings_reviewer",
+  "artist",
 ] as const;
 
 export type Role = (typeof ROLES)[number];
@@ -54,6 +54,7 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   inventory: { name: "Inventory", initials: "IN", colour: "#b6e36b" },
   environment_builder: { name: "Environment builder", initials: "EB", colour: "#8be3ff" },
   findings_reviewer: { name: "Findings reviewer", initials: "FR", colour: "#c0c6d4" },
+  artist: { name: "Artist", initials: "AR", colour: "#ffb86b" },
 };
 
 export function roleName(role: string): string {
@@ -73,10 +74,16 @@ export function isLive(run: Pick<Run, "status">): boolean {
   return run.status === "intake" || run.status === "reviewing";
 }
 
-/// The phase bar in the design's header (`PHASES`).
+/// The phase bar in the design's header (`PHASES`). `ingest`, `shot_plan`
+/// and `drawing` are write mode's (docs/WRITER.md); the page shows them only
+/// when `run.mode === "write"`. A write run goes ingest → shot_plan →
+/// (intake) → environment → drawing → review …
 export const PHASES = [
+  "ingest",
+  "shot_plan",
   "intake",
   "environment",
+  "drawing",
   "freeze",
   "review",
   "findings",
@@ -86,7 +93,13 @@ export const PHASES = [
 ] as const;
 export type Phase = (typeof PHASES)[number];
 
+/// The phases only a write-mode run goes through.
+export const WRITE_PHASES: readonly Phase[] = ["ingest", "shot_plan", "drawing"];
+
 export const PHASE_LABELS: Record<Phase, string> = {
+  ingest: "Ingest",
+  shot_plan: "Plan",
+  drawing: "Draw",
   intake: "Intake",
   environment: "Environment",
   freeze: "Freeze",
@@ -96,6 +109,25 @@ export const PHASE_LABELS: Record<Phase, string> = {
   re_review: "Re-review",
   close: "Close",
 };
+
+/// How a run was started: `review` checks an existing storyboard, `write`
+/// draws one from chapter text first (docs/WRITER.md).
+export const RUN_MODES = ["review", "write"] as const;
+export type RunMode = (typeof RUN_MODES)[number];
+
+export function runMode(run: Pick<Run, "mode">): RunMode {
+  return run.mode === "write" ? "write" : "review";
+}
+
+/// Shot sizes a write-mode shot plan may use.
+export const SHOT_SIZES = ["ECU", "CU", "MCU", "MS", "MLS", "LS", "ELS", "OTS", "POV", "INSERT"] as const;
+export type ShotSize = (typeof SHOT_SIZES)[number];
+
+/// Source document types write mode accepts as a folder file.
+export const SOURCE_EXTENSIONS = ["pdf", "docx", "odt", "md", "txt", "html", "epub"] as const;
+
+/// Model providers that can draw for the artist session (native image tool).
+export const ARTIST_PROVIDERS = ["codex", "grok"] as const;
 
 export const REVIEW_KINDS = ["full", "change", "final"] as const;
 export type ReviewKind = (typeof REVIEW_KINDS)[number];
@@ -212,6 +244,23 @@ export const LIMITS = {
   /// Nudges a reviewer gets for turns that DID make progress but ended with
   /// its part unfinished and no report; the next such turn fails the role.
   roleNudges: 3,
+  /// Write mode (docs/WRITER.md). The manuscript the orchestrator extracts:
+  /// core reads at most 1 MiB of a folder file, so that is the cap.
+  manuscriptBytes: 1048576,
+  /// Characters of `manuscript_excerpt` in `GET run`.
+  manuscriptExcerpt: 4000,
+  /// Characters of a source URL.
+  url: 2000,
+  /// Rows of a dialogue list, cast list or props list in one shot-plan pane.
+  shotRows: 40,
+  /// Characters of one dialogue line and of a speaker.
+  dialogueLine: 600,
+  speaker: 80,
+  /// Characters of `sbr_redraw` notes.
+  redrawNotes: 2000,
+  /// Silent turns the artist may end before the run fails. The first one
+  /// after a brief is expected: the image turn ends without a tool call.
+  artistIdleEnds: 3,
 } as const;
 
 export const DEFAULT_BATCH_WINDOW_SEC = 60;
@@ -276,9 +325,114 @@ export interface Run {
   progress_seq?: number;
   seq_at_last_end?: number;
   idle_ends?: number;
+  /// `progress_seq` right after the orchestrator's last NOTE-ONLY sbr_phase
+  /// call (a note in the phase it is already in), and the turn ends in a row
+  /// whose only progress was such a note while the run waited on it: the
+  /// prompt's "say so with sbr_phase and stop" give-up, which must end in
+  /// `needs-owner` rather than a run idling in `reviewing` for good.
+  note_seq?: number;
+  stall_ends?: number;
   /// Why the run paused with `needs-owner`, for the page.
   owner_reason?: string | null;
+  /// A pause the run picks itself back up from (`needs-owner` set by the
+  /// watchdog, not the round cap): the session it waits on, and the status to
+  /// go back to once that session makes progress (docs/WRITER.md).
+  owner_pause?: OwnerPause | null;
+  /// `review` (absent) or `write` (docs/WRITER.md).
+  mode?: RunMode;
+  /// Write mode: where the chapter text comes from.
+  source?: RunSource | null;
+  /// Write mode: the artist session's model (a codex: or grok: model).
+  artist_model?: string | null;
+  artist_session_id?: string | null;
+  /// Write mode: revisions of the manuscript and of the shot plan; 0 until set.
+  manuscript_rev?: number;
+  shot_plan_rev?: number;
+  /// Write mode: panes drawn for the current shot plan.
+  drawn?: number;
+  /// Write mode: the image converter the orchestrator found (sbr_draw_start).
+  converter?: Converter | null;
   created_at: string;
+  updated_at: string;
+}
+
+/// Why the watchdog paused a run: the artist went silent (maybe waiting for a
+/// command approval), or a session hit a usage limit.
+export interface OwnerPause {
+  kind: "artist_silent" | "usage_limit" | "orchestrator_stopped";
+  role: string;
+  session_id: string;
+  resume_status: "intake" | "reviewing";
+}
+
+export const CONVERTERS = ["magick", "convert", "ffmpeg"] as const;
+export type Converter = (typeof CONVERTERS)[number];
+
+/// Write mode's source document.
+export type RunSource = { kind: "file"; path: string } | { kind: "url"; url: string };
+
+/// One row of a write-mode shot plan (docs/WRITER.md, `ShotPane`).
+export interface ShotPane {
+  id: string;
+  beat: string;
+  /// Character offsets in the manuscript, end exclusive.
+  manuscript_span: { start: number; end: number };
+  shot: ShotSize;
+  camera_id: string | null;
+  room_id: string | null;
+  cast: string[];
+  props: string[];
+  dialogue: { speaker: string; line: string }[];
+  action: string;
+  prompt: string;
+}
+
+/// `manuscript/<run>`: the extracted chapter text's metadata (write mode).
+export interface ManuscriptDoc {
+  run_id: string;
+  rev: number;
+  path: string;
+  /// What the orchestrator said, and what the plugin read.
+  chars: number;
+  chars_read: number;
+  bytes: number;
+  title: string | null;
+  excerpt: string;
+  updated_at: string;
+}
+
+/// `shotplan/<run>:<rev>`: the header of a shot plan revision; its rows are
+/// in `shotplan/<run>:<rev>:<n>`, n from 0, each under the document budget.
+export interface ShotPlanDoc {
+  run_id: string;
+  rev: number;
+  count: number;
+  parts: number;
+  created_at: string;
+}
+
+/// One drawn pane image the artist handed in.
+export interface DrawnPane {
+  path: string;
+  sha: string;
+  at: string;
+}
+
+/// `drawing/<run>`: the artist's progress (write mode).
+export interface DrawingDoc {
+  run_id: string;
+  shot_plan_rev: number;
+  /// The pane id the artist was last briefed on, or null.
+  current: string | null;
+  /// Pane id → its drawn image, for the current shot plan.
+  drawn: Record<string, DrawnPane>;
+  /// A redraw the orchestrator asked for, until its change is recorded.
+  redraw: {
+    pane_ids: string[];
+    notes: string;
+    done: Record<string, DrawnPane>;
+    started_at: string;
+  } | null;
   updated_at: string;
 }
 

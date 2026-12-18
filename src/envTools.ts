@@ -17,12 +17,14 @@
 
 import { applyEnvPatch, ENV_PATCH_FIELDS, envAnswer, envSummary } from "./env";
 import { geoBlock, geoForReview, geoForRevision } from "./geo";
+import { sceneOf } from "./rules";
 import { recordComputedFindings, tick } from "./flow";
 import {
   appendActivity,
   clearSessionIdle,
   getEnv,
   getPanes,
+  getShotPlan,
   getReview,
   getSessionIndex,
   listReviews,
@@ -95,7 +97,14 @@ function envCaller(
 }
 
 function paneCountOf(run: Run): number {
-  return Math.max(getPanes(run.id, run.sb_rev).length, Number(run.pane_count) || 0);
+  const registered = Math.max(getPanes(run.id, run.sb_rev).length, Number(run.pane_count) || 0);
+  // Write mode: panes are registered only once all are drawn, so the shot plan
+  // bounds pane indexes before that.
+  if (run.mode === "write" && (run.shot_plan_rev ?? 0) > 0) {
+    const planned = getShotPlan(run.id, run.shot_plan_rev as number)?.length ?? 0;
+    return Math.max(registered, planned);
+  }
+  return registered;
 }
 
 /// The model of one revision, with an empty one for a revision never written
@@ -128,6 +137,28 @@ function revArg(a: Record<string, any>, run: Run): number | null {
   }
   return rev;
 }
+/// The panes the builder keys positions and cameras by. In a write run before
+/// the panes are drawn (and registered) that is the shot plan: index = plan
+/// order, which is how the panes will be registered.
+function envPanes(run: Run): Record<string, unknown>[] {
+  const registered = getPanes(run.id, run.sb_rev);
+  if (registered.length || run.mode !== "write" || !(Number(run.shot_plan_rev) > 0)) {
+    return registered.map((p) => ({ pane: p.index, label: p.label, scene: p.scene }));
+  }
+  return (getShotPlan(run.id, Number(run.shot_plan_rev)) ?? []).map((p, index) => ({
+    pane: index,
+    index,
+    id: p.id,
+    label: p.id,
+    scene: sceneOf(p.id),
+    beat: p.beat,
+    shot: p.shot,
+    cast: p.cast,
+    props: p.props,
+    room_id: p.room_id,
+    camera_id: p.camera_id,
+  }));
+}
 
 // ── sbr_env_get ─────────────────────────────────────────────────────────────
 
@@ -147,13 +178,17 @@ export function toolEnvGet(args: any, context: any): unknown {
     committed_rev: Number(run.env_rev) || 0,
     draft_rev: getEnv(run.id, draft) ? draft : null,
     pane_count: paneCount,
-    panes: getPanes(run.id, run.sb_rev).map((p) => ({ pane: p.index, label: p.label, scene: p.scene })),
+    panes: envPanes(run),
     checks: geo ? { problems: geo.problems, missing: geo.missing } : null,
     next:
       entry.role === "environment_builder"
         ? `Edit the draft (r${draft}) with sbr_env_upsert, then freeze it with sbr_env_commit. ` +
           "Positions and cameras are per pane, so every pane the review needs geometry for must " +
-          "have both."
+          "have both." +
+          (getPanes(run.id, run.sb_rev).length === 0 && run.mode === "write"
+            ? " The panes are not drawn yet: `panes` lists the shot plan's rows (pane = plan order, " +
+              "which is how they will be registered), with each row's cast, props, room_id and camera_id."
+            : "")
         : "This is the environment model your review was frozen against; the computed checks are in " +
           "your brief and in sbr_geo_checks.",
   };

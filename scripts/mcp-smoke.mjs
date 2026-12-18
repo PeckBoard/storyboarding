@@ -18,15 +18,24 @@
 // the computed findings the engine wrote; `sbr_geo_checks`, the briefs and
 // the page's `GET run` / `GET env` are checked against them, as are the
 // inventory reviewer's write rules.
+// Part 4 (write mode, docs/WRITER.md): a write run from a folder .md chapter —
+// manuscript → shot plan → environment → the artist draws three panes → round
+// 1 → a redraw recorded as one change — plus the refusals (URL credentials,
+// ftp:, a path escape, a non-artist handing in a pane). The run itself needs
+// a codex: or grok: model in the catalog: start the scratch server with
+// SB_FAKE_ARTIST=grok (a dummy grok account; without one that stretch is
+// SKIPped). The artist session is switched to mock:block and driven by this
+// script.
+// `--write-only` runs just Part 4.
 // `--status-only` checks only that the tools are listed and that sbr_list and
 // sbr_get answer (for a registry install). Prints one line per check and
-// exits non-zero on a failure.
 // exits non-zero on a failure.
 import fs from "node:fs";
 import path from "node:path";
 
 const args = process.argv.slice(2);
 const statusOnly = args.includes("--status-only");
+const writeOnly = args.includes("--write-only");
 const infoPath = args.find((a) => !a.startsWith("--")) || "tmp-sb-scratch/info.json";
 const info = JSON.parse(fs.readFileSync(infoPath, "utf8"));
 const API = "/api/plugin-ui/storyboarding";
@@ -157,6 +166,11 @@ const TOOLS = [
   "sbr_env_upsert",
   "sbr_env_commit",
   "sbr_geo_checks",
+  "sbr_manuscript_set",
+  "sbr_shot_plan_set",
+  "sbr_draw_start",
+  "sbr_pane_drawn",
+  "sbr_redraw",
 ];
 
 const user = await openSession("sb-mcp-smoke");
@@ -180,12 +194,20 @@ if (statusOnly) {
   process.exit(failures ? 1 : 0);
 }
 
+if (writeOnly) {
+  await writePart();
+  console.log(failures ? `${failures} check(s) FAILED` : "all checks passed");
+  process.exit(failures ? 1 : 0);
+}
+
 // ── What the page offers (the New run form's dropdowns, card 4) ──
 const state = await api("GET", `${API}/state`);
 check("GET state: the scratch folder and a model", state.folders.some((f) => f.id === info.folder_id) && !!state.defaults.model, JSON.stringify(state.defaults));
-check("GET state: 11 reviewer roles and 8 phases", state.roles.filter((r) => r.reviewer).length === 11 && state.phases.length === 8);
+check("GET state: 11 reviewer roles and 11 phases (8 review + ingest, shot_plan, drawing)", state.roles.filter((r) => r.reviewer).length === 11 && state.phases.length === 11, JSON.stringify(state.phases).slice(0, 300));
 check("GET state: no Fable model is offered", !state.models.some((m) => /fable/i.test(m.id)), JSON.stringify(state.models.map((m) => m.id)));
-const model = state.defaults.model;
+// A mock model for the runs this script starts (the default may be the dummy
+// grok account's model when the scratch server runs with SB_FAKE_ARTIST).
+const model = state.models.find((m) => m.id.startsWith("mock:"))?.id ?? state.defaults.model;
 
 // ── Validation ──
 const GOOD = {
@@ -515,5 +537,229 @@ check("env_commit: only the environment builder may commit", /only the environme
 
 await tool(user.token, "sbr_cancel", { id: eid, reason: "smoke test part 3 done" });
 
+await writePart();
+
 console.log(failures ? `${failures} check(s) FAILED` : "all checks passed");
 process.exit(failures ? 1 : 0);
+
+// ═════════════════════════════════════════════════════════════════════════
+// Part 4: write mode (docs/WRITER.md). The orchestrator and the artist are
+// both mock:block sessions this script speaks for; the files they would
+// write (manuscript.md, the pane images) are written straight into the
+// scratch folder.
+// ═════════════════════════════════════════════════════════════════════════
+
+async function writePart() {
+  const FIX = path.resolve("peck-plugins/storyboarding/fixtures/sample-chapter");
+  const st = await api("GET", `${API}/state`);
+  const model = st.models.find((m) => m.id.startsWith("mock:"))?.id ?? st.defaults.model;
+  // The artist must be a codex: or grok: model in the catalog. A scratch
+  // instance has none unless a codex/grok account is logged in (core lists
+  // only account-scoped ids for them), so without one the refusals below
+  // still run and the rest of the part is skipped (SB_REQUIRE_ARTIST=1 makes
+  // that a failure).
+  const artist = st.models.map((m) => m.id).find((id) => /^(codex|grok):/.test(id));
+  const BASE = {
+    folder_id: info.folder_id,
+    title: "Chapter 4 — written",
+    mode: "write",
+    source: { path: "chapter.md" },
+    artist_model: artist ?? "codex:gpt-5-codex",
+    model,
+    settings: { roles: ["dialogue"], batchWindowSec: 5, roundCap: 3 },
+  };
+  const runCount = async () => (await tool(user.token, "sbr_list", {})).runs?.length ?? -1;
+  const before = await runCount();
+
+  // ── Refusals at start ──
+  const creds = await tool(user.token, "sbr_start", { ...BASE, source: { url: "https://user:pw@example.com/ch4.html" } });
+  check("write start: a URL with credentials is refused", /must not carry credentials/.test(creds.error ?? ""), JSON.stringify(creds).slice(0, 300));
+  const ftp = await tool(user.token, "sbr_start", { ...BASE, source: { url: "ftp://example.com/ch4.txt" } });
+  check("write start: an ftp: URL is refused", /must be an http:\/\/ or https:\/\/ URL/.test(ftp.error ?? ""), JSON.stringify(ftp).slice(0, 300));
+  const esc = await tool(user.token, "sbr_start", { ...BASE, source: { path: "../../etc/chapter.md" } });
+  check("write start: a source path escape is refused", /'\.\.' is not allowed/.test(esc.error ?? ""), JSON.stringify(esc).slice(0, 300));
+  const both = await tool(user.token, "sbr_start", { ...BASE, source: { path: "chapter.md", url: "https://example.com/c" } });
+  check("write start: path and url together are refused", /exactly one of path or url/.test(both.error ?? ""), JSON.stringify(both).slice(0, 300));
+  const ext = await tool(user.token, "sbr_start", { ...BASE, source: { path: "refs/mara.png" } });
+  check("write start: a source of the wrong type is refused", /source\.path must be a .*md/.test(ext.error ?? ""), JSON.stringify(ext).slice(0, 300));
+  const mockArtist = await tool(user.token, "sbr_start", { ...BASE, artist_model: "mock:block" });
+  check("write start: a non codex:/grok: artist model is refused", /cannot draw: it must be a codex: or grok:/.test(mockArtist.error ?? ""), JSON.stringify(mockArtist).slice(0, 300));
+  const withMs = await tool(user.token, "sbr_start", { ...BASE, manuscript: "manuscript/ch4.md" });
+  check("write start: a manuscript is not taken in write mode", /manuscript is not taken in write mode/.test(withMs.error ?? ""), JSON.stringify(withMs).slice(0, 300));
+  const reviewSrc = await tool(user.token, "sbr_start", { ...BASE, mode: undefined, manuscript: "manuscript/ch4.md", storyboard_source: "boards/ch4" });
+  check("write start: source is refused in review mode", /source is only taken in write mode/.test(reviewSrc.error ?? ""), JSON.stringify(reviewSrc).slice(0, 300));
+  check("write start: no refused start left a run behind", (await runCount()) === before, "");
+
+  if (!artist) {
+    const unavailable = await tool(user.token, "sbr_start", BASE);
+    check("write start: an artist model the catalog lacks is refused by name", /artist_model 'codex:gpt-5-codex' is not available; available artist models: none/.test(unavailable.error ?? ""), JSON.stringify(unavailable).slice(0, 300));
+    const msg = `the catalog has no codex:/grok: model (models: ${st.models.map((m) => m.id).join(", ")})`;
+    if (process.env.SB_REQUIRE_ARTIST === "1") check("write: an artist model is available", false, msg);
+    else console.log(`SKIP write run (start → draw → round 1 → redraw): ${msg}`);
+    return;
+  }
+
+  // ── Start ──
+  const started = await tool(user.token, "sbr_start", BASE);
+  const r = started.run;
+  check(
+    "write start: a write run in intake/ingest with the source and artist",
+    r?.mode === "write" && r.status === "intake" && r.phase === "ingest" && r.source?.kind === "file" && r.source.path === "chapter.md" && r.artist_model === artist && r.storyboard_source === `.storyboards/${r.id}/panes` && r.manuscript_rev === 0 && r.shot_plan_rev === 0,
+    JSON.stringify(started).slice(0, 500),
+  );
+  if (!r) return;
+  const wid = r.id;
+  const work = `.storyboards/${wid}`;
+  console.log("write run", wid, "orchestrator", r.session_id);
+  const orc = await orchestratorToken(r.session_id);
+  const page0 = await api("GET", `${API}/run?id=${wid}`);
+  check("write page: GET run shows the write run with no plan and no drawing yet", page0.run.mode === "write" && page0.shot_plan === null && page0.drawing === null, JSON.stringify({ mode: page0.run.mode, shot_plan: page0.shot_plan, drawing: page0.drawing }).slice(0, 300));
+  check("write state: GET state lists the write phases", ["ingest", "shot_plan", "drawing"].every((p) => JSON.stringify(st.phases).includes(`"${p}"`)), JSON.stringify(st.phases).slice(0, 300));
+
+  // ── Order and role guards before the manuscript ──
+  const early = await tool(orc, "sbr_shot_plan_set", { run_id: wid, panes: [] });
+  check("write: sbr_shot_plan_set is refused in ingest", /belongs to phase shot_plan or environment; run .* is in ingest/.test(early.error ?? ""), JSON.stringify(early).slice(0, 300));
+  const setPanes = await tool(orc, "sbr_set_panes", { panes: [{ label: "S4-01", image: "boards/ch4/S4-01.png" }] });
+  check("write: sbr_set_panes is refused in write mode", !!setPanes.error, JSON.stringify(setPanes).slice(0, 300));
+  const otherRun = await tool(orc, "sbr_manuscript_set", { run_id: "not-this-run", path: `${work}/manuscript.md`, chars: 10 });
+  check("write: a run_id that is not the session's run is refused", /cannot set the manuscript on run not-this-run/.test(otherRun.error ?? ""), JSON.stringify(otherRun).slice(0, 300));
+  const userMs = await tool(user.token, "sbr_manuscript_set", { run_id: wid, path: `${work}/manuscript.md`, chars: 10 });
+  check("write: a session outside the run cannot set the manuscript", !!userMs.error, JSON.stringify(userMs).slice(0, 300));
+
+  // ── Ingest: the orchestrator writes manuscript.md, then sets it ──
+  const missingMs = await tool(orc, "sbr_manuscript_set", { run_id: wid, path: `${work}/manuscript.md`, chars: 10 });
+  check("write: a manuscript file that does not exist is refused", /could not be read|is empty/.test(missingMs.error ?? ""), JSON.stringify(missingMs).slice(0, 300));
+  const text = fs.readFileSync(path.join(info.story, "chapter.md"), "utf8");
+  fs.mkdirSync(path.join(info.story, work, "panes"), { recursive: true });
+  fs.writeFileSync(path.join(info.story, work, "manuscript.md"), text);
+  const ms = await tool(orc, "sbr_manuscript_set", { run_id: wid, path: `${work}/manuscript.md`, chars: text.length, title: "Airlock" });
+  check("write: sbr_manuscript_set reads the file and moves to shot_plan", ms.manuscript_rev === 1 && ms.phase === "shot_plan" && ms.chars_read > 0, JSON.stringify(ms).slice(0, 300));
+  const chars = ms.chars_read ?? text.length;
+  const page1 = await api("GET", `${API}/run?id=${wid}`);
+  check("write page: phase shot_plan, the manuscript path and an excerpt", page1.run.phase === "shot_plan" && page1.run.manuscript === `${work}/manuscript.md` && typeof page1.manuscript_excerpt === "string" && page1.manuscript_excerpt.length > 0, JSON.stringify({ phase: page1.run.phase, manuscript: page1.run.manuscript, excerpt: (page1.manuscript_excerpt ?? "").slice(0, 40) }));
+
+  // ── Shot plan: three panes ──
+  const third = Math.floor(chars / 3);
+  const row = (i, shot, cast) => ({
+    id: `S1-0${i + 1}`,
+    beat: `Beat ${i + 1}`,
+    manuscript_span: { start: i * third, end: Math.min(chars, (i + 1) * third) },
+    shot,
+    camera_id: null,
+    room_id: "A",
+    cast,
+    props: [],
+    dialogue: i === 1 ? [{ speaker: "ILO", line: "Seal's holding." }] : [],
+    action: `Action of pane ${i + 1}`,
+    prompt: `Storyboard pane ${i + 1}, pencil, airlock interior`,
+  });
+  const PLAN = [row(0, "LS", ["mara"]), row(1, "MS", ["mara", "ilo"]), row(2, "CU", ["ilo"])];
+  const badSpan = await tool(orc, "sbr_shot_plan_set", { run_id: wid, panes: [{ ...PLAN[0], manuscript_span: { start: 0, end: chars + 50 } }] });
+  check("write: a span past the manuscript's end is refused", /manuscript_span/.test(badSpan.error ?? ""), JSON.stringify(badSpan).slice(0, 300));
+  const badId = await tool(orc, "sbr_shot_plan_set", { run_id: wid, panes: [{ ...PLAN[0], id: "../x" }] });
+  check("write: a pane id that is not a file name is refused", /id must be letters, digits/.test(badId.error ?? ""), JSON.stringify(badId).slice(0, 300));
+  const dupId = await tool(orc, "sbr_shot_plan_set", { run_id: wid, panes: [PLAN[0], PLAN[0]] });
+  check("write: a repeated pane id is refused", /is used by an earlier pane/.test(dupId.error ?? ""), JSON.stringify(dupId).slice(0, 300));
+  const plan = await tool(orc, "sbr_shot_plan_set", { run_id: wid, panes: PLAN });
+  check("write: sbr_shot_plan_set stores r1 with three panes and moves to environment", plan.shot_plan_rev === 1 && plan.count === 3 && plan.phase === "environment" && same(plan.panes?.map((p) => p.id), ["S1-01", "S1-02", "S1-03"]), JSON.stringify(plan).slice(0, 300));
+  const page2 = await api("GET", `${API}/run?id=${wid}`);
+  check("write page: the shot plan is listed, nothing drawn", page2.run.phase === "environment" && page2.shot_plan?.length === 3 && page2.shot_plan.every((p) => p.drawn === false && p.image === null) && page2.shot_plan[1].dialogue[0]?.speaker === "ILO", JSON.stringify(page2.shot_plan).slice(0, 400));
+  const tooSoon = await tool(orc, "sbr_draw_start", { run_id: wid });
+  check("write: sbr_draw_start before an environment commit is refused", /commit the environment model first/.test(tooSoon.error ?? ""), JSON.stringify(tooSoon).slice(0, 300));
+
+  // ── Environment: a builder session drafts and commits ──
+  const envTok = await reviewerSession("env-write", 0);
+  const envGet = await tool(envTok, "sbr_env_get", { run_id: wid });
+  check("write env: a fresh session becomes the environment builder", envGet.role === "environment_builder", JSON.stringify(envGet).slice(0, 300));
+  const ups = await tool(envTok, "sbr_env_upsert", {
+    note: "Airlock A",
+    rooms: [{ id: "A", name: "Airlock A", x: 0, y: 0, w: 10, h: 10 }],
+    characters: [{ id: "mara", name: "Mara" }, { id: "ilo", name: "Ilo" }],
+    positions: { "0": { mara: { x: 5, y: 5 } }, "1": { mara: { x: 5, y: 5 }, ilo: { x: 6, y: 5 } }, "2": { ilo: { x: 6, y: 5 } } },
+    cameras: { "0": { x: 1, y: 1, yawDeg: 45 }, "1": { x: 4, y: 2, yawDeg: 90 }, "2": { x: 6, y: 3, yawDeg: 90 } },
+  });
+  check("write env: the draft takes per-pane positions and cameras in shot-plan order", ups.env_rev === 1 && ups.counts?.cameras === 3, JSON.stringify(ups).slice(0, 300));
+  const outOfPlan = await tool(envTok, "sbr_env_upsert", { cameras: { "7": { x: 1, y: 1, yawDeg: 0 } } });
+  check("write env: a camera for a pane index past the 3-pane shot plan is refused", /not a pane index/.test(outOfPlan.error ?? ""), JSON.stringify(outOfPlan).slice(0, 300));
+  const commit = await tool(envTok, "sbr_env_commit", { summary: "airlock" });
+  check("write env: committed as r1", commit.env_rev === 1, JSON.stringify(commit).slice(0, 300));
+
+  // ── Drawing ──
+  const draw = await tool(orc, "sbr_draw_start", { run_id: wid });
+  check("write: sbr_draw_start creates the artist session and moves to drawing", !!draw.artist_session_id && draw.panes === 3 && draw.phase === "drawing", JSON.stringify(draw).slice(0, 300));
+  if (!draw.artist_session_id) return;
+  const art = await orchestratorToken(draw.artist_session_id);
+  const again = await tool(orc, "sbr_draw_start", { run_id: wid });
+  check("write: a second sbr_draw_start is refused", /drawing already started/.test(again.error ?? ""), JSON.stringify(again).slice(0, 300));
+  const replan = await tool(orc, "sbr_shot_plan_set", { run_id: wid, panes: PLAN });
+  check("write: the shot plan cannot change once drawing started", /belongs to phase|drawing has started/.test(replan.error ?? ""), JSON.stringify(replan).slice(0, 300));
+  const page3 = await api("GET", `${API}/run?id=${wid}`);
+  check("write page: drawing, the artist session and its role", page3.run.phase === "drawing" && page3.run.artist_session_id === draw.artist_session_id && page3.drawing?.current === "S1-01" && page3.run.status !== "failed" && JSON.stringify(page3.roles ?? st.roles).includes("artist"), JSON.stringify({ phase: page3.run.phase, status: page3.run.status, error: page3.run.error, drawing: page3.drawing }).slice(0, 400));
+
+  const panePath = (id, suffix = "") => `${work}/panes/${id}${suffix}.png`;
+  const putPane = (id, fixture, suffix = "") => fs.copyFileSync(path.join(FIX, "boards", "panes", fixture), path.join(info.story, panePath(id, suffix)));
+  putPane("S1-01", "S4-01.png");
+  putPane("S1-02", "S4-02.png");
+  putPane("S1-03", "S4-03.png");
+
+  const fromOrc = await tool(orc, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-01", path: panePath("S1-01") });
+  check("write: sbr_pane_drawn from the orchestrator is refused", !!fromOrc.error && !fromOrc.accepted, JSON.stringify(fromOrc).slice(0, 300));
+  const fromUser = await tool(user.token, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-01", path: panePath("S1-01") });
+  check("write: sbr_pane_drawn from a session outside the run is refused", !!fromUser.error && !fromUser.accepted, JSON.stringify(fromUser).slice(0, 300));
+  const wrongPane = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-02", path: panePath("S1-02") });
+  check("write: a pane other than the briefed one is refused", /the pane you were briefed on is S1-01/.test(wrongPane.error ?? ""), JSON.stringify(wrongPane).slice(0, 300));
+  const outside = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-01", path: "boards/ch4/S4-01.png" });
+  check("write: a pane image outside <work>/panes/ is refused", /path must be under/.test(outside.error ?? ""), JSON.stringify(outside).slice(0, 300));
+  const escPane = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-01", path: `${work}/panes/../../../../etc/x.png` });
+  check("write: a pane path escape is refused", /'\.\.' is not allowed/.test(escPane.error ?? ""), JSON.stringify(escPane).slice(0, 300));
+
+  const d1 = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-01", path: panePath("S1-01") });
+  check("write: pane 1 accepted, S1-02 briefed next", d1.accepted === "S1-01" && d1.drawn === 1 && d1.next_pane === "S1-02", JSON.stringify(d1).slice(0, 300));
+  const p4 = await api("GET", `${API}/run?id=${wid}`);
+  check("write page: one drawn with its image, still drawing", p4.run.drawn === 1 && p4.run.phase === "drawing" && p4.shot_plan[0].drawn === true && !!p4.shot_plan[0].image && p4.shot_plan[1].drawn === false && p4.drawing?.current === "S1-02", JSON.stringify({ drawn: p4.run.drawn, phase: p4.run.phase, sp: p4.shot_plan?.map((p) => [p.id, p.drawn, p.image]) }));
+  const d2 = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-02", path: panePath("S1-02") });
+  check("write: pane 2 accepted, S1-03 briefed next", d2.accepted === "S1-02" && d2.drawn === 2 && d2.next_pane === "S1-03", JSON.stringify(d2).slice(0, 300));
+  const earlyRedraw = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S1-01"], notes: "too soon" });
+  check("write: sbr_redraw before round 1 is refused", /a redraw comes after round 1/.test(earlyRedraw.error ?? ""), JSON.stringify(earlyRedraw).slice(0, 300));
+  const d3 = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-03", path: panePath("S1-03") });
+  check("write: the last pane registers storyboard r1 and starts round 1", d3.accepted === "S1-03" && d3.drawn === 3 && d3.next_pane === null && d3.sb_rev === 1 && !!d3.review_id, JSON.stringify(d3).slice(0, 300));
+  const extra = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-03", path: panePath("S1-03") });
+  check("write: a pane after all are drawn is refused", /no pane is waiting/.test(extra.error ?? ""), JSON.stringify(extra).slice(0, 300));
+
+  const p5 = await api("GET", `${API}/run?id=${wid}`);
+  const full = p5.reviews.find((x) => x.kind === "full");
+  check("write page: round 1 runs over the three drawn panes", p5.run.phase === "review" && p5.run.status === "reviewing" && p5.run.sb_rev === 1 && p5.panes.length === 3 && same(p5.panes.map((p) => p.label), ["S1-01", "S1-02", "S1-03"]) && full?.id === d3.review_id && same(full.scope, [0, 1, 2]), JSON.stringify({ phase: p5.run.phase, status: p5.run.status, panes: p5.panes?.map((p) => p.label), full: full && [full.id, full.status] }));
+  check("write page: every shot-plan row is drawn and carries its image", p5.run.drawn === 3 && p5.shot_plan.every((p, i) => p.drawn === true && p.image === p5.panes[i].image), JSON.stringify(p5.shot_plan.map((p) => [p.id, p.drawn, p.image])));
+  const img = await api("GET", `${API}/image?sha=${p5.shot_plan[1].image}&n=0`);
+  check("write page: a drawn pane's image reads back as PNG", img.mime === "image/png" && img.data.startsWith("iVBORw0"), JSON.stringify({ ...img, data: img.data?.slice(0, 20) }));
+  const brief = await tool(await reviewerSession("dialogue-w", 1), "sbr_brief", { review_id: d3.review_id, role: "dialogue" });
+  check("write review: the round 1 brief carries the drawn panes and the written manuscript", brief.panes?.length === 3 && brief.panes[0].image_path === panePath("S1-01") && brief.run?.manuscript === `${work}/manuscript.md`, JSON.stringify(brief.panes ?? brief).slice(0, 300));
+
+  // ── A redraw: one pane, one change ──
+  const badRedraw = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S9-99"], notes: "x" });
+  check("write: a redraw of a pane not in the plan is refused", /is not in the shot plan/.test(badRedraw.error ?? ""), JSON.stringify(badRedraw).slice(0, 300));
+  const artRedraw = await tool(art, "sbr_redraw", { run_id: wid, pane_ids: ["S1-02"], notes: "x" });
+  check("write: the artist cannot ask for a redraw", !!artRedraw.error && !artRedraw.redraw, JSON.stringify(artRedraw).slice(0, 300));
+  const redraw = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S1-02"], notes: "Ilo faces the hatch" });
+  check("write: sbr_redraw sends one brief for S1-02", same(redraw.redraw, ["S1-02"]), JSON.stringify(redraw).slice(0, 300));
+  const twice = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S1-01"], notes: "x" });
+  check("write: a second redraw while one is under way is refused", /a redraw is already under way/.test(twice.error ?? ""), JSON.stringify(twice).slice(0, 300));
+  const p6 = await api("GET", `${API}/run?id=${wid}`);
+  check("write page: the redraw is listed as under way", same(p6.drawing?.redraw?.pane_ids, ["S1-02"]) && p6.drawing.redraw.notes === "Ilo faces the hatch", JSON.stringify(p6.drawing).slice(0, 300));
+  const notListed = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-01", path: panePath("S1-01") });
+  check("write: a pane outside the redraw is refused", /is not part of the redraw/.test(notListed.error ?? ""), JSON.stringify(notListed).slice(0, 300));
+  putPane("S1-02", "S4-04.png", "-v2");
+  const rd = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-02", path: panePath("S1-02", "-v2") });
+  check("write: the redrawn pane makes storyboard r2 and one change", rd.accepted === "S1-02" && same(rd.redraw_left, []) && rd.sb_rev === 2 && !!rd.change_id && !!rd.review_id, JSON.stringify(rd).slice(0, 300));
+  const p7 = await api("GET", `${API}/run?id=${wid}`);
+  const changeRev = p7.reviews.find((x) => x.id === rd.review_id);
+  check("write page: a change review covers the redrawn pane", !!changeRev && changeRev.kind === "change" && changeRev.scope.includes(1) && p7.changes.length === 1 && same(p7.changes[0].panes, [1]) && p7.run.sb_rev === 2, JSON.stringify({ review: changeRev && [changeRev.kind, changeRev.status, changeRev.scope], changes: p7.changes?.map((c) => [c.summary, c.panes]) }).slice(0, 400));
+  check("write page: S1-02's image is the new one, the others unchanged", p7.shot_plan[1].image !== p5.shot_plan[1].image && p7.shot_plan[0].image === p5.shot_plan[0].image && p7.drawing?.redraw === null && p7.drawing?.drawn?.["S1-02"]?.path === panePath("S1-02", "-v2"), JSON.stringify({ sp: p7.shot_plan.map((p) => p.image), drawing: p7.drawing }).slice(0, 400));
+  check("write page: the superseded round 1 is no longer running", p7.reviews.find((x) => x.id === d3.review_id)?.status !== "running", JSON.stringify(p7.reviews.map((x) => [x.kind, x.status])));
+
+  // ── Cancel stops the artist too ──
+  const cx = await tool(user.token, "sbr_cancel", { id: wid, reason: "smoke test write part done" });
+  check("write: the run cancels", cx.run?.status === "cancelled", JSON.stringify(cx.run).slice(0, 200));
+  const after = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-02", path: panePath("S1-02") });
+  check("write: a cancelled run takes no more panes", /is cancelled/.test(after.error ?? "") || /rpc:|401/.test(after.error ?? ""), JSON.stringify(after).slice(0, 300));
+}

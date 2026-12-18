@@ -37,7 +37,15 @@ import {
   submitChange,
   tick,
 } from "./flow";
-import { ROLE_BRIEFS, reportShape, reviewerInstructions, spawnMessage } from "./prompt";
+import {
+  ROLE_BRIEFS,
+  findingsReviewerInstructions,
+  SHOT_PLAN_ROLES,
+  reportShape,
+  reviewerInstructions,
+  spawnMessage,
+  writeModeReviewerLines,
+} from "./prompt";
 import { allPanes, openCount, sceneOf } from "./rules";
 import { assertRelPath } from "./validate";
 import { validateReport } from "./schemas";
@@ -49,6 +57,7 @@ import {
   getPanes,
   getReport,
   getReview,
+  getShotPlan,
   listReviews,
   listRuns,
   nowIso,
@@ -76,7 +85,9 @@ import {
   PHASES,
   REVIEWER_ROLES,
   SEVERITIES,
+  WRITE_PHASES,
   isRoleDone,
+  runMode,
 } from "./types";
 import {
   argsOf,
@@ -102,7 +113,7 @@ export function callerSessionId(context: any): string {
   return str(context?.sessionId) || str(context?.session_id);
 }
 
-function callerOf(context: any): { sid: string; entry: ReturnType<typeof getSessionIndex> } {
+export function callerOf(context: any): { sid: string; entry: ReturnType<typeof getSessionIndex> } {
   const sid = callerSessionId(context);
   if (!sid) {
     throw new Error(
@@ -115,7 +126,7 @@ function callerOf(context: any): { sid: string; entry: ReturnType<typeof getSess
 
 /// The run of a session with a `session_index` entry, refusing any other
 /// caller by name.
-function runOfSession(context: any, allowed: Role[], action: string): { run: Run; sid: string; role: Role } {
+export function runOfSession(context: any, allowed: Role[], action: string): { run: Run; sid: string; role: Role } {
   const { sid, entry } = callerOf(context);
   if (!entry) {
     throw new Error(
@@ -242,7 +253,7 @@ function shaArg(entry: Record<string, any>, field: string, where: string): strin
 
 /// Read one folder file and store it as an `img/` chunk set, once per content
 /// hash. Returns the sha the pane refers to.
-function ingest(
+export function ingest(
   path: string,
   wantSha: string,
   where: string,
@@ -287,20 +298,49 @@ export function toolSetPanes(args: any, context: any): unknown {
   if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
     throw new Error(`run ${run.id} is ${run.status}; panes cannot be registered`);
   }
+  if (runMode(run) === "write") {
+    throw new Error(
+      "this is a write-mode run: the plugin registers the panes itself from the artist's drawings " +
+        "(sbr_pane_drawn), so do not call sbr_set_panes",
+    );
+  }
   const a = argsOf(args, ["panes", "note"]);
-  const note = optString(a, "note", LIMITS.summary);
-  if (!Array.isArray(a.panes) || a.panes.length === 0) {
+  return registerPanes(run, a.panes, optString(a, "note", LIMITS.summary));
+}
+
+/// Register a storyboard revision from `sbr_set_panes`-shaped pane entries:
+/// validate, ingest each image, write the revision. Write mode's ingest of
+/// the drawn panes goes through here too (writeTools.ts), with `seed`
+/// mapping each pane file to the image sha it was already stored under, so
+/// no file is read twice.
+export function registerPanes(
+  run: Run,
+  rawPanes: unknown,
+  note: string,
+  seed?: Map<string, string>,
+): {
+  sb_rev: number;
+  pane_count: number;
+  images: { stored: number; reused: number };
+  panes: { index: number; label: string; page: number; scene: string }[];
+  next: string;
+} {
+  if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
+    throw new Error(`run ${run.id} is ${run.status}; panes cannot be registered`);
+  }
+  const panesIn = rawPanes;
+  if (!Array.isArray(panesIn) || panesIn.length === 0) {
     throw new Error("panes is required: one entry per pane, in the storyboard's order");
   }
-  if (a.panes.length > LIMITS.panes) {
-    throw new Error(`panes has ${a.panes.length} entries, over the limit of ${LIMITS.panes}`);
+  if (panesIn.length > LIMITS.panes) {
+    throw new Error(`panes has ${panesIn.length} entries, over the limit of ${LIMITS.panes}`);
   }
 
-  const cache = new Map<string, string>();
+  const cache = new Map<string, string>(seed ?? []);
   const counts = { stored: 0, reused: 0 };
   const items: Pane[] = [];
   const labels = new Set<string>();
-  for (const [i, raw] of (a.panes as unknown[]).entries()) {
+  for (const [i, raw] of (panesIn as unknown[]).entries()) {
     const where = `panes[${i}]`;
     if (!isObj(raw)) throw new Error(`${where} must be an object`);
     onlyKeys(raw, PANE_FIELDS, where);
@@ -380,6 +420,24 @@ export function toolPhase(args: any, context: any): unknown {
   if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
     throw new Error(`run ${run.id} is ${run.status}; there is no phase to report`);
   }
+  if ((WRITE_PHASES as readonly string[]).includes(phase)) {
+    if (runMode(run) !== "write") {
+      throw new Error(`phase ${phase} belongs to write mode; this run reviews an existing storyboard`);
+    }
+    if (phase !== run.phase) {
+      throw new Error(
+        `phase ${phase} is set by its own tool (sbr_manuscript_set → shot_plan, sbr_shot_plan_set → ` +
+          `environment, sbr_draw_start → drawing); the run is in ${run.phase}`,
+      );
+    }
+  }
+  if (phase === "review" && runMode(run) === "write" && !listReviews(run).some((r) => r.kind === "full")) {
+    throw new Error(
+      `in write mode round 1 starts by itself once the artist has drawn every pane ` +
+        `(${Number(run.drawn) || 0} drawn so far); do not call sbr_phase review — call sbr_draw_start ` +
+        "if drawing has not started, then wait",
+    );
+  }
 
   let review: Review | null = null;
   let started = false;
@@ -400,9 +458,15 @@ export function toolPhase(args: any, context: any): unknown {
     }
   }
 
+  // A note in the phase the run is already in moves nothing on: the watchdog
+  // tells that apart from real progress (`note_seq`), so an orchestrator that
+  // gives up with a note while the run waits on it pauses the run for the
+  // owner instead of leaving it idle.
+  const noteOnly = phase === run.phase && phase !== "review";
   run.phase = phase;
   run.now = clip(note || `Phase: ${phase}`, LIMITS.activityLine);
   bumpRunProgress(run);
+  if (noteOnly) run.note_seq = run.progress_seq;
   run.updated_at = nowIso();
   putRun(run);
   if (note) appendActivity(run.id, note, "info");
@@ -517,11 +581,17 @@ export function geoBrief(run: Run, review: Review, role: ReviewerRole): Record<s
   return geoBlock(geoForReview(run, review), role, { advisory: role === "shot_grammar" });
 }
 
+/// The roles `sbr_brief` registers: every reviewer role, plus the findings
+/// reviewer the orchestrator spawns after a review with findings.
+export const BRIEF_ROLES = [...REVIEWER_ROLES, "findings_reviewer"] as const;
+
 export function toolBrief(args: any, context: any): unknown {
   const a = argsOf(args, ["review_id", "role"]);
   const reviewId = reqString(a, "review_id", 80);
-  const role = reqEnum(a, "role", REVIEWER_ROLES) as ReviewerRole;
+  const wanted = reqEnum(a, "role", BRIEF_ROLES);
   const { sid, entry } = callerOf(context);
+  if (wanted === "findings_reviewer") return findingsBrief(reviewId, sid, entry);
+  const role = wanted as ReviewerRole;
 
   if (entry && entry.role !== role) {
     throw new Error(
@@ -560,8 +630,16 @@ export function toolBrief(args: any, context: any): unknown {
   if (firstBrief) appendActivity(fresh.id, `${role} started on ${review.label}`, "info");
 
   const panes = getPanes(fresh.id, review.sb_rev);
+  // Write mode: the words live in the shot plan, not in the drawings, so the
+  // roles that check them get each pane's row (matched by label = pane id).
+  const write = runMode(fresh) === "write";
+  const planRows =
+    write && (SHOT_PLAN_ROLES as string[]).includes(role)
+      ? new Map((getShotPlan(fresh.id, Number(fresh.shot_plan_rev) || 0) ?? []).map((p) => [p.id, p]))
+      : null;
   const inScope = review.scope.map((i) => {
     const p = panes[i];
+    const row = planRows && p ? planRows.get(p.label) : undefined;
     return {
       pane: i,
       label: p?.label ?? `pane ${i}`,
@@ -571,6 +649,7 @@ export function toolBrief(args: any, context: any): unknown {
       image_path: p?.image_path ?? null,
       page_image_path: p?.page_image_path ?? null,
       status: state.panes[String(i)] ?? "pending",
+      ...(row ? { shot_plan: { beat: row.beat, action: row.action, dialogue: row.dialogue } } : {}),
     };
   });
 
@@ -604,9 +683,12 @@ export function toolBrief(args: any, context: any): unknown {
       manuscript: cold ? null : fresh.manuscript,
       references: cold ? [] : fresh.references,
     },
-    instructions: [...ROLE_BRIEFS[role], "", ...reviewerInstructions(review, role, paneLabels(fresh, review, review.scope), showLedger)].join(
-      "\n",
-    ),
+    instructions: [
+      ...ROLE_BRIEFS[role],
+      "",
+      ...reviewerInstructions(review, role, paneLabels(fresh, review, review.scope), showLedger),
+      ...(write ? writeModeReviewerLines(role) : []),
+    ].join("\n"),
     panes: inScope,
     geo: geoBrief(fresh, review, role),
     report_shape: reportShape(role),
@@ -633,6 +715,68 @@ export function toolBrief(args: any, context: any): unknown {
       fix: LIMITS.fix,
       findings_per_review: LIMITS.findings,
     },
+  };
+}
+
+/// `sbr_brief` for the findings reviewer. It registers the session the way a
+/// reviewer's brief does, so its FIRST call can be a look at a pane: before,
+/// it registered only on its first `sbr_ledger_update`, while its prompt sent
+/// it to `sbr_pane_image` first, which refuses an unregistered session — a
+/// deadlock the write-mode confirmation run hit. The review it triages is
+/// finished by then, so unlike a reviewer's brief this one does not need it
+/// running. It keeps `review_id: null`, like the environment builder: it is
+/// a helper of the run, not a role of the review, and sees the latest panes.
+function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof getSessionIndex>): unknown {
+  if (entry && entry.role !== "findings_reviewer") {
+    throw new Error(
+      `this session is already the ${entry.role} of run ${entry.run_id}; the findings reviewer must ` +
+        "be a fresh session. Ask the orchestrator to spawn one.",
+    );
+  }
+  const run = entry ? requireRun(entry.run_id) : findRunByReview(reviewId);
+  if (!(run.review_ids ?? []).includes(reviewId)) {
+    throw new Error(`review ${reviewId} is not a review of run ${run.id}`);
+  }
+  tick(run);
+  const fresh = requireRun(run.id);
+  if (fresh.status === "closed" || fresh.status === "cancelled" || fresh.status === "failed") {
+    throw new Error(`run ${fresh.id} is ${fresh.status}; there are no findings to triage. End your turn.`);
+  }
+  const review = requireReview(fresh, reviewId);
+  if (!entry) {
+    putSessionIndex(sid, { run_id: fresh.id, review_id: null, role: "findings_reviewer", progress_seq: 1 });
+    appendActivity(fresh.id, `A findings reviewer started on ${review.label}`, "info");
+  } else {
+    clearSessionIdle(sid);
+  }
+  const panes = getPanes(fresh.id, fresh.sb_rev);
+  return {
+    review: { id: review.id, kind: review.kind, label: review.label, status: review.status },
+    role: "findings_reviewer",
+    run: {
+      id: fresh.id,
+      title: fresh.title,
+      status: fresh.status,
+      pane_count: fresh.pane_count,
+      manuscript: fresh.manuscript,
+      references: fresh.references,
+    },
+    panes: panes.map((p) => ({ pane: p.index, label: p.label, scene: p.scene })),
+    // The entries to triage, so it does not depend on sbr_get (which answers
+    // with the run summary, not the ledger).
+    ledger: Object.values(getLedger(fresh.id).entries)
+      .filter((e) => e.status !== "fixed" && e.status !== "waived" && e.status !== "resolved-by-evidence")
+      .map((e) => ({
+        ledger_id: e.id,
+        pane: e.pane,
+        label: panes[e.pane]?.label ?? `pane ${e.pane}`,
+        role: e.role,
+        severity: e.severity,
+        status: e.status,
+        message: e.message,
+      })),
+    instructions: findingsReviewerInstructions(fresh, review, runMode(fresh) === "write").join("\n"),
+    next: "Take the entries in `ledger` in turn: LOOK at each one's pane with sbr_pane_image, then set it.",
   };
 }
 
@@ -750,7 +894,7 @@ export function toolReport(args: any, context: any): unknown {
   if (!entry) {
     throw new Error(
       "only a run's own sessions can report; call sbr_brief({ review_id, role }) first if you are " +
-        "a reviewer",
+        "a reviewer (the findings reviewer: role \"findings_reviewer\")",
     );
   }
   if (!amending && !(REVIEWER_ROLES as readonly string[]).includes(entry.role)) {
@@ -899,7 +1043,8 @@ export function toolPaneImage(args: any, context: any): unknown {
   if (!entry) {
     throw new Error(
       "only a storyboarding run's own sessions can read a pane image; this session is not one of " +
-        "them. Call sbr_brief({ review_id, role }) first — that is what registers you.",
+        "them. Call sbr_brief({ review_id, role }) first — that is what registers you (the findings " +
+        "reviewer: role \"findings_reviewer\").",
     );
   }
   const run = requireRun(entry.run_id);
@@ -1119,7 +1264,14 @@ export const SESSION_TOOL_SCHEMAS = [
       type: "object",
       properties: {
         review_id: { type: "string", description: "The review id from the prompt you were spawned with." },
-        role: { type: "string", enum: [...REVIEWER_ROLES], description: "Your role, from that prompt." },
+        role: {
+          type: "string",
+          enum: [...BRIEF_ROLES],
+          description:
+            "Your role, from that prompt. `findings_reviewer` is the session the orchestrator spawns to " +
+            "triage a finished review's findings: its brief registers it, so it can look at panes " +
+            "(sbr_pane_image), set ledger entries and add the cold-read comparison.",
+        },
       },
       required: ["review_id", "role"],
       additionalProperties: false,

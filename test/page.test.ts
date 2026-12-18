@@ -453,7 +453,8 @@ describe("reviewer views", () => {
     environment_builder: ["Rooms", "Cameras"],
   };
 
-  for (const role of LENS_ROLES as string[]) {
+  // The artist's view belongs to write runs: pageWriter.test.ts covers it.
+  for (const role of (LENS_ROLES as string[]).filter((r) => r !== "artist")) {
     it(`${role}: opens from its session, draws its view and returns with ← Overview`, () => {
       const { el, calls } = view();
       const row = qa(el, "sb-session").find((r) => r.dataset.role === role)!;

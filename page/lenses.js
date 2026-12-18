@@ -106,6 +106,10 @@ function lensHead(ctx, role, desc) {
   } else if (role === "environment_builder") {
     sid = ctx.run.env_session_id;
     chip = K("pend", "Environment r" + ctx.run.env_rev);
+  } else if (role === "artist") {
+    const a = ctx.artist;
+    sid = a.session_id;
+    chip = a.drawing ? K("warn", "On " + a.drawing.row.id) : a.total && a.drawn >= a.total ? K("ok", "All drawn") : K("pend", sid ? `${a.drawn}/${a.total} drawn` : "Not started");
   } else if (!st) chip = K("pend", ctx.review ? "Not in this review" : "Not started");
   else if (st.status === "queued") chip = K("pend", "Queued");
   else if (st.status === "live" && st.current_pane !== null && st.current_pane !== undefined) chip = K("warn", "On " + ctx.label(st.current_pane));
@@ -114,7 +118,7 @@ function lensHead(ctx, role, desc) {
   else if (st.findings) chip = K("bad", st.findings + " finding" + (st.findings > 1 ? "s" : ""));
   else if (st.status === "clear") chip = K("ok", "Clear");
   else chip = K("warn", "Running");
-  const cls = st ? (st.status === "live" ? "live" : st.status === "clear" ? "ok" : st.status === "findings" || st.status === "failed" ? "bad" : "") : "";
+  const cls = role === "artist" ? (ctx.artist.drawing ? "live" : "") : st ? (st.status === "live" ? "live" : st.status === "clear" ? "ok" : st.status === "findings" || st.status === "failed" ? "bad" : "") : "";
   const back = h("button", { class: "back", type: "button", testid: "sb-lens-back" }, "← Overview");
   back.addEventListener("click", ctx.onBack);
   const open = h("button", { class: "back", type: "button", disabled: !sid, testid: "sb-lens-open" }, "Open session ", icon("open"));
@@ -973,7 +977,77 @@ function lensBuilder(ctx) {
   ];
 }
 
+// ── artist (write runs, docs/WRITER.md): what it draws now, how far it is ───
+
+function shotDetails(ctx, row) {
+  const room = row.room_id ? (ctx.env && ctx.env.rooms.find((r) => r.id === row.room_id)) || null : null;
+  const name = (id) => {
+    const c = ctx.env && ctx.env.characters.find((x) => x.id === id);
+    return c ? c.name : id;
+  };
+  const lines = Array.isArray(row.dialogue) ? row.dialogue : [];
+  const sp = row.manuscript_span;
+  return table(null, [
+    tr(["Shot", (row.shot || "—") + (row.camera_id ? ` · camera ${row.camera_id}` : "")]),
+    tr(["Room", room ? room.name : row.room_id || "—"]),
+    tr(["Cast", (row.cast || []).map(name).join(", ") || "—"]),
+    tr(["Props", (row.props || []).join(", ") || "—"]),
+    tr(["Beat", row.beat || ""]),
+    tr(["Action", row.action || ""]),
+    tr(["Dialogue", lines.length ? h("span", {}, lines.map((l) => h("span", { class: "block" }, h("b", { text: l.speaker + ": " }), l.line))) : "—"]),
+    tr(["Manuscript", sp ? `chars ${sp.start}–${sp.end}` : "—"]),
+    tr(["Prompt", h("small", { class: "dim", text: row.prompt || "" })]),
+  ], "kvt");
+}
+
+function lensArtist(ctx) {
+  const a = ctx.artist;
+  const cur = a.drawing;
+  const last = a.latest;
+  let image = muted("Nothing drawn yet.");
+  if (last && last.pane) image = crop(ctx, last.pane.index, { label: last.row.id });
+  else if (last && last.image) {
+    const im = ctx.images && ctx.images.get(last.image);
+    image = h("div", { class: "crop" }, im ? h("img", { src: im.url, alt: "Pane " + last.row.id }) : h("div", { class: "crop-wait", text: ctx.images && ctx.images.failed(last.image) ? "Image failed to load" : "Loading…" }), h("b", { text: last.row.id }));
+  } else if (last) image = muted(`${last.row.id} is drawn; its image shows here once the panes are ingested.`);
+  return [
+    lensHead(ctx, "artist", "Draws one pane per turn from the shot plan with its own image tool, then hands each to the plugin"),
+    h(
+      "div",
+      { class: "kv" },
+      h("div", {}, h("b", { class: a.total && a.drawn >= a.total ? "grn" : null, text: `${a.drawn}/${a.total}` }), h("span", { text: "Drawn" })),
+      h("div", {}, h("b", { text: cur ? cur.row.id : "—" }), h("span", { text: "Current pane" })),
+      h("div", {}, h("b", { text: last ? last.row.id : "—" }), h("span", { text: "Latest drawn" })),
+      h("div", {}, h("b", { title: a.model, text: a.model ? a.model.replace(/^[^:]+:/, "") : "—" }), h("span", { text: "Model" })),
+    ),
+    a.total
+      ? lc(
+          "Progress",
+          `shot plan r${a.rev || 1}`,
+          h(
+            "div",
+            { class: "strip" },
+            ctx.shots.map((x) => {
+              const b = h("button", { type: "button", class: "k " + (x.drawn ? "ok" : x === cur ? "warn" : "pend"), title: x.row.beat || x.row.id, text: x.row.id });
+              b.addEventListener("click", () => {
+                if (x.pane) ctx.onPick(x.pane.index);
+              });
+              return b;
+            }),
+          ),
+        )
+      : lc("Progress", "", muted("No shot plan yet: the artist starts once the plan and the environment model are in.")),
+    h(
+      "div",
+      { class: "g2" },
+      lc(cur ? "Now drawing · " + cur.row.id : "Current pane", cur ? cur.row.shot || "" : "", cur ? shotDetails(ctx, cur.row) : muted(a.total && a.drawn >= a.total ? "Every pane is drawn." : "Not drawing right now.")),
+      lc(last ? "Latest image · " + last.row.id : "Latest image", "", image),
+    ),
+  ];
+}
+
 const LENSES = {
+  artist: lensArtist,
   orchestrator: lensOrchestrator,
   dialogue: lensDialogue,
   anatomy: lensAnatomy,

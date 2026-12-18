@@ -12,6 +12,15 @@ sightlines, camera position, expected shot size). Changes are reviewed in
 scoped, batched rounds against a findings ledger with stable ids, so a finding
 can be reported, fixed, and seen to be fixed.
 
+**Write mode** starts from the text instead: point a run at a chapter (a URL,
+or a PDF, DOCX, ODT, EPUB, HTML, Markdown or text file in the folder). The
+orchestrator extracts it into `manuscript.md`, plans the shots
+(`sbr_shot_plan_set`), builds the environment, and an artist session on a
+`codex:` or `grok:` model draws every pane with the CLI's own image generation
+(`sbr_draw_start`, `sbr_pane_drawn`). The drawn panes then go through the same
+review, and art fixes come back through `sbr_redraw`. `docs/WRITER.md` is its
+contract.
+
 `docs/PLAN.md` is the source of truth for the whole build; the approved design
 is `design/f-reviewer-views.html` (open it in a browser and click **Simulate
 run**, then **Simulate change**).
@@ -132,7 +141,7 @@ and the folder id. Open that base URL in a browser, sign in with the printed
 username and password, and the **Storyboards** item is in the sidebar.
 `tmp-sb-scratch/server.log` has the server output.
 
-`mcp-smoke.mjs` runs two parts. Part 1 (run control) opens a session, reads the
+`mcp-smoke.mjs` runs four parts. Part 1 (run control) opens a session, reads the
 page's `GET state`, checks the validation of `sbr_start` (unknown folder, path
 escape, unknown model, unknown argument, unknown role), starts a run, compares
 `sbr_get` with the page's `GET run`, checks that the run's own orchestrator
@@ -142,6 +151,15 @@ batch window → the change review (fixed / still / new) → the final review �
 closed, checking the page's answer at each step. `--status-only` checks just
 that the tools are listed and answer (for a registry install). It prints one
 line per check and exits non-zero on a failure.
+
+Part 4 (write mode; `--write-only` runs it alone) drives a write run with a
+mock artist: start refusals, manuscript → shot plan → environment → drawing →
+round 1, then a redraw that comes back as one change. The scratch catalog has
+no `codex:`/`grok:` model without a signed-in account, so start the scratch
+server with `SB_FAKE_ARTIST=grok` (a dummy grok account whose CLI is kept off
+`PATH`; the smoke drives the artist itself) and `SB_COMPONENTS=1` (installs the
+component where the 0.2.x runtime expects it). Without `SB_FAKE_ARTIST` Part 4
+prints `SKIP`; `SB_REQUIRE_ARTIST=1` makes that a failure.
 
 Never run `scripts/verify.sh`, a workspace `cargo test` or the Peckboard e2e
 suite for this plugin: its checks are `npm test` and `npm run build`.

@@ -20,7 +20,8 @@ import {
   type ShotSize,
   runGeometry,
 } from "./geometry";
-import { getEnv, getPanes, getReport } from "./store";
+import { sceneOf } from "./rules";
+import { getEnv, getPanes, getReport, getShotPlan } from "./store";
 import {
   type EnvModel,
   type Review,
@@ -55,6 +56,20 @@ export function envOf(runId: string, envRev: number, at = ""): EnvModel {
 
 export function geoPanes(runId: string, sbRev: number): GeoPane[] {
   return getPanes(runId, sbRev).map((p) => ({ index: p.index, label: p.label, scene: p.scene }));
+}
+
+/// The registered panes or, in a write run before they are drawn, the shot
+/// plan's rows as panes (index = plan order, label = pane id, the same as
+/// they will be registered), so the environment builder's geometry checks
+/// cover the planned panes.
+export function plannedPanes(run: Run): GeoPane[] {
+  const registered = geoPanes(run.id, run.sb_rev);
+  if (registered.length || run.mode !== "write" || !(Number(run.shot_plan_rev) > 0)) return registered;
+  return (getShotPlan(run.id, Number(run.shot_plan_rev)) ?? []).map((p, index) => ({
+    index,
+    label: p.id,
+    scene: sceneOf(p.id),
+  }));
 }
 
 const SHOTS: ShotSize[] = ["ECU", "CU", "MCU", "MS", "WS", "EWS"];
@@ -113,7 +128,7 @@ export function geoForReview(run: Run, review: Review): GeoOutput {
 export function geoForRevision(run: Run, envRev: number, scope?: number[] | null): GeoOutput {
   return runGeometry({
     env: envOf(run.id, envRev, run.created_at),
-    panes: geoPanes(run.id, run.sb_rev),
+    panes: plannedPanes(run),
     drawn: null,
     scope: scope ?? null,
   });

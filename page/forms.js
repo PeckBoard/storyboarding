@@ -3,7 +3,7 @@
 // PLAN.md, Page → Other screens. User and agent text only via textContent.
 
 import { h, icon, setChildren } from "./dom.js";
-import { safeModels } from "./util.js";
+import { artistModels, isSourceFile, safeModels, sourceUrlProblem } from "./util.js";
 
 let comboSeq = 0;
 
@@ -60,13 +60,35 @@ export function combo({ options = [], value = null, multiple = false, placeholde
               multiple ? h("span", { class: "cb-box" }, on ? icon("check") : null) : null,
               h("span", { class: "cb-l" }, h("b", { text: o.label }), o.hint ? h("small", { text: o.hint }) : null),
             );
-            row.addEventListener("mousedown", (e) => e.preventDefault());
-            row.addEventListener("click", () => pick(o.value));
             return row;
           })
         : h("div", { class: "cb-empty", text: opts.length ? "No match" : emptyText }),
     );
   }
+  // Picking is delegated to the list and remembered from the press: a row the
+  // list repainted between press and release (a poll, an options refresh)
+  // would otherwise swallow the click, and the first pick would not take.
+  // The press never moves focus out of the search box (no blur, no close).
+  let pressed = null;
+  const rowValue = (t) => {
+    const row = t && t.closest ? t.closest(".cb-opt") : null;
+    if (!row || !list.contains(row)) return null;
+    const o = opts.find((x) => x.value === row.dataset.value);
+    return o ? o.value : null;
+  };
+  list.addEventListener("pointerdown", (e) => {
+    pressed = rowValue(e.target);
+  });
+  list.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    pressed = rowValue(e.target) ?? pressed;
+  });
+  list.addEventListener("click", (e) => {
+    // A repainted row leaves the click on the list itself (the common ancestor).
+    const v = rowValue(e.target) ?? (e.target === list ? pressed : null);
+    pressed = null;
+    if (v !== null && v !== undefined) pick(v);
+  });
   function pick(v) {
     if (multiple) {
       val = val.includes(v) ? val.filter((x) => x !== v) : [...val, v];
@@ -165,19 +187,33 @@ function fmtSize(n) {
 
 /// The New run form. `state` is `GET state`; `loadFiles(folderId)` answers
 /// `GET files`; `onSubmit(body)` posts `POST start` and resolves the run.
+/// Mode Review takes a manuscript and a storyboard; mode Write (docs/WRITER.md)
+/// takes a source document (a folder file or a URL) and an artist model.
 export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
   const folders = (state && state.folders) || [];
   const models = safeModels(state && state.models);
   const roles = ((state && state.roles) || []).filter((r) => r.reviewer);
   const defaults = (state && state.defaults) || {};
   const modelOpts = models.map((m) => ({ value: m.id, label: m.name || m.id, hint: m.id }));
+  const artistOpts = artistModels(models).map((m) => ({ value: m.id, label: m.name || m.id, hint: m.id }));
   const err = h("div", { class: "err inline", role: "alert", testid: "sb-new-error" });
   err.hidden = true;
+
+  let mode = "review";
+  let srcKind = "file";
+  const modeBtns = ["review", "write"].map((m) =>
+    h("button", { type: "button", role: "radio", "data-mode": m, testid: "sb-new-mode-" + m, onclick: () => setMode(m) }, m === "review" ? "Review" : "Write"),
+  );
+  const modeSeg = h("div", { class: "seg mode", role: "radiogroup", "aria-label": "Mode", testid: "sb-new-mode" }, modeBtns);
+  const modeHint = h("small", { class: "fh" });
 
   const filesNote = h("p", { class: "hint", testid: "sb-files-note" });
   const title = h("input", { class: "inp", type: "text", maxlength: "200", placeholder: "Chapter 4 — Airlock", testid: "sb-new-title" });
   const manuscript = combo({ placeholder: "Choose the manuscript", label: "Manuscript", testid: "sb-new-manuscript", emptyText: "No text files listed" });
   const source = combo({ placeholder: "Choose a folder of panes or a PDF", label: "Storyboard source", testid: "sb-new-source", emptyText: "No image folders or PDFs listed" });
+  const docFile = combo({ placeholder: "Choose the chapter file", label: "Source file", testid: "sb-new-doc", emptyText: "No pdf, docx, odt, md, txt, html or epub files listed" });
+  const docUrl = h("input", { class: "inp", type: "url", maxlength: "2000", placeholder: "https://example.com/chapter-4", testid: "sb-new-url", "aria-label": "Source URL", autocomplete: "off", spellcheck: "false" });
+  const artist = combo({ options: artistOpts, value: artistOpts.length === 1 ? artistOpts[0].value : null, placeholder: "Choose the artist model", label: "Artist model", testid: "sb-new-artist", emptyText: "No codex: or grok: models available" });
   const refs = combo({ multiple: true, placeholder: "None", label: "References", testid: "sb-new-refs", emptyText: "No files listed" });
   const model = combo({ options: modelOpts, value: defaults.model || (modelOpts[0] && modelOpts[0].value) || null, label: "Orchestrator model", testid: "sb-new-model" });
   const folder = combo({
@@ -188,6 +224,53 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
     testid: "sb-new-folder",
     onChange: (v) => fillFiles(v),
   });
+
+  // Source: a folder file or a URL (a radio pair), then the control for it.
+  const kindName = "sb-src-kind-" + ++comboSeq;
+  const kindRadios = ["file", "url"].map((k) => {
+    const r = h("input", { type: "radio", name: kindName, value: k, checked: k === "file", testid: "sb-new-src-" + k });
+    r.addEventListener("change", () => {
+      if (r.checked) setKind(k);
+    });
+    return h("label", { class: "chk" }, r, h("span", { text: k === "file" ? "File in the folder" : "Web page (URL)" }));
+  });
+  const docFileWrap = h("div", { class: "srcin" }, docFile.el);
+  const docUrlWrap = h("div", { class: "srcin" }, docUrl);
+  const sourceFld = h(
+    "div",
+    { class: "fld wide", testid: "sb-new-src" },
+    h("span", { class: "fl", text: "Source" }),
+    h("div", { class: "radios", role: "radiogroup", "aria-label": "Source kind" }, kindRadios),
+    docFileWrap,
+    docUrlWrap,
+    h("small", { class: "fh", text: "The chapter to storyboard: pdf, docx, odt, md, txt, html or epub, or a public http(s) page." }),
+  );
+  const manuscriptFld = field("Manuscript", manuscript.el);
+  const sourceSbFld = field("Storyboard source", source.el, "A folder of pane images, a folder of page images, or a PDF.");
+  const artistFld = field("Artist model", artist.el, "Draws every pane with its own image tool; codex: and grok: models only.");
+
+  function setKind(k) {
+    srcKind = k;
+    docFileWrap.hidden = k !== "file";
+    docUrlWrap.hidden = k !== "url";
+  }
+  function setMode(m) {
+    mode = m;
+    for (const b of modeBtns) {
+      const on = b.dataset.mode === m;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    const write = m === "write";
+    manuscriptFld.hidden = write;
+    sourceSbFld.hidden = write;
+    sourceFld.hidden = !write;
+    artistFld.hidden = !write;
+    modeHint.textContent = write
+      ? "Write: an artist session draws the storyboard from the chapter, then the reviewers check it."
+      : "Review: the reviewers check an existing storyboard against its manuscript.";
+    err.hidden = true;
+  }
 
   const enabled = new Set(roles.map((r) => r.id));
   const roleModels = {};
@@ -214,7 +297,7 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
   let filesSeq = 0;
   async function fillFiles(fid) {
     const my = ++filesSeq;
-    for (const c of [manuscript, source, refs]) {
+    for (const c of [manuscript, source, refs, docFile]) {
       c.setOptions([]);
       c.disable(true);
     }
@@ -233,8 +316,9 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
         ...(f.dirs || []).map((d) => ({ value: d.path, label: d.path + "/", hint: `${d.images} image${d.images === 1 ? "" : "s"}` })),
         ...files.filter((x) => x.kind === "pdf").map((x) => ({ value: x.path, label: x.path, hint: "PDF · " + fmtSize(x.size) })),
       ]);
+      docFile.setOptions(files.filter((x) => isSourceFile(x.path)).map((x) => ({ value: x.path, label: x.path, hint: fmtSize(x.size) })));
       refs.setOptions(files.map((x) => ({ value: x.path, label: x.path, hint: x.kind })));
-      for (const c of [manuscript, source, refs]) c.disable(false);
+      for (const c of [manuscript, source, refs, docFile]) c.disable(false);
       filesNote.textContent = f.live
         ? `${files.length} files listed${f.truncated ? " (list cut short)" : ""}.`
         : `${files.length} files, as listed ${f.indexed_at ? new Date(f.indexed_at).toLocaleString() : "earlier"}. ${f.hint || ""}`;
@@ -251,10 +335,13 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
       "div",
       { class: "pad fgrid" },
       err,
+      h("div", { class: "fld wide" }, h("span", { class: "fl", text: "Mode" }), modeSeg, modeHint),
       field("Folder", folder.el),
       field("Title", title),
-      field("Manuscript", manuscript.el),
-      field("Storyboard source", source.el, "A folder of pane images, a folder of page images, or a PDF."),
+      manuscriptFld,
+      sourceSbFld,
+      sourceFld,
+      artistFld,
       field("References", refs.el, "Character sheets, set sheets, beat sheets."),
       filesNote,
       field("Orchestrator model", model.el),
@@ -269,14 +356,19 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
       h("div", { class: "factions" }, h("button", { class: "btn ghost", type: "button", onclick: onCancel }, "Cancel"), submit),
     ),
   );
+  setKind("file");
+  setMode("review");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     err.hidden = true;
+    const write = mode === "write";
     const body = {
+      mode,
       folder_id: folder.get(),
       title: title.value.trim(),
-      manuscript: manuscript.get(),
-      storyboard_source: source.get(),
+      ...(write
+        ? { source: srcKind === "file" ? { path: docFile.get() } : { url: docUrl.value.trim() }, artist_model: artist.get() }
+        : { manuscript: manuscript.get(), storyboard_source: source.get() }),
       references: refs.get(),
       model: model.get(),
       settings: {
@@ -286,9 +378,18 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
         roundCap: Number(cap.value),
       },
     };
-    const missing = [!body.folder_id && "a folder", !body.title && "a title", !body.manuscript && "the manuscript", !body.storyboard_source && "the storyboard source", !body.model && "a model"].filter(Boolean);
-    if (missing.length) {
-      err.textContent = "Choose " + missing.join(", ") + ".";
+    const missing = [
+      !body.folder_id && "a folder",
+      !body.title && "a title",
+      !write && !body.manuscript && "the manuscript",
+      !write && !body.storyboard_source && "the storyboard source",
+      write && srcKind === "file" && !body.source.path && "the source file",
+      write && !body.artist_model && "an artist model",
+      !body.model && "a model",
+    ].filter(Boolean);
+    const urlProblem = write && srcKind === "url" ? sourceUrlProblem(body.source.url) : "";
+    if (missing.length || urlProblem) {
+      err.textContent = [missing.length ? "Choose " + missing.join(", ") + "." : "", urlProblem].filter(Boolean).join(" ");
       err.hidden = false;
       return;
     }

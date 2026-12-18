@@ -60,6 +60,7 @@ import {
   isLedgerSettled,
   isLive,
 } from "./types";
+import { artistBusy } from "./writeTools";
 
 // ── Ids and small helpers ───────────────────────────────────────────────────
 
@@ -205,6 +206,7 @@ export function startReview(run: Run, review: Review): Review {
   // A batch window only exists because a change was recorded, which is what
   // picks a run back up from `needs-owner`: its reason must not linger.
   run.owner_reason = null;
+  run.owner_pause = null;
   run.phase = "review";
   run.active_review_id = review.id;
   run.now = clip(
@@ -776,6 +778,7 @@ export function submitChange(
     // The owner (or a session) has acted on what paused the run.
     run.status = "reviewing";
     run.owner_reason = null;
+    run.owner_pause = null;
   }
   if (run.status === "intake") run.status = "reviewing";
   run.phase = "fixes";
@@ -834,6 +837,9 @@ export function tick(run: Run): { started: string[]; closed: boolean } {
 /// entry is settled (PLAN.md, Closing). Status is derived, never asked for.
 function maybeStartFinalReview(run: Run, started: string[]): void {
   if (run.pane_count <= 0) return;
+  // A write run whose artist still owes panes (a first pass or a redraw) is
+  // not finished: the redraw becomes a change review when it is handed in.
+  if (artistBusy(run)) return;
   const reviews = listReviews(run);
   if (reviews.some((r) => r.status === "batching" || r.status === "running")) return;
   if (!reviews.some((r) => r.kind === "full" && r.status === "done")) return;

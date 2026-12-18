@@ -28,9 +28,12 @@ import {
   requireRun,
 } from "./store";
 import {
+  type OwnerPause,
   type ReviewerRole,
   type Run,
   type RunSettings,
+  type RunSource,
+  ARTIST_PROVIDERS,
   DEFAULT_BATCH_WINDOW_SEC,
   DEFAULT_ROUND_CAP,
   LIMITS,
@@ -38,7 +41,7 @@ import {
   ROLE_INFO,
   isLive,
 } from "./types";
-import { assertRelPath } from "./validate";
+import { assertRelPath, modeArg, sourceArg } from "./validate";
 import { errMsg } from "./verdict";
 
 function str(v: unknown): string {
@@ -91,6 +94,38 @@ export function failRun(run: Run, reason: string): void {
   appendActivity(run.id, run.now, "failed");
 }
 
+/// Pause a live run for the owner (`needs-owner`) on something a session is
+/// waiting for — an artist that went silent, a usage limit — so the run is
+/// not failed for it. The run picks itself back up (`resumeFromPause`) when
+/// that session makes progress again. A run already paused keeps its first
+/// reason.
+export function pauseForOwner(run: Run, pause: Omit<OwnerPause, "resume_status">, reason: string): boolean {
+  if (!isLive(run)) return false;
+  run.owner_pause = { ...pause, resume_status: run.status === "reviewing" ? "reviewing" : "intake" };
+  run.status = "needs-owner";
+  run.owner_reason = clip(reason, LIMITS.activityLine);
+  run.now = clip(`Paused for you: ${run.owner_reason}`, LIMITS.activityLine);
+  run.updated_at = nowIso();
+  putRun(run);
+  appendActivity(run.id, run.now, "failed");
+  return true;
+}
+
+/// The session a watchdog pause waits on made progress: back to the status
+/// the run had. A round-cap pause (no `owner_pause`) is left for the owner.
+export function resumeFromPause(run: Run, sid: string): boolean {
+  const pause = run.owner_pause;
+  if (run.status !== "needs-owner" || !pause || pause.session_id !== sid) return false;
+  run.status = pause.resume_status;
+  run.owner_reason = null;
+  run.owner_pause = null;
+  run.now = clip(`Resumed: the ${roleLabel(pause.role).toLowerCase()} is working again`, LIMITS.activityLine);
+  run.updated_at = nowIso();
+  putRun(run);
+  appendActivity(run.id, run.now, "info");
+  return true;
+}
+
 // ── Models ──────────────────────────────────────────────────────────────────
 
 /// The model catalog without Fable (never used anywhere in this plugin).
@@ -130,6 +165,30 @@ function chooseModel(wanted: unknown, models: ModelChoice[], where: string): str
   if (/fable/i.test(want)) throw new Error(`${where}: Fable models are not used by this plugin`);
   if (models.length && !models.some((m) => m.id === want)) {
     throw new Error(`${where}: model '${want}' is not available; available: ${modelIds(models)}`);
+  }
+  return want;
+}
+
+/// Write mode's artist model: required, a codex: or grok: model (they have a
+/// native image tool), and in the catalog when there is one.
+export function chooseArtistModel(wanted: unknown, models: ModelChoice[]): string {
+  const want = str(wanted);
+  if (!want) {
+    throw new Error(
+      `artist_model is required in write mode: a ${ARTIST_PROVIDERS.map((p) => `${p}:`).join(" or ")} model`,
+    );
+  }
+  if (!ARTIST_PROVIDERS.some((p) => want.startsWith(`${p}:`))) {
+    throw new Error(
+      `artist_model '${want}' cannot draw: it must be a ${ARTIST_PROVIDERS.map((p) => `${p}:`).join(" or ")} ` +
+        "model (they have a native image tool)",
+    );
+  }
+  if (models.length && !models.some((m) => m.id === want)) {
+    const artists = models.filter((m) => ARTIST_PROVIDERS.some((p) => m.id.startsWith(`${p}:`)));
+    throw new Error(
+      `artist_model '${want}' is not available; available artist models: ${modelIds(artists) || "none"}`,
+    );
   }
   return want;
 }
@@ -203,6 +262,9 @@ const START_FIELDS = [
   "references",
   "model",
   "settings",
+  "mode",
+  "source",
+  "artist_model",
 ];
 
 export interface StartInput {
@@ -213,6 +275,18 @@ export interface StartInput {
   references?: unknown;
   model?: unknown;
   settings?: unknown;
+  mode?: unknown;
+  source?: unknown;
+  artist_model?: unknown;
+}
+
+function given(v: unknown): boolean {
+  return v !== undefined && v !== null && v !== "";
+}
+
+/// The write-mode work folder (docs/WRITER.md: `<work>`).
+export function workDir(runId: string): string {
+  return `.storyboards/${runId}`;
 }
 
 /// Validate, create the run document, its orchestrator session and the
@@ -224,8 +298,24 @@ export function startRun(body: StartInput, startedBy: string): Run {
   onlyKeys(body as Record<string, any>, START_FIELDS);
   const folder = requireFolder(body.folder_id);
   const title = reqString(body as Record<string, any>, "title", LIMITS.title);
-  const manuscript = assertRelPath("manuscript", body.manuscript);
-  const storyboardSource = assertRelPath("storyboard_source", body.storyboard_source);
+  const mode = modeArg(body.mode);
+  let manuscript = "";
+  let storyboardSource = "";
+  let source: RunSource | null = null;
+  if (mode === "write") {
+    for (const f of ["manuscript", "storyboard_source"] as const) {
+      if (given(body[f])) {
+        throw new Error(`${f} is not taken in write mode: the run writes it (give source instead)`);
+      }
+    }
+    source = sourceArg(body.source);
+  } else {
+    for (const f of ["source", "artist_model"] as const) {
+      if (given(body[f])) throw new Error(`${f} is only taken in write mode (mode: "write")`);
+    }
+    manuscript = assertRelPath("manuscript", body.manuscript);
+    storyboardSource = assertRelPath("storyboard_source", body.storyboard_source);
+  }
 
   const references: string[] = [];
   if (body.references !== undefined && body.references !== null) {
@@ -241,11 +331,14 @@ export function startRun(body: StartInput, startedBy: string): Run {
 
   const models = safeModels();
   const model = chooseModel(body.model, models, "model");
+  const artistModel = mode === "write" ? chooseArtistModel(body.artist_model, models) : null;
   const settings = parseSettings(body.settings, model, models);
 
   const ts = nowIso();
+  const id = newId();
+  if (mode === "write") storyboardSource = `${workDir(id)}/panes`;
   const run: Run = {
-    id: newId(),
+    id,
     folder_id: folder.id,
     title,
     manuscript,
@@ -254,7 +347,7 @@ export function startRun(body: StartInput, startedBy: string): Run {
     sb_rev: 0,
     env_rev: 0,
     status: "intake",
-    phase: "intake",
+    phase: mode === "write" ? "ingest" : "intake",
     settings,
     model,
     session_id: null,
@@ -273,13 +366,26 @@ export function startRun(body: StartInput, startedBy: string): Run {
     started_by: startedBy,
     created_at: ts,
     updated_at: ts,
+    ...(mode === "write"
+      ? {
+          mode: "write" as const,
+          source,
+          artist_model: artistModel,
+          artist_session_id: null,
+          manuscript_rev: 0,
+          shot_plan_rev: 0,
+          drawn: 0,
+        }
+      : {}),
   };
   const prompt = systemPrompt(run, capsOf([...SESSION_TOOL_NAMES, ...ENV_TOOL_NAMES]));
   assertFits(RUNS, run.id, run);
   putRun(run);
   appendActivity(
     run.id,
-    `Run started: ${title} · ${settings.roles.length} reviewer roles · orchestrator ${model}`,
+    mode === "write"
+      ? `Run started (write): ${title} · artist ${artistModel} · ${settings.roles.length} reviewer roles · orchestrator ${model}`
+      : `Run started: ${title} · ${settings.roles.length} reviewer roles · orchestrator ${model}`,
     "info",
   );
 
@@ -287,7 +393,7 @@ export function startRun(body: StartInput, startedBy: string): Run {
   try {
     sid = orchestrateCreateSession({
       folder_id: folder.id,
-      name: clip(`Storyboard review: ${title}`, 200),
+      name: clip(`${mode === "write" ? "Storyboard writer" : "Storyboard review"}: ${title}`, 200),
       model,
       system_prompt: prompt,
     });
@@ -313,12 +419,15 @@ export function startRun(body: StartInput, startedBy: string): Run {
 
 // ── Cancel ──────────────────────────────────────────────────────────────────
 
+/// Stop the orchestrator and, in write mode, the artist.
 function stopSession(run: Run): void {
-  if (!run.session_id) return;
-  try {
-    orchestrateTerminate(run.session_id);
-  } catch (_e) {
-    // no running agent, or the session is gone: nothing to stop
+  for (const sid of [run.session_id, run.artist_session_id]) {
+    if (!sid) continue;
+    try {
+      orchestrateTerminate(sid);
+    } catch (_e) {
+      // no running agent, or the session is gone: nothing to stop
+    }
   }
 }
 

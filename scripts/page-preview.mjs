@@ -7,7 +7,8 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty` picks the fixture moment,
+// Host page query: `at=change|running|noenv|empty|write-plan|write-drawing|write-review`
+// picks the fixture moment (write-* are writer-mode runs, docs/WRITER.md),
 // `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`), `h=` a frame
 // height in px (to capture a narrow page whole).
 // The page is served with its real Content-Security-Policy (src/page.ts).
@@ -73,6 +74,8 @@ function answer(at, method, p, body) {
       models: [
         { id: "claude:claude-opus-5-5", name: "Opus 5.5", provider: "claude", tier: 4 },
         { id: "claude:claude-sonnet-5-5", name: "Sonnet 5.5", provider: "claude", tier: 3 },
+        { id: "codex:gpt-5.5-codex", name: "GPT-5.5 Codex", provider: "codex", tier: 4 },
+        { id: "grok:grok-5", name: "Grok 5", provider: "grok", tier: 4 },
       ],
       roles: ROLES,
       phases: PHASES,
@@ -95,6 +98,8 @@ function answer(at, method, p, body) {
       files: [
         { path: "manuscript/ch4.md", size: 18200, kind: "text" },
         { path: "manuscript/ch5.md", size: 15400, kind: "text" },
+        { path: "manuscript/ch4.docx", size: 48200, kind: "other" },
+        { path: "manuscript/book.epub", size: 912000, kind: "other" },
         { path: "boards/ch4.pdf", size: 4200000, kind: "pdf" },
         { path: "refs/mara.png", size: 120000, kind: "image" },
         { path: "refs/ilo.png", size: 118000, kind: "image" },

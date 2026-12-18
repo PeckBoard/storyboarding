@@ -14,11 +14,14 @@ import { getSessionIndex, listRuns } from "./store";
 import {
   type Run,
   type RunStatus,
+  ARTIST_PROVIDERS,
   DEFAULT_BATCH_WINDOW_SEC,
   DEFAULT_ROUND_CAP,
   LIMITS,
   REVIEWER_ROLES,
+  RUN_MODES,
   RUN_STATUSES,
+  SOURCE_EXTENSIONS,
 } from "./types";
 
 /// Output bounds.
@@ -112,9 +115,13 @@ export function toolStart(args: any, context: any): unknown {
   return {
     run: runSummary(run),
     next:
-      "The run is in intake with an orchestrator session: it registers the panes (sbr_set_panes), " +
-      "then starts round 1 (sbr_phase) and spawns one reviewer session per role. Watch it on the " +
-      "Storyboards page; you do not have to do anything else.",
+      run.mode === "write"
+        ? "The run is in ingest with an orchestrator session: it extracts the chapter text, plans the " +
+          "shots, builds the environment and has the artist draw every pane; round 1 then starts by " +
+          "itself. Watch it on the Storyboards page; you do not have to do anything else."
+        : "The run is in intake with an orchestrator session: it registers the panes (sbr_set_panes), " +
+          "then starts round 1 (sbr_phase) and spawns one reviewer session per role. Watch it on the " +
+          "Storyboards page; you do not have to do anything else.",
     page_hint: pageHint(run.id),
   };
 }
@@ -193,7 +200,9 @@ export const RUN_TOOL_SCHEMAS = [
       "Start a storyboard review run: a structured review of a storyboard against its manuscript " +
       "with one Peckboard session per reviewer role, shown live on the Storyboards page. Every " +
       "path is relative to the run's folder. The run is created in intake with an orchestrator " +
-      "session; panes, the environment model and the reviews follow from there." +
+      "session; panes, the environment model and the reviews follow from there. With mode " +
+      '"write" the run first DRAWS the storyboard from chapter text (source) with an artist ' +
+      "session (artist_model), then reviews it the same way." +
       NOT_RUN_SESSIONS,
     input_schema: {
       type: "object",
@@ -203,12 +212,33 @@ export const RUN_TOOL_SCHEMAS = [
           description: "Peckboard folder id holding the manuscript and the storyboard.",
         },
         title: { type: "string", description: `What is being reviewed, e.g. "Chapter 4 — Airlock" (max ${LIMITS.title} characters).` },
-        manuscript: { type: "string", description: "Folder-relative path of the manuscript file." },
+        manuscript: { type: "string", description: "Review mode (required there): folder-relative path of the manuscript file." },
         storyboard_source: {
           type: "string",
           description:
-            "Folder-relative path of the storyboard: a directory of one image per pane, a " +
-            "directory of page images, or a PDF.",
+            "Review mode (required there): folder-relative path of the storyboard: a directory of " +
+            "one image per pane, a directory of page images, or a PDF.",
+        },
+        mode: {
+          type: "string",
+          enum: [...RUN_MODES],
+          description: 'review (default): review an existing storyboard. write: draw one from chapter text first.',
+        },
+        source: {
+          type: "object",
+          description:
+            `Write mode (required there): exactly one of path (a folder file: ${SOURCE_EXTENSIONS.join(", ")}) ` +
+            `or url (http/https, max ${LIMITS.url} characters, no credentials).`,
+          properties: {
+            path: { type: "string", description: "Folder-relative path of the chapter's source document." },
+            url: { type: "string", description: "http or https URL of the chapter's source document." },
+          },
+          additionalProperties: false,
+        },
+        artist_model: {
+          type: "string",
+          description:
+            `Write mode (required there): model id for the artist session; must start with ${ARTIST_PROVIDERS.map((p) => `${p}:`).join(" or ")} (a native image tool).`,
         },
         references: {
           type: "array",
@@ -254,7 +284,7 @@ export const RUN_TOOL_SCHEMAS = [
           additionalProperties: false,
         },
       },
-      required: ["folder_id", "title", "manuscript", "storyboard_source"],
+      required: ["folder_id", "title"],
       additionalProperties: false,
     },
   },

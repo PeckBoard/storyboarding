@@ -21,6 +21,7 @@ export const HOST_FUNCTIONS = [
   "orchestrate_send",
   "orchestrate_terminate",
   "read_file_base64",
+  "read_file",
   "list_project_files",
 ];
 
@@ -87,13 +88,16 @@ export const PNG_1X1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
 
 /// The folders, models, files and session host functions a run needs, plus the
-/// created sessions and the messages sent to them.
+/// created sessions and the messages sent to them. `files` holds base64
+/// (images), `texts` UTF-8 text (`peckboard_read_file`).
 export function runHost(
   seed: Record<string, unknown> = {},
   files: Record<string, string> = {},
+  texts: Record<string, string> = {},
 ): {
   docs: Record<string, unknown>;
   files: Record<string, string>;
+  texts: Record<string, string>;
   sessions: { id: string; input: any }[];
   sent: { session_id: string; text: string }[];
   terminated: string[];
@@ -106,11 +110,17 @@ export function runHost(
   return {
     docs: store.docs,
     files,
+    texts,
     sessions,
     sent,
     terminated,
     handlers: {
       ...store.handlers,
+      peckboard_read_file: ({ path }: any) => {
+        const content = texts[path];
+        if (content === undefined) return { error: `path '${path}' is outside the folder or missing` };
+        return { content, truncated: false, size: Buffer.byteLength(content, "utf8") };
+      },
       peckboard_read_file_base64: ({ path }: any) => {
         const base64 = files[path];
         if (base64 === undefined) return { error: `path '${path}' is outside the folder or missing` };

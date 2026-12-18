@@ -10,7 +10,7 @@
 // counter is reset instead.
 
 import { orchestrateSend } from "./host";
-import { failRun } from "./runs";
+import { failRun, pauseForOwner, resumeFromPause } from "./runs";
 import {
   finishReviewIfDone,
   failRole,
@@ -20,9 +20,10 @@ import {
   settleRole,
   tick,
 } from "./flow";
-import { nudgeMessage, roleNudgeMessage } from "./prompt";
+import { artistNudgeMessage, nudgeMessage, roleNudgeMessage } from "./prompt";
 import {
   appendActivity,
+  getDrawing,
   getPanes,
   getReview,
   getRun,
@@ -33,8 +34,9 @@ import {
   putRun,
   putSessionIndex,
 } from "./store";
-import { type Review, type RoleState, type Run, LIMITS, isLive } from "./types";
+import { type Review, type RoleState, type RoleStatus, type Run, LIMITS, isLive, roleName } from "./types";
 import { errMsg } from "./verdict";
+import { artistBusy, artistNextMessage, artistPending } from "./writeTools";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -46,11 +48,34 @@ function howEnded(payload: any): string {
   return `${outcome}${reason ? `: ${reason}` : ""}`;
 }
 
+/// A turn that crashed on a usage, rate or quota limit. Nudging it would only
+/// crash again (and count towards failing the run), so the run waits for the
+/// owner instead. The host gives only the outcome and a free-text reason.
+export function limitReason(payload: any): string | null {
+  if (str(payload?.outcome) !== "crashed") return null;
+  const reason = str(payload?.reason);
+  // "rate" only as a word (rate limit, rate_limit_error, 429 Rate exceeded),
+  // never inside one ("could not generate the image").
+  return /limit|quota|usage|\brate\b|\brate[_-]/i.test(reason) ? reason : null;
+}
+
+/// Pause the run for a session's usage limit (it resumes when that session
+/// makes progress again); a run that is not live is left as it is.
+function pauseForLimit(run: Run, sid: string, role: string, reason: string): Record<string, unknown> {
+  const paused = pauseForOwner(
+    run,
+    { kind: "usage_limit", role, session_id: sid },
+    `${roleName(role)} hit a usage limit: ${reason}`,
+  );
+  return { ok: true, usage_limit: true, paused };
+}
 /// Is the orchestrator's move the one the run is waiting for? While a review
-/// batches or runs it is the reviewers' move, not its.
+/// batches or runs it is the reviewers' move, and while the write-mode artist
+/// draws (or redraws) it is the artist's, not its.
 export function orchestratorHasWork(run: Run, reviews: Review[]): boolean {
   if (!isLive(run)) return false;
   if (reviews.some((r) => r.status === "batching" || r.status === "running")) return false;
+  if (artistBusy(run)) return false;
   return true;
 }
 
@@ -69,6 +94,7 @@ export function onAgentEnded(payload: any): Record<string, unknown> {
   if (!fresh) return { ok: true };
 
   if (entry.role === "orchestrator") return orchestratorEnded(fresh, sid, payload);
+  if (entry.role === "artist") return artistEnded(fresh, sid, payload);
   if (entry.review_id && entry.role !== "environment_builder" && entry.role !== "findings_reviewer") {
     return reviewerEnded(fresh, sid, entry.review_id, entry.role, payload);
   }
@@ -83,6 +109,15 @@ function orchestratorEnded(run: Run, sid: string, payload: any): Record<string, 
   const last = Number(run.seq_at_last_end) || 0;
   const reviews = listReviews(run);
 
+  if (seq !== last) resumeFromPause(run, sid);
+  const limit = limitReason(payload);
+  if (limit) {
+    run.seq_at_last_end = seq;
+    run.idle_ends = 0;
+    putRun(run);
+    return pauseForLimit(run, sid, "orchestrator", limit);
+  }
+
   if (!isLive(run)) {
     if (seq !== last) {
       run.seq_at_last_end = seq;
@@ -91,8 +126,14 @@ function orchestratorEnded(run: Run, sid: string, payload: any): Record<string, 
     return { ok: true, live: false };
   }
   if (seq !== last) {
+    // Progress whose last step was a note-only sbr_phase, while the run is
+    // waiting on the orchestrator, is how it gives up ("say so with sbr_phase
+    // and stop"): nobody else will move the run, so it must not count as work.
+    const stalled = Number(run.note_seq) === seq && orchestratorHasWork(run, reviews);
     run.seq_at_last_end = seq;
     run.idle_ends = 0;
+    if (stalled) return orchestratorStalled(run, sid, howEnded(payload));
+    run.stall_ends = 0;
     putRun(run);
     return { ok: true, progress: true };
   }
@@ -123,6 +164,39 @@ function orchestratorEnded(run: Run, sid: string, payload: any): Record<string, 
     return { ok: true, failed: true };
   }
   return { ok: true, nudged: true };
+}
+
+/// The orchestrator ended a turn whose only progress was a note while the run
+/// waits on it. One nudge; at the next such turn the run pauses for the owner
+/// with the orchestrator's note as the reason (it resumes when the
+/// orchestrator makes real progress again), so a run never idles in
+/// `reviewing` with nothing live.
+function orchestratorStalled(run: Run, sid: string, how: string): Record<string, unknown> {
+  run.stall_ends = (Number(run.stall_ends) || 0) + 1;
+  if (run.stall_ends >= LIMITS.idleEnds) {
+    run.stall_ends = 0;
+    putRun(run);
+    const paused = pauseForOwner(
+      run,
+      { kind: "orchestrator_stopped", role: "orchestrator", session_id: sid },
+      `the orchestrator stopped with the run waiting on it: ${run.now || "no reason given"}`,
+    );
+    return { ok: true, stopped: true, paused };
+  }
+  run.updated_at = nowIso();
+  putRun(run);
+  appendActivity(run.id, `Watchdog: the orchestrator's turn ended (${how}) with only a note while the run waits on it; nudged it`, "info");
+  try {
+    orchestrateSend(sid, nudgeMessage(run));
+  } catch (_e) {
+    pauseForOwner(
+      run,
+      { kind: "orchestrator_stopped", role: "orchestrator", session_id: sid },
+      `the orchestrator stopped and could not be resumed: ${run.now || "no reason given"}`,
+    );
+    return { ok: true, stopped: true, paused: true };
+  }
+  return { ok: true, nudged: true, stalled: true };
 }
 // ── A reviewer ────────────────────────────────────────────────────────────────────────
 // A reviewer's turn end is the moment to look at its AUTHORITATIVE state,
@@ -155,10 +229,21 @@ function reviewerEnded(
   const progressed = seq !== (Number(role.seq_at_last_end) || 0);
   role.seq_at_last_end = seq;
   const how = howEnded(payload);
+  if (progressed) resumeFromPause(run, sid);
+  const limit = limitReason(payload);
+  if (limit) {
+    // Nudging a limited session only crashes it again: no nudge, no idle
+    // count; the run waits for the owner.
+    role.activity = "Paused: its session hit a usage limit";
+    putReview(review);
+    return pauseForLimit(run, sid, roleId, limit);
+  }
 
   releaseChecking(review, role);
   settleRole(review, role);
-  if (role.status === "clear" || role.status === "findings") {
+  // settleRole may move the status on; re-read it past TS's narrowing above.
+  const settled = role.status as RoleStatus;
+  if (settled === "clear" || settled === "findings") {
     putReview(review);
     finishReviewIfDone(run, review);
     return { ok: true, finished: role.status };
@@ -257,7 +342,14 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
   const entry = getSessionIndex(sid);
   if (!entry) return { ok: true };
   const seq = Number(entry.progress_seq) || 0;
-  if (seq !== (Number(entry.seq_at_last_end) || 0)) {
+  const progressed = seq !== (Number(entry.seq_at_last_end) || 0);
+  if (progressed) resumeFromPause(run, sid);
+  const limit = limitReason(payload);
+  if (limit) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    return pauseForLimit(run, sid, roleId, limit);
+  }
+  if (progressed) {
     putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
     return { ok: true, progress: true };
   }
@@ -271,6 +363,21 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
       `Watchdog: the ${roleId} session stopped (${how}) without finishing; spawn a fresh one`,
       "failed",
     );
+    // Nothing else wakes the orchestrator, which ended its turn waiting for this
+    // session: tell it, so it spawns a fresh one or gives up (and a give-up
+    // pauses the run for the owner, `orchestratorStalled`).
+    if (isLive(run) && run.session_id) {
+      try {
+        orchestrateSend(
+          run.session_id,
+          `Storyboarding run ${run.id}: the ${roleName(roleId).toLowerCase()} session stopped without ` +
+            "finishing. Spawn a fresh one for the same job now, or, if the run cannot go on, say why with " +
+            "sbr_phase (note) and stop.",
+        );
+      } catch (_e) {
+        // The activity line above is the record.
+      }
+    }
     return { ok: true, given_up: true };
   }
   appendActivity(run.id, `Watchdog: the ${roleId} session ended a turn (${how}) without progress; nudged it`, "info");
@@ -284,4 +391,100 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
     appendActivity(run.id, `The ${roleId} session could not be resumed`, "failed");
   }
   return { ok: true, nudged: true };
+}
+
+// ── The write-mode artist ─────────────────────────────────────────────────────
+// The artist draws in two turns per pane: the image turn ENDS WITHOUT A TOOL
+// CALL by design (Peckboard copies the generated image out when the turn
+// ends), then the next turn converts it and calls sbr_pane_drawn. Every turn
+// end without sbr_pane_drawn gets `artistNudgeMessage` (which says to hand
+// the image in if it exists, else generate it): the first one after a brief
+// is the normal image turn, the second a real nudge, and the third
+// (LIMITS.artistIdleEnds) PAUSES the run for the owner (`needs-owner`): the
+// artist is most likely waiting for a command approval (the converter), which
+// the plugin cannot see. No more nudges then; its next sbr_pane_drawn picks
+// the run back up (resumeFromPause). A turn that crashed on a usage limit
+// pauses the same way. A turn that handed a
+// pane in resets the count, and when a pane is still owed it is ALWAYS sent
+// something: in the first pass the next pane's brief (never sent from inside
+// sbr_pane_drawn — a per-turn provider gets queued messages in the tool
+// result, would draw the next pane in that same turn and end with nothing
+// left to wake it), in a redraw the continue message ("if you already
+// generated <pane>, hand it in, else generate it now"). A send that fails
+// fails the run. With nothing owed, its turn ends are left alone.
+
+function artistEnded(run: Run, sid: string, payload: any): Record<string, unknown> {
+  if (run.artist_session_id !== sid) return { ok: true };
+  const entry = getSessionIndex(sid);
+  if (!entry) return { ok: true };
+  if (!isLive(run) && run.status !== "needs-owner") return { ok: true, live: false };
+  const doc = getDrawing(run.id);
+  const pending = artistPending(doc);
+  const seq = Number(entry.progress_seq) || 0;
+  const progressed = seq !== (Number(entry.seq_at_last_end) || 0);
+  if (progressed) resumeFromPause(run, sid);
+  const limit = limitReason(payload);
+  if (limit && pending.length) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    return pauseForLimit(run, sid, "artist", limit);
+  }
+  if (!pending.length || progressed) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    if (progressed && pending.length && doc) {
+      // A pane is still owed after a turn that handed one in: in the first
+      // pass the next pane's brief (sent here, at the turn end), in a redraw
+      // the continue message. Without it a per-turn provider that drew the
+      // next pane in the same turn would be left waiting for ever.
+      let next: { text: string; brief: boolean };
+      try {
+        next = artistNextMessage(run, doc, pending);
+      } catch (e) {
+        failRun(run, `the artist could not be briefed on ${pending[0]}: ${errMsg(e)}`);
+        return { ok: true, failed: true };
+      }
+      return sendArtist(
+        run,
+        sid,
+        next.text,
+        next.brief ? { ok: true, progress: true, briefed: pending[0] } : { ok: true, progress: true, continued: true },
+      );
+    }
+    return { ok: true, progress: progressed, idle: !pending.length };
+  }
+  if (run.status === "needs-owner" && run.owner_pause?.session_id === sid) {
+    // Paused on this artist: the owner is looking; nudging would only pile up.
+    putSessionIndex(sid, { ...entry, seq_at_last_end: seq });
+    return { ok: true, paused: true };
+  }
+  const idle = (Number(entry.idle_ends) || 0) + 1;
+  putSessionIndex(sid, { ...entry, idle_ends: idle, seq_at_last_end: seq });
+  const how = howEnded(payload);
+  if (idle >= LIMITS.artistIdleEnds) {
+    const paused = pauseForOwner(
+      run,
+      { kind: "artist_silent", role: "artist", session_id: sid },
+      `The artist has not handed in ${pending[0]} — open its session: it may be waiting for a command ` +
+        `approval (approve magick/ffmpeg 'always'), or stuck`,
+    );
+    return { ok: true, paused };
+  }
+  const first = idle === 1;
+  appendActivity(
+    run.id,
+    first
+      ? `The artist's image turn for ${pending[0]} ended; asked it to hand the pane in`
+      : `Watchdog: the artist ended a turn (${how}) without handing in ${pending[0]}; nudged it`,
+    "info",
+  );
+  return sendArtist(run, sid, artistNudgeMessage(run, pending[0]), { ok: true, nudged: true, image_turn: first });
+}
+
+function sendArtist(run: Run, sid: string, text: string, ok: Record<string, unknown>): Record<string, unknown> {
+  try {
+    orchestrateSend(sid, text);
+  } catch (e) {
+    failRun(run, `the artist stopped and could not be resumed: ${errMsg(e)}`);
+    return { ok: true, failed: true };
+  }
+  return ok;
 }

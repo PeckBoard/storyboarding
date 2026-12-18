@@ -1,8 +1,8 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.0.1",
-  "description": "Storyboarding: review a storyboard against its manuscript. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size); changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
+  "version": "1.1.0",
+  "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size); changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
     "store",
@@ -13,7 +13,9 @@
     "sessions-read",
     "user-authority"
   ],
-  "hooks_only": ["sessions-read"],
+  "hooks_only": [
+    "sessions-read"
+  ],
   "hooks": [
     "mcp.tool.invoke",
     "http.request.before",
@@ -23,7 +25,7 @@
   "mcp_tools": [
     {
       "name": "sbr_start",
-      "description": "Start a storyboard review run: a structured review of a storyboard against its manuscript with one Peckboard session per reviewer role, shown live on the Storyboards page. Every path is relative to the run's folder. The run is created in intake with an orchestrator session; panes, the environment model and the reviews follow from there. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
+      "description": "Start a storyboard review run: a structured review of a storyboard against its manuscript with one Peckboard session per reviewer role, shown live on the Storyboards page. Every path is relative to the run's folder. The run is created in intake with an orchestrator session; panes, the environment model and the reviews follow from there. With mode \"write\" the run first DRAWS the storyboard from chapter text (source) with an artist session (artist_model), then reviews it the same way. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -37,11 +39,38 @@
           },
           "manuscript": {
             "type": "string",
-            "description": "Folder-relative path of the manuscript file."
+            "description": "Review mode (required there): folder-relative path of the manuscript file."
           },
           "storyboard_source": {
             "type": "string",
-            "description": "Folder-relative path of the storyboard: a directory of one image per pane, a directory of page images, or a PDF."
+            "description": "Review mode (required there): folder-relative path of the storyboard: a directory of one image per pane, a directory of page images, or a PDF."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "review",
+              "write"
+            ],
+            "description": "review (default): review an existing storyboard. write: draw one from chapter text first."
+          },
+          "source": {
+            "type": "object",
+            "description": "Write mode (required there): exactly one of path (a folder file: pdf, docx, odt, md, txt, html, epub) or url (http/https, max 2000 characters, no credentials).",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Folder-relative path of the chapter's source document."
+              },
+              "url": {
+                "type": "string",
+                "description": "http or https URL of the chapter's source document."
+              }
+            },
+            "additionalProperties": false
+          },
+          "artist_model": {
+            "type": "string",
+            "description": "Write mode (required there): model id for the artist session; must start with codex: or grok: (a native image tool)."
           },
           "references": {
             "type": "array",
@@ -101,7 +130,10 @@
             "additionalProperties": false
           }
         },
-        "required": ["folder_id", "title", "manuscript", "storyboard_source"],
+        "required": [
+          "folder_id",
+          "title"
+        ],
         "additionalProperties": false
       }
     },
@@ -144,7 +176,9 @@
             "description": "Run id from sbr_start or sbr_list."
           }
         },
-        "required": ["id"],
+        "required": [
+          "id"
+        ],
         "additionalProperties": false
       }
     },
@@ -163,7 +197,9 @@
             "description": "Why it is cancelled (max 400 characters)."
           }
         },
-        "required": ["id"],
+        "required": [
+          "id"
+        ],
         "additionalProperties": false
       }
     },
@@ -213,7 +249,9 @@
                   "description": "Content hash of the page image."
                 }
               },
-              "required": ["label"],
+              "required": [
+                "label"
+              ],
               "additionalProperties": false
             }
           },
@@ -222,7 +260,9 @@
             "description": "One line for the page's live status (max 400 characters)."
           }
         },
-        "required": ["panes"],
+        "required": [
+          "panes"
+        ],
         "additionalProperties": false
       }
     },
@@ -235,8 +275,11 @@
           "phase": {
             "type": "string",
             "enum": [
+              "ingest",
+              "shot_plan",
               "intake",
               "environment",
+              "drawing",
               "freeze",
               "review",
               "findings",
@@ -251,7 +294,9 @@
             "description": "What you are doing now (max 400 characters)."
           }
         },
-        "required": ["phase"],
+        "required": [
+          "phase"
+        ],
         "additionalProperties": false
       }
     },
@@ -295,7 +340,9 @@
             }
           }
         },
-        "required": ["summary"],
+        "required": [
+          "summary"
+        ],
         "additionalProperties": false
       }
     },
@@ -322,12 +369,16 @@
               "timing_sound",
               "geospatial",
               "framing",
-              "inventory"
+              "inventory",
+              "findings_reviewer"
             ],
-            "description": "Your role, from that prompt."
+            "description": "Your role, from that prompt. `findings_reviewer` is the session the orchestrator spawns to triage a finished review's findings: its brief registers it, so it can look at panes (sbr_pane_image), set ledger entries and add the cold-read comparison."
           }
         },
-        "required": ["review_id", "role"],
+        "required": [
+          "review_id",
+          "role"
+        ],
         "additionalProperties": false
       }
     },
@@ -346,7 +397,9 @@
             "description": "Answer with the whole page image the pane is drawn on (default false)."
           }
         },
-        "required": ["pane"],
+        "required": [
+          "pane"
+        ],
         "additionalProperties": false
       }
     },
@@ -365,7 +418,9 @@
             "description": "What you are checking in it (max 400 characters)."
           }
         },
-        "required": ["pane"],
+        "required": [
+          "pane"
+        ],
         "additionalProperties": false
       }
     },
@@ -381,7 +436,11 @@
           },
           "result": {
             "type": "string",
-            "enum": ["clear", "finding", "n/a"],
+            "enum": [
+              "clear",
+              "finding",
+              "n/a"
+            ],
             "description": "The result for this pane."
           },
           "note": {
@@ -389,7 +448,10 @@
             "description": "One line for the page (max 400 characters)."
           }
         },
-        "required": ["pane", "result"],
+        "required": [
+          "pane",
+          "result"
+        ],
         "additionalProperties": false
       }
     },
@@ -405,7 +467,11 @@
           },
           "severity": {
             "type": "string",
-            "enum": ["BLOCKER", "MAJOR", "MINOR"],
+            "enum": [
+              "BLOCKER",
+              "MAJOR",
+              "MINOR"
+            ],
             "description": "BLOCKER: the storyboard cannot be drawn on as it is. MAJOR: it must change. MINOR: it should change (only a MINOR can be waived by the owner)."
           },
           "message": {
@@ -451,7 +517,11 @@
             "description": "The ledger id from your brief, when you can still see a problem an earlier round found. Leave it out and the plugin matches the finding itself."
           }
         },
-        "required": ["pane", "severity", "message"],
+        "required": [
+          "pane",
+          "severity",
+          "message"
+        ],
         "additionalProperties": false
       }
     },
@@ -487,7 +557,9 @@
             "description": "The role's view data, in the shape your brief gave you."
           }
         },
-        "required": ["data"],
+        "required": [
+          "data"
+        ],
         "additionalProperties": false
       }
     },
@@ -507,7 +579,12 @@
           },
           "status": {
             "type": "string",
-            "enum": ["open", "fixed", "resolved-by-evidence", "needs-decision"],
+            "enum": [
+              "open",
+              "fixed",
+              "resolved-by-evidence",
+              "needs-decision"
+            ],
             "description": "The status to set."
           },
           "note": {
@@ -515,7 +592,10 @@
             "description": "Why, in one line (max 400 characters)."
           }
         },
-        "required": ["ledger_id", "status"],
+        "required": [
+          "ledger_id",
+          "status"
+        ],
         "additionalProperties": false
       }
     },
@@ -583,7 +663,9 @@
                   "description": "Deck or storey; 0 by default."
                 }
               },
-              "required": ["id"],
+              "required": [
+                "id"
+              ],
               "additionalProperties": false
             }
           },
@@ -618,7 +700,9 @@
                   "description": "Height in metres; 2.6 by default."
                 }
               },
-              "required": ["id"],
+              "required": [
+                "id"
+              ],
               "additionalProperties": false
             }
           },
@@ -634,7 +718,11 @@
                 },
                 "kind": {
                   "type": "string",
-                  "enum": ["door", "hatch", "window"],
+                  "enum": [
+                    "door",
+                    "hatch",
+                    "window"
+                  ],
                   "description": "What it is."
                 },
                 "x1": {
@@ -658,7 +746,9 @@
                   "description": "An object keyed by PANE INDEX (as a string), e.g. { \"0\": …, \"1\": … }. The state it is in from that pane on (\"open\", \"closed\")."
                 }
               },
-              "required": ["id"],
+              "required": [
+                "id"
+              ],
               "additionalProperties": false
             }
           },
@@ -717,7 +807,9 @@
                   "description": "An object keyed by PANE INDEX (as a string), e.g. { \"0\": …, \"1\": … }. Where it stands in that pane, as { x, y }, when it is moved during the scene. The object-jump check reads these: a move with no set-state change recorded is a finding."
                 }
               },
-              "required": ["id"],
+              "required": [
+                "id"
+              ],
               "additionalProperties": false
             }
           },
@@ -744,7 +836,9 @@
                   "description": "Colour on the plan, as #rrggbb."
                 }
               },
-              "required": ["id"],
+              "required": [
+                "id"
+              ],
               "additionalProperties": false
             }
           },
@@ -779,7 +873,9 @@
                   "description": "The beat that causes the change."
                 }
               },
-              "required": ["id"],
+              "required": [
+                "id"
+              ],
               "additionalProperties": false
             }
           },
@@ -818,7 +914,9 @@
                   "description": "Where the requirement comes from."
                 }
               },
-              "required": ["id"],
+              "required": [
+                "id"
+              ],
               "additionalProperties": false
             }
           },
@@ -882,6 +980,250 @@
           }
         },
         "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_manuscript_set",
+      "description": "Register the chapter text you extracted from the source as a Markdown file in the run's folder (e.g. .storyboards/<run id>/manuscript.md). The plugin reads it (at most 1048576 bytes, not empty) and moves the run to the shot plan. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id from your system prompt."
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder-relative path of the .md file you wrote."
+          },
+          "chars": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Characters of text in it, as you counted them."
+          },
+          "title": {
+            "type": "string",
+            "description": "The chapter's title, when it has one (max 200 characters)."
+          }
+        },
+        "required": [
+          "run_id",
+          "path",
+          "chars"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_shot_plan_set",
+      "description": "Send the shot plan: one row per pane, in reading order. Each row names its beat, the manuscript span it draws (character offsets of the manuscript file), the shot size, the cast, props and dialogue, the action and the image prompt the artist draws from. Checked strictly; an error names the exact field. Moves the run to the environment. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id from your system prompt."
+          },
+          "panes": {
+            "type": "array",
+            "description": "The rows, in order (max 400).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Pane id, e.g. \"S1-01\" (max 40 characters; letters, digits, '-', '_', '.'). It is the pane's label and its image file name."
+                },
+                "beat": {
+                  "type": "string",
+                  "description": "The story beat (max 400 characters)."
+                },
+                "manuscript_span": {
+                  "type": "object",
+                  "description": "Character offsets in the manuscript file, end exclusive.",
+                  "properties": {
+                    "start": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "end": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "start",
+                    "end"
+                  ],
+                  "additionalProperties": false
+                },
+                "shot": {
+                  "type": "string",
+                  "enum": [
+                    "ECU",
+                    "CU",
+                    "MCU",
+                    "MS",
+                    "MLS",
+                    "LS",
+                    "ELS",
+                    "OTS",
+                    "POV",
+                    "INSERT"
+                  ],
+                  "description": "Shot size."
+                },
+                "camera_id": {
+                  "type": "string",
+                  "description": "Environment camera id, once the environment exists (omit or null when there is none)."
+                },
+                "room_id": {
+                  "type": "string",
+                  "description": "Environment room id (omit or null when there is none)."
+                },
+                "cast": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Environment character ids in the pane."
+                },
+                "props": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Environment item ids in the pane."
+                },
+                "dialogue": {
+                  "type": "array",
+                  "description": "Lines spoken in the pane.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "speaker": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "speaker",
+                      "line"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "action": {
+                  "type": "string",
+                  "description": "What happens (max 600 characters)."
+                },
+                "prompt": {
+                  "type": "string",
+                  "description": "The image prompt for the artist (max 1200 characters)."
+                }
+              },
+              "required": [
+                "id",
+                "beat",
+                "manuscript_span",
+                "shot",
+                "action",
+                "prompt"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "run_id",
+          "panes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_draw_start",
+      "description": "Start drawing: needs a shot plan and a committed environment model. The plugin creates the artist session with the run's artist model and briefs it one pane at a time; when every pane is drawn it registers them and starts round 1 by itself. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id from your system prompt."
+          },
+          "converter": {
+            "type": "string",
+            "enum": [
+              "magick",
+              "convert",
+              "ffmpeg"
+            ],
+            "description": "The image converter you found on this machine: the FIRST line printed by `sh -c 'for t in magick convert ffmpeg; do command -v \"$t\"; done; true'` (its last path part). Omit it when none was found. The artist is told to use only this one."
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_pane_drawn",
+      "description": "For the artist: hand in the drawn image of the pane you were briefed on (or of a pane in a redraw). The image must be under .storyboards/<run id>/panes/, PNG, JPEG or WEBP, at most 1048576 bytes. The plugin stores it and sends the next pane's brief. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id from your system prompt."
+          },
+          "pane_id": {
+            "type": "string",
+            "description": "The pane id from your brief."
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder-relative path of the image file."
+          }
+        },
+        "required": [
+          "run_id",
+          "pane_id",
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_redraw",
+      "description": "After round 1: ask the artist to redraw some panes, with notes on what to change. Each redrawn pane replaces the old image; when all of them are in, the plugin records ONE change covering them and a change review follows, so do not call sbr_submit_change for them. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id from your system prompt."
+          },
+          "pane_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Shot-plan ids of the panes to redraw."
+          },
+          "notes": {
+            "type": "string",
+            "description": "What to change (max 2000 characters)."
+          }
+        },
+        "required": [
+          "run_id",
+          "pane_ids",
+          "notes"
+        ],
         "additionalProperties": false
       }
     }

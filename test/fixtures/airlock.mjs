@@ -82,7 +82,7 @@ const REVIEWERS = ROLE_OF.slice(1);
 const ROLE_INFO = {
   orchestrator: ["Orchestrator", "OR", "#8b9cff"], dialogue: ["Dialogue", "DL", "#5ec8ff"], anatomy: ["Anatomy", "AN", "#ff8fb1"], character: ["Character", "CH", "#c38bff"], environment: ["Environment", "EN", "#37d39a"],
   shot_grammar: ["Shot grammar", "SG", "#f5b84b"], coverage: ["Story coverage", "SC", "#7ee0d1"], cold_read: ["Cold read", "CR", "#ffd27a"], timing_sound: ["Timing & sound", "TS", "#9fb0ff"], geospatial: ["Geospatial · 2D", "2D", "#ff7a59"],
-  framing: ["Framing · 3D", "3D", "#ff7ad9"], inventory: ["Inventory", "IN", "#b6e36b"], environment_builder: ["Environment builder", "EB", "#8be3ff"], findings_reviewer: ["Findings reviewer", "FR", "#c0c6d4"],
+  framing: ["Framing · 3D", "3D", "#ff7ad9"], inventory: ["Inventory", "IN", "#b6e36b"], environment_builder: ["Environment builder", "EB", "#8be3ff"], findings_reviewer: ["Findings reviewer", "FR", "#c0c6d4"], artist: ["Artist", "AR", "#ffb36b"],
 };
 export const ROLES = Object.entries(ROLE_INFO).map(([id, [name, initials, colour]]) => ({ id, name, initials, colour, text_only: ["dialogue", "coverage", "timing_sound"].includes(id), reviewer: REVIEWERS.includes(id) }));
 export const PHASES = ["intake", "environment", "freeze", "review", "findings", "fixes", "re_review", "close"].map((id) => ({ id, label: { re_review: "Re-review" }[id] || id[0].toUpperCase() + id.slice(1) }));
@@ -191,8 +191,12 @@ function roleState(role, k, scope, o = {}) {
 
 /// A `GET run` answer. `at` picks the moment: "running" (round 1 half way),
 /// "change" (round 1 done, a change review running), "empty" (intake, no
-/// panes), "noenv" (round 1 running, no environment model).
+/// panes), "noenv" (round 1 running, no environment model); writer mode
+/// (docs/WRITER.md): "write-plan" (shot plan in, environment being built),
+/// "write-drawing" (the artist on S4-06, five drawn), "write-review" (all
+/// drawn, round 1 running).
 export function airlockRun(at = "change", pick = null) {
+  if (String(at).startsWith("write-")) return writeRun(at, pick);
   const all = [...Array(N)].map((_, i) => i);
   const t0 = "2026-12-12T10:00:00.000Z";
   const run = {
@@ -327,6 +331,101 @@ export function airlockRun(at = "change", pick = null) {
     reports: at === "empty" ? {} : airlockReports(),
     counts: { open_findings: run.open_findings, ledger: {}, severity: sev, findings_by_review: Object.fromEntries(reviews.map((r) => [r.id, r.findings])) },
   };
+}
+
+// ── writer mode ───────────────────────────────────────────────────────────────────
+
+/// The writer phases, then the review ones (PHASES order in types.ts).
+export const WRITE_PHASES = [["ingest", "Ingest"], ["shot_plan", "Plan"], ["drawing", "Draw"]].map(([id, label]) => ({ id, label })).concat(PHASES);
+
+const FILLER = " The airlock hummed around them, its lamps throwing hard shadows across the deck plates and the scuffed rail by the bench.";
+
+/// The chapter as the orchestrator would extract it, with each pane's
+/// character span. Long enough that the last panes fall past the 4000
+/// characters of `manuscript_excerpt`.
+export function airlockManuscript() {
+  let text = "# Chapter 4 — Airlock\n\n";
+  const spans = [];
+  for (let i = 0; i < N; i++) {
+    const start = text.length;
+    let p = COLD[i][0] + "." + FILLER + FILLER + FILLER;
+    for (const [, speaker, line, pane] of LINES) if (pane === i) p += ` “${line}” ${speaker === "SYSTEM" ? "the system announced" : speaker + " said"}.`;
+    text += p;
+    spans.push({ start, end: text.length });
+    text += "\n\n";
+  }
+  return { text, spans };
+}
+
+function roomOf(x, y) {
+  const r = ROOMS.find((q) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h);
+  return r ? r.id : null;
+}
+
+/// The shot plan (ShotPane rows) for the twelve panes.
+export function airlockShotPlan() {
+  const env = normEnv(airlockEnv());
+  const { spans } = airlockManuscript();
+  return LABELS.map((id, i) => ({
+    id,
+    beat: COLD[i][0],
+    manuscript_span: spans[i],
+    shot: expShot(env, i) || "MS",
+    camera_id: String(i),
+    room_id: roomOf(MR[i][0], MR[i][1]),
+    cast: ["mara", "ilo"],
+    props: i === 4 || i === 5 ? ["HV-03"] : [],
+    dialogue: LINES.filter((l) => l[3] === i).map(([, speaker, line]) => ({ speaker, line })),
+    action: COLD[i][1],
+    prompt: `Rough pencil storyboard pane, ${COLD[i][1].toLowerCase()}, consistent with the character sheets.`,
+  }));
+}
+
+function writeRun(at, pick) {
+  const drawing = at === "write-drawing";
+  const review = at === "write-review";
+  const d = airlockRun(review ? "running" : "empty", pick);
+  const plan = airlockShotPlan();
+  const drawn = review ? N : drawing ? 5 : 0;
+  Object.assign(d.run, {
+    mode: "write",
+    source: { kind: "file", path: "manuscript/ch4.docx" },
+    artist_model: "codex:gpt-5.5-codex",
+    artist_session_id: review || drawing ? "sess-artist" : null,
+    manuscript: ".storyboards/sb18/manuscript.md",
+    storyboard_source: ".storyboards/sb18/panes/",
+    references: ["refs/mara.png", "refs/ilo.png"],
+    manuscript_rev: 1,
+    shot_plan_rev: 1,
+    drawn,
+  });
+  if (!review) {
+    Object.assign(d.run, {
+      status: "intake",
+      phase: drawing ? "drawing" : "environment",
+      env_rev: drawing ? 7 : 0,
+      sb_rev: 0,
+      now: drawing ? "Artist drawing S4-06" : "Building the environment model",
+      open_findings: 0,
+    });
+    d.env = drawing ? airlockEnv() : null;
+    d.env_rev = d.run.env_rev;
+    d.panes_sb_rev = 0;
+  }
+  // While drawing, the drawn rows carry their stored image (optional: the page
+  // falls back to `run.drawn` when a row says nothing).
+  d.shot_plan = plan.map((row, i) => (drawing && i < drawn ? { ...row, drawn: true, image: "fixpane" + String(i).padStart(2, "0") } : row));
+  d.manuscript_excerpt = airlockManuscript().text.slice(0, 4000);
+  d.phases = WRITE_PHASES;
+  if (!review) {
+    d.activity = [
+      ...(drawing ? [{ at: "2026-12-12T10:04:00.000Z", text: "Artist drew S4-05", status: "done" }, { at: "2026-12-12T10:03:00.000Z", text: "Drawing started: 12 panes", status: "info" }] : []),
+      { at: "2026-12-12T10:02:00.000Z", text: "Shot plan r1: 12 panes", status: "info" },
+      { at: "2026-12-12T10:01:00.000Z", text: "Manuscript extracted: manuscript/ch4.docx", status: "info" },
+      { at: "2026-12-12T10:00:00.000Z", text: "Run started: Chapter 4 — Airlock", status: "info" },
+    ];
+  }
+  return d;
 }
 
 /// The design's stand-in drawing of pane `i` as an SVG document (the

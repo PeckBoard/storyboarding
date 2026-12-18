@@ -151,7 +151,12 @@ describe("sbr_phase", () => {
 
   it("names the allowed phases", () => {
     seedRun();
-    expect(err("sbr_phase", { phase: "nope" })).toContain("phase must be one of intake, environment");
+    expect(err("sbr_phase", { phase: "nope" })).toContain("phase must be one of ingest, shot_plan, intake, environment, drawing");
+  });
+
+  it("refuses write mode's phases on a review-mode run", () => {
+    seedRun();
+    expect(err("sbr_phase", { phase: "drawing" })).toContain("phase drawing belongs to write mode");
   });
 });
 

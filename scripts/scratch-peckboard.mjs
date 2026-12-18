@@ -6,7 +6,11 @@
 // Env: SB_WASM (default peck-plugins/storyboarding/dist/storyboarding.wasm),
 // SB_BIN (default target/verify/peckboard), SB_SCRATCH_DIR (default
 // tmp-sb-scratch), SB_FROM_REGISTRY=1 (install storyboarding from the public
-// plugin registry after boot instead of copying SB_WASM).
+// plugin registry after boot instead of copying SB_WASM), SB_PREINSTALL
+// (default mock: the provider plugins to preinstall, comma-separated),
+// SB_FAKE_ARTIST=grok (a dummy grok account so the write-mode smoke has an
+// artist model; see below), SB_COMPONENTS=1 (install into
+// plugins/components/ for the component runtime).
 //
 // Starts its own server (fresh data dir + HOME inside the checkout, NOT in
 // /tmp, random high port, PECKBOARD_NO_RESUME=1), installs the plugin by
@@ -17,6 +21,7 @@
 // login, token, folder id) to tmp-sb-scratch/info.json, then waits. Create
 // the file tmp-sb-scratch/stop to stop ONLY this server and delete its data
 // dir and HOME; then remove tmp-sb-scratch/.
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -32,7 +37,14 @@ const HOME = fs.mkdtempSync(path.resolve("tmp-sb-home-"));
 fs.mkdirSync(path.join(D, "plugins"));
 const fromRegistry = process.env.SB_FROM_REGISTRY === "1";
 const wasm = process.env.SB_WASM || "peck-plugins/storyboarding/dist/storyboarding.wasm";
-if (!fromRegistry) fs.copyFileSync(wasm, path.join(D, "plugins/storyboarding.wasm"));
+// The component runtime (core 0.2.x) loads plugins/components/<id>.wasm and
+// moves plugins/*.wasm aside as old-runtime files; SB_COMPONENTS=1 installs
+// there instead.
+const components = process.env.SB_COMPONENTS === "1";
+if (components) fs.mkdirSync(path.join(D, "plugins", "components"));
+if (!fromRegistry) {
+  fs.copyFileSync(wasm, path.join(D, components ? "plugins/components/storyboarding.wasm" : "plugins/storyboarding.wasm"));
+}
 
 // Sample story folder: a manuscript, a character sheet and three pane images.
 // The 1×1 PNGs stand in for drawn panes; card 2 ingests real ones.
@@ -52,18 +64,37 @@ fs.writeFileSync(path.join(story, "refs", "mara.png"), PNG_1X1);
 for (const n of ["S4-01", "S4-02", "S4-03"]) {
   fs.writeFileSync(path.join(story, "boards", "ch4", `${n}.png`), PNG_1X1);
 }
-
+// Write mode's chapter source (mcp-smoke.mjs, the write part): the fixture
+// chapter as a folder .md file.
+fs.copyFileSync(
+  path.resolve("peck-plugins/storyboarding/fixtures/sample-chapter/manuscript.md"),
+  path.join(story, "chapter.md"),
+);
 const PORT = 20000 + Math.floor(Math.random() * 10000);
 const base = `http://127.0.0.1:${PORT}`;
 const USER = "admin";
 const PASS = "sb-scratch-pass-123";
 const bin = process.env.SB_BIN || "target/verify/peckboard";
+// SB_FAKE_ARTIST=grok: the write-mode smoke needs a grok:/codex: artist
+// model in the catalog, and core lists grok models only for a signed-in
+// account. A grok api_key account with a dummy key is added after boot, and
+// every PATH directory holding a `grok` binary is dropped so an artist turn
+// fails locally instead of sending anything to xAI (the smoke switches the
+// artist session to mock:block at once).
+const fakeArtist = process.env.SB_FAKE_ARTIST === "grok";
+const srvPath = fakeArtist
+  ? (process.env.PATH ?? "")
+      .split(path.delimiter)
+      .filter((d) => d && !fs.existsSync(path.join(d, "grok")))
+      .join(path.delimiter)
+  : process.env.PATH;
 const srv = spawn(bin, ["--data-dir", D, "--port", String(PORT), "--https-port", String(PORT + 1)], {
   env: {
     ...process.env,
+    PATH: srvPath,
     HOME,
     PECKBOARD_NO_RESUME: "1",
-    PECKBOARD_PREINSTALL_PLUGINS: "mock",
+    PECKBOARD_PREINSTALL_PLUGINS: process.env.SB_PREINSTALL || (fakeArtist ? "mock,grok" : "mock"),
     PECKBOARD_BOOTSTRAP_USERNAME: USER,
     PECKBOARD_BOOTSTRAP_PASSWORD: PASS,
     PECKBOARD_CLAUDE_MODEL_DISCOVERY: "0",
@@ -133,10 +164,20 @@ try {
     const inst = await j("POST", "/api/plugins/registry/install", { id: "storyboarding" }, token);
     console.log("registry install:", JSON.stringify(inst));
   }
-  // A grant without `grant` gives everything the manifest requests.
-  await j("POST", "/api/plugins/storyboarding/grants", { decision: "grant" }, token);
+  // A grant without `grant` gives everything the manifest requests. The
+  // component runtime also wants the sha256 of the component being granted
+  // (from GET /api/plugins; the copied file's own hash when it is not listed).
+  const listed = await j("GET", "/api/plugins", null, token).catch(() => null);
+  const entry = [...(listed?.wasm_plugins ?? []), ...(listed?.plugins ?? [])].find((p) => (p.id ?? p.name) === "storyboarding");
+  const sha256 =
+    entry?.sha256 ?? (fromRegistry ? undefined : createHash("sha256").update(fs.readFileSync(wasm)).digest("hex"));
+  await j("POST", "/api/plugins/storyboarding/grants", { decision: "grant", ...(sha256 ? { sha256 } : {}) }, token);
   await new Promise((r) => setTimeout(r, 1500));
   const folder = await j("POST", "/api/folders", { name: "chapter4", path: story }, token);
+  if (fakeArtist) {
+    const acct = await j("POST", "/api/grok-accounts", { name: "scratch-artist", kind: "api_key", credential: "xai-scratch-not-a-real-key" }, token);
+    console.log("fake grok account", acct?.id ?? acct?.account?.id ?? JSON.stringify(acct).slice(0, 200));
+  }
   const info = {
     base,
     port: PORT,

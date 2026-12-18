@@ -4,7 +4,8 @@
 //   GET state            → { runs, folders, models, roles, phases, defaults }
 //   GET run?id=          → { run, activity, roles, phases, reviews, review,
 //                            findings, ledger, changes, panes, panes_sb_rev,
-//                            counts }
+//                            counts, shot_plan, manuscript_excerpt, drawing }
+//                          (the last three are write mode's; null otherwise)
 //   GET findings?id=&review=
 //                        → { review_id, findings, counts }
 //   GET image?sha=&n=    → one base64 chunk of a stored image
@@ -14,21 +15,24 @@
 // makes the batching window work without a timer in the plugin.
 
 import { type Folder, type ModelChoice, listFolders } from "./host";
-import { envAnswer } from "./env";
+import { envAnswer, placeShotPlan } from "./env";
 import { type GeoFact } from "./geometry";
 import { geoForReview, geoForRevision } from "./geo";
 import { tick } from "./flow";
 import { countBySeverity, countByStatus, openCount } from "./rules";
 import {
   getActivity,
+  getDrawing,
   getEnv,
   getFindings,
   getImageChunk,
   getImageMeta,
   getLedger,
+  getManuscriptDoc,
   getPanes,
   getReport,
   getReview,
+  getShotPlan,
   listChanges,
   listReviews,
   listRuns,
@@ -38,11 +42,13 @@ import { pickDefaultModel, safeModels } from "./runs";
 import {
   type ActivityLine,
   type Change,
+  type DrawingDoc,
   type Finding,
   type LedgerEntry,
   type Review,
   type Role,
   type Run,
+  type ShotPane,
   DEFAULT_BATCH_WINDOW_SEC,
   DEFAULT_ROUND_CAP,
   PHASES,
@@ -51,6 +57,7 @@ import {
   ROLE_INFO,
   TEXT_ONLY_ROLES,
   isLive,
+  runMode,
 } from "./types";
 
 export interface RoleInfo {
@@ -71,6 +78,7 @@ export function roleInfos(): RoleInfo[] {
     ...REVIEWER_ROLES,
     "environment_builder",
     "findings_reviewer",
+    "artist",
   ];
   return ids.map((id) => ({
     id,
@@ -224,6 +232,15 @@ export function runDetail(id: unknown, reviewId?: unknown): {
     severity: ReturnType<typeof countBySeverity>;
     findings_by_review: Record<string, number>;
   };
+  /// Write mode (docs/WRITER.md): the current shot plan, the first
+  /// LIMITS.manuscriptExcerpt characters of the extracted manuscript, and the
+  /// artist's progress (drawn pane id → image sha and path, the pane it is
+  /// on, a redraw under way). All null in review mode. Each shot-plan row
+  /// carries `drawn` and `image` (the stored image id for `GET image`, the
+  /// newest one when a redraw handed in a new drawing).
+  shot_plan: (ShotPane & { drawn: boolean; image: string | null })[] | null;
+  manuscript_excerpt: string | null;
+  drawing: Pick<DrawingDoc, "current" | "drawn" | "redraw" | "shot_plan_rev"> | null;
 } {
   const found = requireRun(id);
   tick(found);
@@ -268,6 +285,19 @@ export function runDetail(id: unknown, reviewId?: unknown): {
     }
   }
 
+  const write = runMode(run) === "write";
+  const drawingDoc = write ? getDrawing(run.id) : null;
+  const plan = write ? getShotPlan(run.id, Number(run.shot_plan_rev) || 0) : null;
+  // Room and camera come from the latest committed environment model when the
+  // row leaves them null (docs/WRITER.md, Shot Plan).
+  const placeModel = plan && Number(run.env_rev) > 0 ? getEnv(run.id, Number(run.env_rev)) : null;
+  const shotPlan = plan
+    ? placeShotPlan(placeModel, plan).map((p) => {
+        const d = drawingDoc?.redraw?.done[p.id] ?? drawingDoc?.drawn[p.id] ?? null;
+        return { ...p, drawn: !!d, image: d?.sha ?? null };
+      })
+    : null;
+
   return {
     run: runSummary(run),
     activity: getActivity(run.id),
@@ -291,6 +321,16 @@ export function runDetail(id: unknown, reviewId?: unknown): {
       severity: countBySeverity(findings),
       findings_by_review: Object.fromEntries(reviews.map((r) => [r.id, r.findings])),
     },
+    shot_plan: shotPlan,
+    manuscript_excerpt: write ? (getManuscriptDoc(run.id)?.excerpt ?? null) : null,
+    drawing: drawingDoc
+      ? {
+          shot_plan_rev: drawingDoc.shot_plan_rev,
+          current: drawingDoc.current,
+          drawn: drawingDoc.drawn,
+          redraw: drawingDoc.redraw,
+        }
+      : null,
   };
 }
 

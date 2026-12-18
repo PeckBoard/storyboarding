@@ -73,11 +73,105 @@ export function clock(t) {
 /// One short line describing a run in the list.
 export function runLine(run) {
   const bits = [];
+  if (isWrite(run)) {
+    bits.push("writer");
+    if (!run.pane_count && run.drawn) bits.push(`${run.drawn} drawn`);
+  }
   bits.push(run.pane_count ? `${run.pane_count} panes` : "no panes yet");
   bits.push(`storyboard r${run.sb_rev}`);
   bits.push(`environment r${run.env_rev}`);
   if (run.open_findings) bits.push(`${run.open_findings} open`);
   return bits.join(" · ");
+}
+
+// ── writer mode (docs/WRITER.md) ─────────────────────────────────────────────
+
+/// The phases only a write run has, in PHASES order before `intake`.
+export const WRITE_PHASES = [
+  { id: "ingest", label: "Ingest" },
+  { id: "shot_plan", label: "Plan" },
+  { id: "drawing", label: "Draw" },
+];
+const WRITE_IDS = new Set(WRITE_PHASES.map((p) => p.id));
+
+/// A run in writer mode (`mode` absent means review).
+export function isWrite(run) {
+  return !!run && run.mode === "write";
+}
+
+/// The phase list a run's bar shows: a review run never shows the writer
+/// phases; a write run always does, even if the answer's list lacks them.
+export function runPhases(run, phases) {
+  const list = Array.isArray(phases) ? phases : [];
+  if (!isWrite(run)) return list.filter((p) => !WRITE_IDS.has(p.id));
+  const missing = WRITE_PHASES.filter((w) => !list.some((p) => p.id === w.id));
+  const all = [...missing, ...list];
+  // The bar follows the write flow (ingest → plan → environment → draw →
+  // review): drawing starts only once the environment is committed, so Draw
+  // sits after Environment however the list orders it.
+  const draw = all.find((p) => p.id === "drawing");
+  const env = all.findIndex((p) => p.id === "environment");
+  if (!draw || env < 0) return all;
+  const rest = all.filter((p) => p !== draw);
+  rest.splice(rest.findIndex((p) => p.id === "environment") + 1, 0, draw);
+  return rest;
+}
+
+/// Allowed writer source files (sbr_start), by extension.
+export const SOURCE_EXTS = ["pdf", "docx", "odt", "md", "txt", "html", "epub"];
+export function isSourceFile(path) {
+  const m = /\.([a-z0-9]+)$/i.exec(String(path || ""));
+  return !!m && SOURCE_EXTS.includes(m[1].toLowerCase());
+}
+
+/// Models the artist may use: codex: or grok: only.
+export function artistModels(models) {
+  return safeModels(models).filter((m) => /^(codex|grok):/.test(m.id));
+}
+
+/// Why a writer source URL is refused, or "" when it is fine (the same rules
+/// sbr_start applies: http/https, ≤ 2000 chars, no credentials).
+export function sourceUrlProblem(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "Enter the source URL.";
+  if (s.length > 2000) return "The URL is longer than 2000 characters.";
+  let u;
+  try {
+    u = new URL(s);
+  } catch (_e) {
+    return "That is not a URL.";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "The URL must start with http:// or https://.";
+  if (u.username || u.password) return "Leave credentials out of the URL.";
+  return "";
+}
+
+/// Is a shot-plan row drawn, and with which image? A row may say so itself
+/// (`drawn` / `image`); otherwise a pane with the row's id as label counts,
+/// and while drawing the first `run.drawn` rows (the artist draws in order).
+/// Returns { drawn, image, pane } (pane: the ingested pane or null).
+export function shotState(row, k, run, panes) {
+  const pane = (panes || []).find((p) => p.label === row.id) || null;
+  if (pane) return { drawn: true, image: pane.image || row.image || null, pane };
+  if (row.drawn === true || row.image) return { drawn: true, image: row.image || null, pane: null };
+  if (row.drawn === false) return { drawn: false, image: null, pane: null };
+  return { drawn: k < ((run && run.drawn) || 0), image: null, pane: null };
+}
+
+/// The manuscript text a row's span covers, from the excerpt the page gets
+/// (its first characters only). { text, cut, missing }.
+export function spanExcerpt(excerpt, span, max = 600) {
+  const ex = typeof excerpt === "string" ? excerpt : "";
+  const a = span && Number.isFinite(span.start) ? Math.max(0, span.start) : 0;
+  const b = span && Number.isFinite(span.end) ? span.end : a;
+  if (!ex || a >= ex.length || b <= a) return { text: "", cut: false, missing: true };
+  let text = ex.slice(a, Math.min(b, ex.length)).trim();
+  let cut = b > ex.length;
+  if (text.length > max) {
+    text = text.slice(0, max).trimEnd();
+    cut = true;
+  }
+  return { text, cut, missing: false };
 }
 
 /// "none yet", "1 run", "7 runs".

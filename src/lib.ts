@@ -6,17 +6,20 @@ import { serveHttp, serveAuthed } from "./http";
 import { RUN_TOOLS } from "./tools";
 import { SESSION_TOOLS } from "./sessionTools";
 import { ENV_TOOLS } from "./envTools";
+import { WRITE_TOOLS } from "./writeTools";
 import { onAgentEnded } from "./watchdog";
 
 /// The agent-facing tools, keyed by the name declared in the manifest. Each
 /// takes the caller `context` as its second argument; core builds it from the
 /// verified ToolCallContext, so a run-session guard cannot be forged.
 /// Run control (tools.ts), the tools a run's own sessions report through
-/// (sessionTools.ts) and the environment and geometry tools (envTools.ts).
+/// (sessionTools.ts), the environment and geometry tools (envTools.ts) and
+/// write mode's tools (writeTools.ts).
 export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
   ...RUN_TOOLS,
   ...SESSION_TOOLS,
   ...ENV_TOOLS,
+  ...WRITE_TOOLS,
 };
 
 export function dispatch(hook: string, payload: any): string {

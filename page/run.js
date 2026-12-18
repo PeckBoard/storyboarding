@@ -7,6 +7,9 @@
 //            caption, filmstrip dimmed outside the review's scope; clicking a
 //            session swaps the centre for its reviewer view (lenses.js)
 //   right    mini plan, severity stats, live findings feed
+// A write run (docs/WRITER.md, Page) adds a Write pill, the Ingest / Plan /
+// Draw phases, a Shot plan tab, filmstrip placeholders for undrawn panes and
+// the Artist session with its own view.
 // `update(data)` redraws in place; UI state (pane, tab, lens, orbit, scroll)
 // survives every live refresh. All agent text goes in with textContent.
 
@@ -20,14 +23,21 @@ import {
   countSeverity,
   dotClass,
   isLive,
+  isWrite,
   phaseSteps,
   reviewBadge,
   reviewLive,
   roleTone,
+  runPhases,
   runStatusLabel,
   runTone,
   scopeLabel,
+  shotState,
+  spanExcerpt,
 } from "./util.js";
+
+/// The artist's role card when `roles` does not carry one.
+const ARTIST = { id: "artist", name: "Artist", initials: "AR", colour: "#ffb36b" };
 
 const PANE_W = 400;
 
@@ -49,6 +59,8 @@ export function createRunView(actions) {
     changeOpen: false,
     waiving: null,
     cancelArm: false,
+    shot: null, // the shot-plan row picked from the filmstrip (write runs)
+    planShown: false, // a write run without panes opened on its Shot plan once
   };
   let data = null;
   let ctx = null;
@@ -91,12 +103,12 @@ export function createRunView(actions) {
   );
 
   const viewT = h("h2", { testid: "sb-view-title" });
-  const segBtns = ["pane", "page", "2d", "3d"].map((v) =>
+  const segBtns = ["pane", "page", "2d", "3d", "plan"].map((v) =>
     h("button", { type: "button", "data-v": v, testid: "sb-tab-" + v, onclick: () => {
       ui.view = v;
       ui.sel = null;
       render();
-    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map" }[v]),
+    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan" }[v]),
   );
   const seg = h("div", { class: "seg", role: "tablist" }, segBtns);
   const followBtn = h("button", { class: "tg", type: "button", "aria-label": "Follow live", "aria-pressed": "true", testid: "sb-follow", onclick: () => {
@@ -190,7 +202,7 @@ export function createRunView(actions) {
     const reviews = d.reviews || [];
     const review = reviews.find((r) => r.id === d.review) || null;
     const roles = d.roles || [];
-    const info = (id) => roles.find((r) => r.id === id) || { id, name: id, initials: (id || "??").slice(0, 2).toUpperCase(), colour: "#6b7282" };
+    const info = (id) => roles.find((r) => r.id === id) || (id === "artist" ? ARTIST : { id, name: id, initials: (id || "??").slice(0, 2).toUpperCase(), colour: "#6b7282" });
     const sessions = review ? review.sessions || [] : [];
     const sessionOf = new Map(sessions.map((x) => [x.role, x]));
     const findings = d.findings || [];
@@ -198,6 +210,12 @@ export function createRunView(actions) {
     const report = d.reports || {};
     const label = (i) => (byIdx.get(i) ? byIdx.get(i).label : `pane ${i + 1}`);
     const scope = review ? review.scope || [] : panes.map((p) => p.index);
+    const write = isWrite(d.run);
+    const shots = write && Array.isArray(d.shot_plan) ? d.shot_plan.map((row, k) => ({ row, k, ...shotState(row, k, d.run, panes) })) : [];
+    const drawn = shots.filter((x) => x.drawn).length;
+    // The pane the artist is on: the first undrawn row while drawing.
+    const drawing = write && d.run.phase === "drawing" && isLive(d.run) ? shots.find((x) => !x.drawn) || null : null;
+    const latest = shots.filter((x) => x.drawn).pop() || null;
     return {
       d,
       run: d.run,
@@ -224,6 +242,10 @@ export function createRunView(actions) {
       missing: env ? missingItems(env, report.inventory, findings) : [],
       images: actions.images,
       fresh,
+      write,
+      shots,
+      artist: { total: shots.length, drawn, drawing, latest, model: d.run.artist_model || "", session_id: d.run.artist_session_id || null, rev: d.run.shot_plan_rev || 0 },
+      excerpt: typeof d.manuscript_excerpt === "string" ? d.manuscript_excerpt : "",
       now: Date.now(),
     };
   }
@@ -281,14 +303,17 @@ export function createRunView(actions) {
   function renderHeader() {
     const { run, review } = ctx;
     titleEl.textContent = run.title || run.id;
-    subEl.textContent = `Storyboard Review · ${run.id}`;
+    subEl.textContent = `${ctx.write ? "Storyboard Writer" : "Storyboard Review"} · ${run.id}`;
     const sbRev = review && review.sb_rev ? review.sb_rev : ctx.d.panes_sb_rev || run.sb_rev;
     const envRev = review && review.env_rev ? review.env_rev : run.env_rev;
     const moved = sbRev !== run.sb_rev || envRev !== run.env_rev;
+    const art = ctx.artist;
     setChildren(
       pills,
-      h("span", { class: "pill", testid: "sb-pill-sb", title: moved ? `The run is on storyboard r${run.sb_rev}` : null, text: `Storyboard r${sbRev}` }),
-      h("span", { class: "pill", testid: "sb-pill-env", title: moved ? `The run is on environment r${run.env_rev}` : null, text: `Environment r${envRev}` }),
+      ctx.write ? h("span", { class: "pill wr", testid: "sb-pill-mode", title: "Writer mode: the storyboard is drawn from the chapter", text: "Write" }) : null,
+      ctx.write && art.total && art.drawn < art.total ? h("span", { class: "pill", testid: "sb-pill-drawn", text: `Drawn ${art.drawn}/${art.total}` }) : null,
+      ctx.write && !sbRev ? null : h("span", { class: "pill", testid: "sb-pill-sb", title: moved ? `The run is on storyboard r${run.sb_rev}` : null, text: `Storyboard r${sbRev}` }),
+      ctx.write && !envRev ? null : h("span", { class: "pill", testid: "sb-pill-env", title: moved ? `The run is on environment r${run.env_rev}` : null, text: `Environment r${envRev}` }),
       h("span", { class: "pill", testid: "sb-pill-review", text: review ? review.label : "No review yet" }),
       // The phase bar says a live run is running; the pill only names the
       // states the bar cannot (closed, paused, failed, cancelled).
@@ -297,6 +322,7 @@ export function createRunView(actions) {
     const live = ctx.liveReview;
     const width = (p) => {
       if (!p.on) return p.width;
+      if (p.id === "drawing" && art.total) return Math.max(5, Math.round((art.drawn / art.total) * 100));
       if ((p.id === "review" || p.id === "re_review") && live && live.sessions && live.sessions.length) {
         const all = live.sessions.reduce((a, x) => a + Object.values(x.panes || {}).filter((v) => v !== "n/a").length, 0);
         const done = live.sessions.reduce((a, x) => a + Object.values(x.panes || {}).filter((v) => v === "clear" || v === "finding").length, 0);
@@ -306,7 +332,7 @@ export function createRunView(actions) {
     };
     setChildren(
       phasesEl,
-      phaseSteps(run, ctx.d.phases).map((p) =>
+      phaseSteps(run, runPhases(run, ctx.d.phases)).map((p) =>
         h("div", { class: "ph" + (p.done ? " done" : p.on ? " on" : "") }, h("i", {}, h("b", { style: { width: width(p) + "%" } })), h("span", { text: p.label })),
       ),
     );
@@ -369,7 +395,9 @@ export function createRunView(actions) {
   function sessionRow(role, o) {
     const inf = ctx.info(role);
     const sel = ui.sel === role;
-    const badge = o.findings
+    const badge = o.badge
+      ? h("span", { class: "badge g", text: o.badge })
+      : o.findings
       ? h("span", { class: "badge r", text: String(o.findings) })
       : o.status === "clear"
         ? h("span", { class: "badge g", text: "Clear" })
@@ -387,13 +415,14 @@ export function createRunView(actions) {
     });
     const act = h("div", { class: "act" });
     if (o.status === "live" && o.pane !== null && o.pane !== undefined && ctx.byIdx.has(o.pane)) act.append(h("em", { text: ctx.label(o.pane) }), " · ", o.activity || "Working");
+    else if (o.status === "live" && o.shot) act.append(h("em", { text: o.shot }), " · ", o.activity || "Working");
     else act.textContent = o.activity || "";
     const row = h(
       "div",
       { class: "ss" + (sel ? " sel" : ""), role: "button", tabindex: "0", "data-role": role, testid: "sb-session", "aria-pressed": sel ? "true" : "false" },
       h("div", { class: "row" }, avatar(inf, roleTone(o.status)), h("div", { class: "who" }, h("b", { text: inf.name }), h("small", { text: (o.model || "") + " · " + o.kind })), badge, open),
       act,
-      o.panes ? h("div", { class: "dots" }, ctx.paneOrder.map((i) => h("i", { class: dotClass(o.panes[String(i)]) }))) : null,
+      o.dots ? h("div", { class: "dots" }, o.dots.map((c) => h("i", { class: c }))) : o.panes ? h("div", { class: "dots" }, ctx.paneOrder.map((i) => h("i", { class: dotClass(o.panes[String(i)]) }))) : null,
     );
     const toggle = () => {
       ui.sel = ui.sel === role ? null : role;
@@ -413,10 +442,30 @@ export function createRunView(actions) {
     const { run } = ctx;
     const rows = [];
     rows.push(sessionRow("orchestrator", { status: isLive(run) ? "live" : run.status === "closed" ? "clear" : "", model: run.model, session_id: run.session_id, activity: run.now || "", kind: "coordinator" }));
-    if (run.env_session_id) rows.push(sessionRow("environment_builder", { status: "", model: "", session_id: run.env_session_id, activity: `Environment r${run.env_rev}`, kind: "builder" }));
+    // The environment builder is a subagent the orchestrator spawns: the plugin never learns its
+    // model (it registers itself on its first sbr_env_* call), so it is not guessed.
+    if (run.env_session_id) rows.push(sessionRow("environment_builder", { status: "", model: "—", session_id: run.env_session_id, activity: `Environment r${run.env_rev}`, kind: "builder" }));
+    let live = 0;
+    if (ctx.write) {
+      const a = ctx.artist;
+      const done = a.total > 0 && a.drawn >= a.total;
+      const st = a.drawing ? "live" : !a.session_id ? "idle" : "";
+      if (st === "live") live++;
+      rows.push(
+        sessionRow("artist", {
+          status: st,
+          badge: done ? "Drawn" : null,
+          model: a.model,
+          session_id: a.session_id,
+          shot: a.drawing ? a.drawing.row.id : null,
+          activity: a.drawing ? `Drawing · ${a.drawn}/${a.total} drawn` : !a.session_id ? "Starts when the drawing starts" : `${a.drawn}/${a.total} panes drawn`,
+          dots: a.total ? ctx.shots.map((x) => (x.drawn ? "o" : x === a.drawing ? "w" : "")) : null,
+          kind: "artist",
+        }),
+      );
+    }
     const enabled = run.settings && run.settings.roles ? run.settings.roles : [];
     const models = (run.settings && run.settings.models) || {};
-    let live = 0;
     for (const role of enabled) {
       const st = ctx.sessionOf.get(role);
       if (st && st.status === "live") live++;
@@ -429,7 +478,7 @@ export function createRunView(actions) {
         ),
       );
     }
-    sessN.textContent = `${live} running · ${enabled.length + 1} total`;
+    sessN.textContent = `${live} running · ${enabled.length + 1 + (ctx.write ? 1 : 0)} total`;
     setChildren(sess, rows);
   }
 
@@ -439,6 +488,7 @@ export function createRunView(actions) {
       const on = ui.sel === null && b.dataset.v === ui.view;
       b.classList.toggle("on", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
+      if (b.dataset.v === "plan") b.hidden = !ctx.write;
     }
     followBtn.classList.toggle("on", ui.follow);
     followBtn.setAttribute("aria-pressed", ui.follow ? "true" : "false");
@@ -468,9 +518,10 @@ export function createRunView(actions) {
           rerender: render,
         }),
       );
-      viewT.textContent = ctx.info(ui.sel).name + " · reviewer view";
-    } else if (!ctx.panes.length) {
-      viewEl.append(empty("No panes yet", ctx.run.status === "intake" ? "The orchestrator registers the storyboard's panes during intake." : "This run has no panes."));
+      viewT.textContent = ctx.info(ui.sel).name + (ui.sel === "artist" ? " · drawing view" : " · reviewer view");
+    } else if (ui.view === "plan") stagePlan();
+    else if (!ctx.panes.length) {
+      viewEl.append(empty("No panes yet", noPanesText()));
       viewT.textContent = "Storyboard";
     } else if (ui.view === "pane") stagePane();
     else if (ui.view === "page") stagePage();
@@ -479,8 +530,127 @@ export function createRunView(actions) {
     restoreScroll(viewEl, keep);
   }
 
+  function noPanesText() {
+    const run = ctx.run;
+    if (ctx.write) {
+      const a = ctx.artist;
+      if (run.phase === "ingest") return "The orchestrator is extracting the chapter's text; the shot plan comes next.";
+      if (run.phase === "shot_plan") return "The orchestrator is planning the shots from the manuscript.";
+      if (run.phase === "environment") return "The environment model is being built; the artist starts drawing once it is committed.";
+      if (run.phase === "drawing") return `The artist has drawn ${a.drawn} of ${a.total} panes; they open here once all are drawn and the review starts.`;
+    }
+    return run.status === "intake" ? "The orchestrator registers the storyboard's panes during intake." : "This run has no panes.";
+  }
+
   function empty(title, text) {
     return h("div", { class: "vempty", testid: "sb-empty" }, h("b", { text: title }), h("p", { text }));
+  }
+
+  // ── shot plan (write runs) ───────────────────────────────────────────────────────
+  function roomName(id) {
+    if (!id) return "—";
+    const r = ctx.env && ctx.env.rooms.find((x) => x.id === id);
+    return r ? r.name : id;
+  }
+  function castNames(ids) {
+    const list = Array.isArray(ids) ? ids : [];
+    if (!list.length) return "—";
+    return list.map((id) => {
+      const c = ctx.env && ctx.env.characters.find((x) => x.id === id);
+      return c ? c.name : id;
+    }).join(", ");
+  }
+
+  /// The shot plan as a table: id, shot, room, cast, beat, lines, drawn. A
+  /// drawn row opens its pane; hovering or focusing a row shows its
+  /// manuscript span from `manuscript_excerpt`.
+  function stagePlan() {
+    viewT.textContent = "Shot plan";
+    if (!ctx.shots.length) {
+      viewEl.append(empty("No shot plan yet", ctx.run.phase === "ingest" ? "The orchestrator is extracting the chapter's text; the shot plan comes after." : "The orchestrator is planning the shots from the manuscript."));
+      return;
+    }
+    const box = h("div", { class: "shotplan", "data-keep": "plan", testid: "sb-plan" });
+    const tip = h("div", { class: "sptip", role: "tooltip", testid: "sb-plan-tip" });
+    tip.hidden = true;
+    const showTip = (x, tr) => {
+      const sp = x.row.manuscript_span || null;
+      const ex = spanExcerpt(ctx.excerpt, sp);
+      setChildren(
+        tip,
+        h("div", { class: "sph" }, h("b", { text: x.row.id }), h("span", { text: sp ? `manuscript chars ${sp.start}–${sp.end}` : "no span" })),
+        ex.missing
+          ? h("p", { class: "dim", text: "This span lies past the manuscript excerpt the page receives." })
+          : h("p", { text: "“" + ex.text + (ex.cut ? "…" : "") + "”" }),
+      );
+      tip.hidden = false;
+      const br = box.getBoundingClientRect();
+      const rr = tr.getBoundingClientRect();
+      tip.style.top = Math.round(rr.bottom - br.top + box.scrollTop + 4) + "px";
+    };
+    const hideTip = () => (tip.hidden = true);
+    const rows = ctx.shots.map((x) => {
+      const row = x.row;
+      const now = ctx.artist.drawing === x;
+      const drawnCell = x.drawn ? h("span", { class: "k ok", title: x.pane ? "Drawn: open the pane" : "Drawn", text: "✓" }) : now ? h("span", { class: "k warn", text: "Drawing" }) : h("span", { class: "k pend", text: "—" });
+      const lines = Array.isArray(row.dialogue) ? row.dialogue.length : 0;
+      const tr = h(
+        "tr",
+        { class: [x.pane ? "go" : "", now ? "on" : "", ui.shot === row.id ? "hl" : ""].filter(Boolean).join(" ") || null, tabindex: "0", "data-shot": row.id, testid: "sb-shot", "aria-label": `${row.id}, ${row.shot || ""}, ${x.drawn ? "drawn" : "not drawn"}` },
+        h("td", {}, h("code", { text: row.id })),
+        h("td", {}, h("span", { class: "shot", text: row.shot || "—" })),
+        h("td", { text: roomName(row.room_id) }),
+        h("td", { text: castNames(row.cast) }),
+        h("td", { class: "beat", text: row.beat || "" }),
+        h("td", { class: "num", text: String(lines) }),
+        h("td", {}, drawnCell),
+      );
+      tr.addEventListener("mouseenter", () => showTip(x, tr));
+      tr.addEventListener("mouseleave", hideTip);
+      tr.addEventListener("focus", () => showTip(x, tr));
+      tr.addEventListener("blur", hideTip);
+      const open = () => {
+        if (!x.pane) return;
+        ui.cur = x.pane.index;
+        ui.view = "pane";
+        ui.follow = false;
+        ui.shot = null;
+        render();
+      };
+      tr.addEventListener("click", open);
+      tr.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      });
+      return tr;
+    });
+    const a = ctx.artist;
+    box.append(
+      h(
+        "div",
+        { class: "lc" },
+        h("h3", {}, h("b", { text: `${a.total} pane${a.total === 1 ? "" : "s"} planned` }), h("span", { text: `${a.rev ? "r" + a.rev + " · " : ""}${a.drawn} of ${a.total} drawn` })),
+        h(
+          "div",
+          { class: "tbw" },
+          h(
+            "table",
+            { class: "tb shots" },
+            h("thead", {}, h("tr", {}, ["ID", "Shot", "Room", "Cast", "Beat", "Lines", "Drawn"].map((t) => h("th", { text: t })))),
+            h("tbody", {}, rows),
+          ),
+        ),
+        h("p", { class: "hint", text: ctx.panes.length ? "Hover a row for its manuscript passage; click a drawn row to open its pane." : "Hover a row for its manuscript passage. Drawn panes open here once the review starts." }),
+      ),
+      tip,
+    );
+    viewEl.append(box);
+    if (ui.shot) {
+      const hl = box.querySelector(`tr[data-shot="${window.CSS && window.CSS.escape ? window.CSS.escape(ui.shot) : ui.shot}"]`);
+      if (hl) requestAnimationFrame(() => hl.scrollIntoView && hl.scrollIntoView({ block: "nearest" }));
+    }
   }
 
   function stagePane() {
@@ -786,7 +956,12 @@ export function createRunView(actions) {
     const r = ctx.review;
     const kids = [];
     if (r && r.kind !== "full") kids.push(K("warn", `${r.label} · ${scopeLabel(r.scope, ctx.panes)}`));
-    if (ui.cur === null || !ctx.byIdx.has(ui.cur)) {
+    const a = ctx.artist;
+    if (a.drawing) {
+      kids.push(h("div", { class: "who-chips" }, avatar(ctx.info("artist"))));
+      kids.push(h("span", {}, "Artist drawing ", h("b", { text: a.drawing.row.id }), ` · ${a.drawn} of ${a.total} drawn`));
+    }
+    if (ui.cur === null || !ctx.byIdx.has(ui.cur) || ui.view === "plan") {
       setChildren(capEl, kids);
       return;
     }
@@ -805,34 +980,61 @@ export function createRunView(actions) {
   function renderFilm() {
     const keepX = filmEl.scrollLeft;
     filmEl.replaceChildren();
-    for (const p of ctx.panes) {
-      const n = ctx.findings.filter((f) => f.pane === p.index).length;
-      const scan = ctx.sessions.some((x) => x.status === "live" && x.current_pane === p.index);
-      const im = ctx.images.get(p.image);
-      // A focusable div rather than a <button>: a button lays its absolutely
-      // placed badge out as content and shrinks the picture.
-      const th = h(
-        "div",
-        { class: "th" + (p.index === ui.cur ? " cur" : "") + (n ? " bad" : "") + (scan ? " scan" : "") + (!ctx.inScope(p.index) ? " oos" : ""), role: "button", tabindex: "0", "data-pane": p.index, testid: "sb-thumb", "aria-label": "Pane " + p.label + (n ? `, ${n} findings` : "") },
-        im ? h("img", { src: im.url, alt: "" }) : h("span", { class: "thph" }),
-        h("span", { class: "tl", text: p.label }),
-        n ? h("em", { text: String(n) }) : null,
-      );
-      const pick = () => {
-        ui.cur = p.index;
-        ui.follow = false;
-        render();
-      };
-      th.addEventListener("click", pick);
-      th.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          pick();
-        }
-      });
-      filmEl.append(th);
-    }
+    const thumbs = ctx.write && ctx.shots.length ? ctx.shots.map((x) => (x.pane ? paneThumb(x.pane) : shotThumb(x))) : ctx.panes.map(paneThumb);
+    for (const th of thumbs) filmEl.append(th);
     filmEl.scrollLeft = keepX;
+  }
+
+  function thumbKeys(th, pick) {
+    th.addEventListener("click", pick);
+    th.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        pick();
+      }
+    });
+    return th;
+  }
+
+  function paneThumb(p) {
+    const n = ctx.findings.filter((f) => f.pane === p.index).length;
+    const scan = ctx.sessions.some((x) => x.status === "live" && x.current_pane === p.index);
+    const im = ctx.images.get(p.image);
+    // A focusable div rather than a <button>: a button lays its absolutely
+    // placed badge out as content and shrinks the picture.
+    const th = h(
+      "div",
+      { class: "th" + (p.index === ui.cur && ui.view !== "plan" ? " cur" : "") + (n ? " bad" : "") + (scan ? " scan" : "") + (!ctx.inScope(p.index) ? " oos" : ""), role: "button", tabindex: "0", "data-pane": p.index, testid: "sb-thumb", "aria-label": "Pane " + p.label + (n ? `, ${n} findings` : "") },
+      im ? h("img", { src: im.url, alt: "" }) : h("span", { class: "thph" }),
+      h("span", { class: "tl", text: p.label }),
+      n ? h("em", { text: String(n) }) : null,
+    );
+    return thumbKeys(th, () => {
+      ui.cur = p.index;
+      ui.follow = false;
+      if (ui.view === "plan") ui.view = "pane";
+      render();
+    });
+  }
+
+  /// A shot-plan row with no pane yet: its drawing if the answer carries one,
+  /// else a placeholder (scanning while the artist is on it). Opens the row
+  /// in the Shot plan.
+  function shotThumb(x) {
+    const now = ctx.artist.drawing === x;
+    const im = x.image ? ctx.images.get(x.image) : null;
+    const th = h(
+      "div",
+      { class: "th" + (im ? "" : " ph") + (now ? " scan" : "") + (ui.view === "plan" && ui.shot === x.row.id ? " cur" : ""), role: "button", tabindex: "0", "data-shot": x.row.id, testid: "sb-thumb-shot", "aria-label": `Pane ${x.row.id}, ${now ? "being drawn" : x.drawn ? "drawn" : "not drawn yet"}` },
+      im ? h("img", { src: im.url, alt: "" }) : h("span", { class: "thph" }, h("small", { text: now ? "Drawing…" : x.drawn ? "Drawn" : x.row.shot || "" })),
+      h("span", { class: "tl", text: x.row.id }),
+    );
+    return thumbKeys(th, () => {
+      ui.shot = x.row.id;
+      ui.view = "plan";
+      ui.sel = null;
+      render();
+    });
   }
 
   // ── right ──────────────────────────────────────────────────────────────────
@@ -859,7 +1061,7 @@ export function createRunView(actions) {
       h("div", {}, h("b", { text: String(c.MINOR) }), h("span", { text: "Minor" })),
       h("div", {}, h("b", {}, String(clear), h("small", { text: "/" + scope.length })), h("span", { text: "Panes clear" })),
     );
-    const shown = ctx.findings.filter((f) => ui.sel === null || ui.sel === "orchestrator" || f.role === ui.sel);
+    const shown = ctx.findings.filter((f) => ui.sel === null || ui.sel === "orchestrator" || ui.sel === "artist" || f.role === ui.sel);
     fN.textContent = shown.length ? shown.length + " found" : "";
     const keep = feed.scrollTop;
     setChildren(
@@ -905,7 +1107,7 @@ export function createRunView(actions) {
   }
 
   function emptyFeed() {
-    if (ui.sel !== null && ui.sel !== "orchestrator") return `No findings from ${ctx.info(ui.sel).name} in this review.`;
+    if (ui.sel !== null && ui.sel !== "orchestrator" && ui.sel !== "artist") return `No findings from ${ctx.info(ui.sel).name} in this review.`;
     if (ctx.review && reviewLive(ctx.review)) return "No violations yet — sessions are inspecting panes.";
     if (ctx.review) return "No findings in this review.";
     return "Findings appear here as reviewers report them.";
@@ -966,7 +1168,9 @@ export function createRunView(actions) {
     if (!data || !data.run) return;
     ctx = buildCtx(data);
     if (ui.cur === null || !ctx.byIdx.has(ui.cur)) ui.cur = ctx.panes.length ? ctx.panes[0].index : null;
-    if (ui.sel !== null && ui.sel !== "orchestrator" && !ctx.run.settings.roles.includes(ui.sel) && ui.sel !== "environment_builder") ui.sel = null;
+    const roles = (ctx.run.settings && ctx.run.settings.roles) || [];
+    if (ui.sel !== null && ui.sel !== "orchestrator" && !roles.includes(ui.sel) && ui.sel !== "environment_builder" && !(ui.sel === "artist" && ctx.write)) ui.sel = null;
+    if (ui.view === "plan" && !ctx.write) ui.view = "pane";
     renderHeader();
     renderReviews();
     renderSessions();
@@ -995,6 +1199,11 @@ export function createRunView(actions) {
       if (key === lastKey && !fresh.size) return;
       lastKey = key;
       ctx = buildCtx(d);
+      // A write run that has no panes yet opens on its Shot plan (once).
+      if (ctx.write && !ui.planShown) {
+        ui.planShown = true;
+        if (!ctx.panes.length) ui.view = "plan";
+      }
       followLive();
       render();
     },

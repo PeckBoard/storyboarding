@@ -16,6 +16,10 @@
 //   reports/<run>:<review>:<role>  role-specific view data
 //   session_index/<session>        { run_id, review_id, role }
 //   activity/<run>                 { items: ActivityLine[] }, newest first, max 200
+//   manuscript/<run>               write mode: the extracted text's metadata
+//   shotplan/<run>:<rev>           write mode: shot plan header
+//   shotplan/<run>:<rev>:<n>       write mode: shot plan rows, part n
+//   drawing/<run>                  write mode: the artist's progress
 //
 // Card 1 types the documents it writes (runs, img, activity, session_index)
 // and gives the other collections their keys plus the generic get/put, so
@@ -27,6 +31,7 @@ import {
   type ActivityLine,
   type ActivityStatus,
   type Change,
+  type DrawingDoc,
   type EnvItem,
   type EnvModel,
   type EnvRequired,
@@ -35,6 +40,7 @@ import {
   type ImageChunk,
   type ImageMeta,
   type LedgerDoc,
+  type ManuscriptDoc,
   type Pane,
   type PanesDoc,
   type ReportDoc,
@@ -42,6 +48,8 @@ import {
   type Role,
   type Run,
   type SessionIndex,
+  type ShotPane,
+  type ShotPlanDoc,
   LIMITS,
 } from "./types";
 
@@ -56,6 +64,9 @@ export const ENV = "env";
 export const REPORTS = "reports";
 export const SESSION_INDEX = "session_index";
 export const ACTIVITY = "activity";
+export const MANUSCRIPT = "manuscript";
+export const SHOTPLAN = "shotplan";
+export const DRAWING = "drawing";
 
 /// Core's cap on one serialized document.
 export const STORE_DOC_MAX_BYTES = 262144;
@@ -500,4 +511,63 @@ export function putEnv(model: EnvModel): void {
   for (const room of stale) {
     if (!rooms.includes(room)) storeDelete(ENV, envKey(whole.run_id, whole.env_rev, room));
   }
+}
+
+// ── Write mode (docs/WRITER.md) ──────────────────────────────────────────────────────
+
+export function getManuscriptDoc(runId: string): ManuscriptDoc | null {
+  const v = storeGet(MANUSCRIPT, runId);
+  return isObj(v) && typeof v.path === "string" ? (v as ManuscriptDoc) : null;
+}
+
+export function putManuscriptDoc(doc: ManuscriptDoc): void {
+  putDoc(MANUSCRIPT, doc.run_id, doc);
+}
+
+export function shotPlanKey(runId: string, rev: number, part?: number): string {
+  return part === undefined ? `${runId}:${rev}` : `${runId}:${rev}:${part}`;
+}
+
+/// Split the rows into parts that each fit the document budget, check every
+/// document, then write the parts before the header (a reader never sees a
+/// header whose parts are missing).
+export function putShotPlan(runId: string, rev: number, items: ShotPane[]): ShotPlanDoc {
+  const parts: ShotPane[][] = [[]];
+  for (const item of items) {
+    const cur = parts[parts.length - 1];
+    if (cur.length && docBytes({ items: [...cur, item] }) > DOC_BUDGET_BYTES) parts.push([item]);
+    else cur.push(item);
+  }
+  const header: ShotPlanDoc = { run_id: runId, rev, count: items.length, parts: parts.length, created_at: nowIso() };
+  assertFits(SHOTPLAN, shotPlanKey(runId, rev), header);
+  parts.forEach((p, n) => assertFits(SHOTPLAN, shotPlanKey(runId, rev, n), { items: p }));
+  parts.forEach((p, n) => storePut(SHOTPLAN, shotPlanKey(runId, rev, n), { items: p }));
+  storePut(SHOTPLAN, shotPlanKey(runId, rev), header);
+  return header;
+}
+
+/// The rows of a shot plan revision, in order; null when it was never written.
+export function getShotPlan(runId: string, rev: number): ShotPane[] | null {
+  if (!(rev > 0)) return null;
+  const header = storeGet(SHOTPLAN, shotPlanKey(runId, rev));
+  if (!isObj(header) || typeof header.parts !== "number") return null;
+  const out: ShotPane[] = [];
+  for (let n = 0; n < header.parts; n++) {
+    const part = storeGet(SHOTPLAN, shotPlanKey(runId, rev, n));
+    if (!isObj(part) || !Array.isArray(part.items)) {
+      throw new Error(`shot plan r${rev} of run ${runId} is missing part ${n} of ${header.parts}`);
+    }
+    out.push(...(part.items as ShotPane[]));
+  }
+  return out;
+}
+
+export function getDrawing(runId: string): DrawingDoc | null {
+  const v = storeGet(DRAWING, runId);
+  return isObj(v) && isObj(v.drawn) ? (v as DrawingDoc) : null;
+}
+
+export function putDrawing(doc: DrawingDoc): void {
+  doc.updated_at = nowIso();
+  putDoc(DRAWING, doc.run_id, doc);
 }

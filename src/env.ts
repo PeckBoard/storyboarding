@@ -10,6 +10,7 @@
 // renamed, and `remove` is the only way an entry leaves the model.
 
 import { DEFAULT_ASPECT, DEFAULT_CHAR_HEIGHT, DEFAULT_FOV_DEG } from "./geometry";
+import { roomOf } from "./geometry/plan";
 import {
   type EnvCamera,
   type EnvCharacter,
@@ -21,6 +22,7 @@ import {
   type EnvRoom,
   type EnvSetState,
   type EnvWall,
+  type ShotPane,
   DOOR_KINDS,
   LIMITS,
 } from "./types";
@@ -567,4 +569,43 @@ export function envAnswer(model: EnvModel): Record<string, unknown> {
     updated_at: model.updated_at,
     counts: envSummary(model),
   };
+}
+
+/// A shot-plan row's camera and room, derived from the committed environment
+/// model when the row leaves them null (the orchestrator plans the shots
+/// before the environment exists, and the plan is frozen once it does):
+/// camera = the model's camera for the pane (cameras carry no id, so
+/// `cam <pane index>`); room = the room the camera stands in, else the room of
+/// the pane's cast positions (cast order first). A row's own ids win.
+export function paneRoomCamera(
+  model: EnvModel | null,
+  index: number,
+  row: Pick<ShotPane, "room_id" | "camera_id" | "cast">,
+): { room_id: string | null; camera_id: string | null } {
+  let camera_id = row.camera_id ?? null;
+  let room_id = row.room_id ?? null;
+  if (!model) return { room_id, camera_id };
+  const k = String(index);
+  const cam = model.cameras?.[k];
+  const rooms = model.rooms ?? [];
+  if (!camera_id && cam) camera_id = `cam ${index}`;
+  if (!room_id && cam) room_id = roomOf([cam.x, cam.y], rooms)?.id ?? null;
+  if (!room_id) {
+    const pos = model.positions?.[k] ?? {};
+    const ids = [...row.cast.filter((c) => pos[c]), ...Object.keys(pos).filter((c) => !row.cast.includes(c))];
+    for (const id of ids) {
+      const room = roomOf([pos[id].x, pos[id].y], rooms);
+      if (room) {
+        room_id = room.id;
+        break;
+      }
+    }
+  }
+  return { room_id, camera_id };
+}
+
+/// The shot plan with each row's room and camera filled in from the model
+/// (`paneRoomCamera`); rows are copied, never written back.
+export function placeShotPlan<T extends ShotPane>(model: EnvModel | null, plan: T[]): T[] {
+  return plan.map((row, i) => ({ ...row, ...paneRoomCamera(model, i, row) }));
 }

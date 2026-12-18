@@ -55,8 +55,13 @@ describe("GET run", () => {
     const j = r.json;
 
     expect(j.run).toMatchObject({ id: seeded.runId, status: "reviewing", live: true, sb_rev: 1, pane_count: 5 });
-    expect(j.roles.length).toBe(14);
-    expect(j.phases.length).toBe(8);
+    expect(j.roles.length).toBe(15);
+    expect(j.phases.length).toBe(11);
+    // Write mode's fields are null on a review-mode run.
+    expect(j.shot_plan).toBeNull();
+    expect(j.manuscript_excerpt).toBeNull();
+    expect(j.drawing).toBeNull();
+    expect(j.run.mode).toBeUndefined();
     expect(j.review).toBe(seeded.reviewId);
 
     expect(j.reviews.length).toBe(1);

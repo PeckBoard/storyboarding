@@ -3,7 +3,7 @@
 // correct its call from the message alone (PLAN.md, MCP Tools). Pure.
 
 
-import { LIMITS } from "./types";
+import { type RunMode, type RunSource, LIMITS, RUN_MODES, SOURCE_EXTENSIONS } from "./types";
 export function isObj(v: unknown): v is Record<string, any> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
@@ -320,4 +320,55 @@ export function assertRelPath(name: string, value: unknown): string {
     throw new Error(`${name} must stay inside the run's folder; '..' is not allowed ('${raw}')`);
   }
   return raw.replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+// ── Write mode (docs/WRITER.md) ──────────────────────────────────────────────────────
+
+/// `sbr_start.mode`: absent means review.
+export function modeArg(value: unknown): RunMode {
+  if (value === undefined || value === null || value === "") return "review";
+  if (typeof value !== "string" || !(RUN_MODES as readonly string[]).includes(value)) {
+    throw new Error(`mode must be one of ${RUN_MODES.join(", ")}; got ${JSON.stringify(value)}`);
+  }
+  return value as RunMode;
+}
+
+/// A source URL: http or https, no credentials, no whitespace.
+export function urlArg(name: string, value: unknown): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) throw new Error(`${name} is required: an http or https URL`);
+  if (raw.length > LIMITS.url) {
+    throw new Error(`${name} is ${raw.length} characters, over the limit of ${LIMITS.url}`);
+  }
+  const m = /^(https?):\/\/([^/?#]*)(.*)$/i.exec(raw);
+  if (!m) throw new Error(`${name} must be an http:// or https:// URL ('${raw}')`);
+  if (/\s/.test(raw)) throw new Error(`${name} must not contain whitespace`);
+  const authority = m[2];
+  if (!authority) throw new Error(`${name} has no host ('${raw}')`);
+  if (authority.includes("@")) {
+    throw new Error(`${name} must not carry credentials (user:password@host); give a URL without them`);
+  }
+  return raw;
+}
+
+/// `sbr_start.source` in write mode: exactly one of `{path}` (a folder file
+/// of an allowed type) or `{url}`.
+export function sourceArg(value: unknown): RunSource {
+  if (value === undefined || value === null) {
+    throw new Error("source is required in write mode: { path } of a folder file or { url }");
+  }
+  if (!isObj(value)) throw new Error("source must be an object: { path } or { url }");
+  onlyKeys(value, ["path", "url"], "source");
+  const hasPath = value.path !== undefined && value.path !== null && value.path !== "";
+  const hasUrl = value.url !== undefined && value.url !== null && value.url !== "";
+  if (hasPath === hasUrl) throw new Error("source takes exactly one of path or url");
+  if (hasUrl) return { kind: "url", url: urlArg("source.url", value.url) };
+  const path = assertRelPath("source.path", value.path);
+  const ext = (path.split("/").pop() ?? "").includes(".") ? path.split(".").pop()!.toLowerCase() : "";
+  if (!(SOURCE_EXTENSIONS as readonly string[]).includes(ext)) {
+    throw new Error(
+      `source.path must be a ${SOURCE_EXTENSIONS.join(", ")} file ('${path}')`,
+    );
+  }
+  return { kind: "file", path };
 }
