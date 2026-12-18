@@ -139,6 +139,7 @@ plugin records the change itself once every listed pane is redrawn — do not
 also call `sbr_submit_change` or `sbr_set_panes` for it.
 
 ## Intake
+
 The orchestrator registers the panes with `sbr_set_panes`, one entry per pane:
 
 - **One image per pane**: list the files, sort them by name, pass `label` and
@@ -320,13 +321,13 @@ After `roundCap` finished change reviews that still leave a `BLOCKER` or
 the open entries, what was tried and the specific blocker to the user, and wait
 for direction. Recording a change picks the run back up: a person has acted.
 Stop and report in the same way when a required source, design decision or
-Stop and report in the same way when a required source, design decision or
 permission blocks progress.
 
 A session whose turn crashes on a usage, rate or quota limit (any role, both
 modes) also pauses the run as `needs-owner` ("<role> hit a usage limit: …")
 instead of being nudged; once that session works again (the limit reset and
 you resumed it), the run picks itself back up.
+
 ## Closing
 
 When the ledger is settled (every entry `fixed`, `resolved-by-evidence` or
