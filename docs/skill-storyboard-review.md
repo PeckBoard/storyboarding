@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v1.9.0, installed with `skill_update`). The skill body below and the
+> (v2.0.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -27,7 +27,7 @@ continuity map is the plugin's environment model.
 | Creates the run and its orchestrator session, derives every status from the tool calls it accepts | Pick the folder, the manuscript, the storyboard source, the references and a model per role |
 | Spawns one fresh reviewer session per role per review and briefs it (`sbr_brief`) | Call `sbr_start`, then watch the run (`sbr_get`, `sbr_list`, the Storyboards page) |
 | Computes the 2D and 3D geometry checks on every environment commit and every review | Record every fix with `sbr_submit_change` as soon as it is made |
-| Keeps the ledger: stable ids, `still`/`new`/`fixed`, regressions, the round cap | Settle `needs-decision` entries and proposed waivers with the user |
+| Keeps the ledger: stable ids, `still`/`new`/proposed `fixed`, regressions, the round cap, and the run room where findings are argued out; only a finding's originating reviewer (by agreeing) or the owner resolves it | Settle `needs-decision` entries and proposed waivers with the user |
 | Starts the final review and closes the run by itself | Deliver the storyboard, the ledger and the model summary at the end |
 
 ## Preparing a Run
@@ -330,7 +330,11 @@ justifies or explains away a finding, and never tells a reviewer or the
 findings reviewer what to conclude. The plugin enforces it:
 
 - `sbr_ledger_update` is refused to the orchestrator: the findings reviewer
-  sets a status, the owner settles needs-decision and waives.
+  proposes a status, the finding's originating reviewer agrees (or not), the
+  owner settles needs-decision, decides directly and waives.
+- `sbr_room_post`: the orchestrator is the room's MEDIATOR — a `note` only
+  (questions, summaries, invitations by mention); never a proposal, an
+  agreement, a vote or a ruling.
 - `sbr_report` is refused to the orchestrator: a reviewer reports its own role
   and only the findings reviewer amends another's.
 - `sbr_fix_accept` is refused: the owner accepts or rejects a fix on the page.
@@ -346,8 +350,9 @@ findings reviewer what to conclude. The plugin enforces it:
 - After the findings reviewer's triage the plugin routes every open entry by
   itself, so none is left for the orchestrator to pick from.
 
-The findings reviewer decides on the evidence alone and ignores any
-orchestrator commentary about a finding.
+The findings reviewer triages on the evidence alone and ignores any
+orchestrator commentary about a finding; what it sets is a proposal to the
+reviewer that filed the finding.
 
 ## Finding Severity
 
@@ -383,11 +388,13 @@ reopened and its regression count goes up.
   (so it can look at panes with `sbr_pane_image`) and lists the open ledger
   entries. It verifies each finding against the pane and the manuscript,
   reconciles overlapping reports, adds the cold-read comparison rows
-  (`sbr_report` with `role: "cold_read"`), and sets each entry with
-  `sbr_ledger_update`: `needs-decision` when only the owner can settle it,
-  `resolved-by-evidence` when the drawing proves the finding wrong, `fixed` only
-  when the fix can be seen. It does not fix the storyboard. If it stops without
-  finishing, the orchestrator is told to spawn a fresh one.
+  (`sbr_report` with `role: "cold_read"`), and triages each entry with
+  `sbr_ledger_update`: `needs-decision` when only the owner can settle it
+  (applied at once), `resolved-by-evidence` when the drawing proves the
+  finding wrong, `fixed` only when the fix can be seen — those two are a
+  PENDING RESOLUTION sent to the reviewer that filed the finding, and the
+  entry stays open until it agrees. It does not fix the storyboard. If it
+  stops without finishing, the orchestrator is told to spawn a fresh one.
 - An orchestrator that gives up (a note with `sbr_phase` and nothing else,
   twice, while the run waits on it) pauses the run as `needs-owner` with its
   note as the reason, instead of leaving it idle in `reviewing`.
@@ -397,6 +404,43 @@ reopened and its regression count goes up.
   `ask_user`, quoting the ledger entry verbatim (id, role, pane, message,
   evidence, fix) with no opinion or recommendation, and relay the answer
   verbatim.
+
+## The Run Room
+
+Every run has a chat room (`sbr_room_read` / `sbr_room_post`): a `general`
+channel and one channel per finding (`SB-F010`). Every run session posts there
+except the cold reader, which never sees it; a reviewer of a running review
+sees the channels of its panes only after its first `sbr_report`. Kinds:
+`note`, `evidence`, `proposal` (`{ status }` — a resolution), `counter` (a
+reply to a finding's stored rationale), `agree` / `disagree` (with a pending
+resolution's `PR-n`; a disagreement carries the counterargument). A post that
+mentions a role or lands on a finding wakes the sessions concerned; the page's
+Room tab shows the channels with the owner's unread counts, each finding's
+originator and pending resolution, the history and the owner's actions. The
+orchestrator mediates there and nothing more.
+
+## Originating-Reviewer Agreement
+
+Each ledger entry records the session that filed it (its originator). Nothing
+resolves an entry but that session's explicit `agree` or the owner:
+
+- The findings reviewer's `fixed` / `resolved-by-evidence`, a change review
+  that no longer finds it, a room proposal, a thread decision or a redraw are
+  all a PENDING RESOLUTION on its channel; the entry stays `open` and the
+  originator is messaged with the proposal, rationale and evidence.
+- Silence is not consent: an originator that ends turns without answering is
+  nudged, then the entry goes to the owner as `needs-decision` (still
+  unresolved). An originator session that is gone escalates at once.
+- `needs-decision` leaves only by the originator's agreement or the owner.
+- The run cannot close while an entry is pending or disputed.
+- The owner (on the page) can always decide a status directly, waive a
+  MINOR, and accept or reject fixes; each is recorded on the channel.
+- Agreed and decided rationales are kept: later reviewers see them after their
+  first report, and re-filing a settled finding on the SAME evidence (pane
+  image and environment unchanged) needs a `counter` to the rationale first.
+
+When the owner asks you, relay a pending or escalated entry verbatim; never
+answer for an originator.
 
 ## Issue Sweep
 
@@ -432,7 +476,11 @@ once, then dropped from the vote. The plugin applies the outcome itself: env,
 placement, object, camera and look changes go to the environment builder, whose
 commit records ONE change citing the thread and its ledger ids; an art fix is
 redrawn with the decided text (write mode) or replaces the fix desk's ask
-(review mode). The orchestrator only reads threads (`sbr_thread_get`).
+(review mode). A thread decides the CHANGE, never a finding's status: its
+entries stay unresolved until their originator agrees. The environment
+builder's commit is checked against the decided patch; a commit without it is
+not recorded as the thread's change. Thread posts are mirrored on the
+findings' room channels. The orchestrator only reads threads (`sbr_thread_get`).
 
 ## The Fix Desk
 
@@ -450,7 +498,9 @@ them itself after the triage). The desk paints an edited pane, composites only t
 padded boxes onto the original and proposes it (`sbr_fix_proposed`), or sends
 contradicting asks to the owner (`sbr_fix_conflict` → needs-decision). Only
 the owner accepts or rejects each proposal, on the page: `sbr_fix_accept` is
-refused to every session, the orchestrator included. Accepted fixes become one storyboard
+refused to every session, the orchestrator included. Accepting is the owner's
+decision, so the accepted asks' entries are set `fixed` on the owner's
+authority (recorded on their channels). Accepted fixes become one storyboard
 revision and one change per batch window, re-reviewed ± 1 like any change. A
 rejected fix leaves its findings open for the owner.
 
@@ -466,8 +516,8 @@ sbr_submit_change({ summary, panes, env_touched, items, set_states, ledger_ids }
 - From the orchestrator, a change on panes with open or needs-decision
   entries must cite the `ledger_ids` it addresses, or it is refused. The
   citation is recorded only, and the summary is free text: neither changes a
-  ledger status — the change review, the findings reviewer and the owner
-  decide.
+  ledger status — the change review and the findings reviewer propose, the
+  finding's originating reviewer agrees, and the owner decides.
 - A change that names neither panes nor items nor set states is refused: nothing
   would be re-reviewed. Name the items and set states you touched, or the later
   panes they appear in are not re-checked.
@@ -483,9 +533,10 @@ sbr_submit_change({ summary, panes, env_touched, items, set_states, ledger_ids }
   running marks that review `superseded` — its sessions are told to stop — and
   its scope joins the new batch. That includes the final review.
 - **Results**: against the open ledger entries in its scope, a change review
-  reports `fixed` (no longer found), `still` (found again, same ledger id) and
-  `new`. `fixed` is only claimed when the role that owns the entry finished with
-  a usable result.
+  reports `fixed` (no longer found — a PROPOSAL sent to the entry's
+  originator, never a resolution by itself), `still` (found again, same ledger
+  id) and `new`. `fixed` is only proposed when the role that owns the entry
+  finished with a usable result.
 - Panes that were redrawn are registered again with `sbr_set_panes` first, which
   makes the new storyboard revision the change review freezes.
 
@@ -507,7 +558,8 @@ you resumed it), the run picks itself back up.
 ## Closing
 
 When the ledger is settled (every entry `fixed`, `resolved-by-evidence` or
-`waived`) and nothing is batching or running, the plugin starts a **final
+`waived` — agreed by its originator or decided by the owner, nothing pending)
+and nothing is batching or running, the plugin starts a **final
 review** of every pane on the latest revisions by itself and asks the
 orchestrator to spawn its reviewers. The run closes only when every enabled
 reviewer reports clear in that review and the ledger is still settled. A final

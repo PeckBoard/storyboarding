@@ -894,7 +894,7 @@ export function autoRedrawRestage(run: Run, review: Review): string[] | null {
   const ledger = getLedger(run.id).entries;
   const ids = [...new Set(getFindings(run.id, review.id).map((f) => f.ledger_id))].filter((id) => {
     const e = ledger[id];
-    return !!e && e.status === "open" && (isRestage(e.message) || isRestage(latestFinding(run, id)?.message ?? ""));
+    return !!e && e.status === "open" && !e.pending_resolution && (isRestage(e.message) || isRestage(latestFinding(run, id)?.message ?? ""));
   });
   if (!ids.length) return null;
   if (getDrawing(run.id)?.redraw) {

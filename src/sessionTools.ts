@@ -32,7 +32,6 @@ import {
   finishReviewIfDone,
   recordComputedFindings,
   recordFinding,
-  setLedgerStatus,
   settleRole,
   submitChange,
   tick,
@@ -47,7 +46,8 @@ import {
   spawnMessage,
   writeModeReviewerLines,
 } from "./prompt";
-import { allPanes, openCount, sceneOf } from "./rules";
+import { allPanes, matchLedger, openCount, sceneOf } from "./rules";
+import { assertMayReraise, requestLedgerStatus, settledRationales } from "./room";
 import { assertRelPath } from "./validate";
 import { noteTriaged } from "./fixdesk";
 import { owedText, startSweep, sweepAsk, sweepsOwed } from "./sweep";
@@ -803,6 +803,10 @@ export function toolBrief(args: any, context: any): unknown {
           regressions: e.regressions,
         }))
       : [],
+    // Rationale memory (docs/WRITER.md, Run Chat Room): what earlier rounds
+    // agreed or the owner decided about the findings on these panes, shown
+    // late like the ledger so the first look stays this reviewer's own.
+    settled_rationales: !cold && state.reports >= 1 ? settledRationales(fresh, review.scope) : [],
     ledger_note: cold
       ? "A cold reader is never shown earlier findings."
       : showLedger
@@ -875,9 +879,15 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
         severity: e.severity,
         status: e.status,
         message: e.message,
+        originator_role: e.originator?.role ?? e.role,
+        pending_resolution: e.pending_resolution
+          ? { id: e.pending_resolution.id, status: e.pending_resolution.status, disputed: e.pending_resolution.disputed }
+          : null,
       })),
     instructions: findingsReviewerInstructions(fresh, review, runMode(fresh) === "write").join("\n"),
-    next: "Take the entries in `ledger` in turn: LOOK at each one's pane with sbr_pane_image, then set it.",
+    next:
+      "Take the entries in `ledger` in turn: LOOK at each one's pane with sbr_pane_image, then set it. A resolution you " +
+      "set is a PROPOSAL to the reviewer that filed it; only its agreement (or the owner) applies it.",
   };
 }
 
@@ -951,7 +961,7 @@ const FINDING_FIELDS = [
 ];
 
 export function toolFinding(args: any, context: any): unknown {
-  const { run, review, role } = reviewerContext(context, "report a finding");
+  const { run, review, role, sid } = reviewerContext(context, "report a finding");
   const a = argsOf(args, FINDING_FIELDS);
   const pane = paneArg(a, "pane", run.pane_count);
   requireInScope(review, pane);
@@ -969,6 +979,19 @@ export function toolFinding(args: any, context: any): unknown {
     ledger_id: optString(a, "ledger_id", 40) || null,
     computed: false,
   };
+  // Rationale memory: a finding settled on THIS evidence (same pane image,
+  // same environment) is raised again only after a counter to its stored
+  // rationale (room.ts, assertMayReraise). Changed evidence is a fresh look.
+  const known = matchLedger(Object.values(getLedger(run.id).entries), input);
+  if (known) {
+    const pane0 = getPanes(run.id, review.sb_rev)[pane];
+    assertMayReraise(run, known, sid, {
+      sb_rev: review.sb_rev,
+      env_rev: review.env_rev,
+      looks_rev: Number(run.looks_rev) || 0,
+      pane_sha: pane0?.image ?? null,
+    });
+  }
   const finding = recordFinding(run, review, input);
   const fresh = requireRun(run.id);
   // Issue sweep: ask about the neighbouring panes (not the cold reader).
@@ -1133,7 +1156,12 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   if (!entry) putSessionIndex(sid, { run_id: fresh.id, review_id: null, role: "findings_reviewer", progress_seq: 1 });
   else clearSessionIdle(sid);
   const by = entry ? `the ${entry.role}` : "the findings reviewer";
-  const updated = setLedgerStatus(fresh, ledgerId, status, by, note);
+  // The findings reviewer never sets a final status: `fixed` and
+  // `resolved-by-evidence` (and reopening a needs-decision entry) become a
+  // PENDING RESOLUTION its originator must agree to (room.ts). Only
+  // needs-decision, an escalation that resolves nothing, is applied now.
+  const gate = requestLedgerStatus(fresh, ledgerId, status, { kind: "session", role: "findings_reviewer", session_id: sid, via: by }, note);
+  const updated = gate.entry;
   // The findings reviewer's triage of the finished review: the fix desk
   // starts by itself only once every open entry it found has been set.
   noteTriaged(requireRun(fresh.id), updated.id);
@@ -1152,13 +1180,19 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
       severity: updated.severity,
       pane: updated.pane,
       role: updated.role,
+      pending_resolution: updated.pending_resolution ?? null,
     },
+    applied: gate.applied,
     open_findings: openCount(entries),
     review: live ? { id: live.id, label: live.label, status: live.status } : null,
     next:
-      openCount(entries) === 0
+      (gate.pending && !gate.applied
+        ? `${updated.id} stays ${updated.status}: ${gate.pending.id} (${gate.pending.status}) waits for the agreement of the ` +
+          `reviewer that filed it, who was messaged with your rationale; only its agree (or the owner) resolves it. `
+        : "") +
+      (openCount(entries) === 0
         ? "Nothing is open. The plugin starts the final review by itself when nothing is pending."
-        : `${openCount(entries)} ledger ${openCount(entries) === 1 ? "entry" : "entries"} still need work.`,
+        : `${openCount(entries)} ledger ${openCount(entries) === 1 ? "entry" : "entries"} still unresolved.`),
   };
 }
 
@@ -1553,17 +1587,18 @@ export const SESSION_TOOL_SCHEMAS = [
   {
     name: "sbr_ledger_update",
     description:
-      "Set the status of one findings-ledger entry: open, fixed, resolved-by-evidence (the drawing " +
-      "proves the finding wrong) or needs-decision (only the owner can settle it). For the " +
-      "findings reviewer only: the orchestrator is refused (it orchestrates, it does not decide). A waiver is the owner's alone, on the Storyboards " +
-      "page, and only for a MINOR.",
+      "Triage one findings-ledger entry (findings reviewer only; the orchestrator is refused). fixed or " +
+      "resolved-by-evidence (the drawing proves the finding wrong) — and open on a needs-decision entry — do NOT " +
+      "resolve it: they become a PENDING RESOLUTION on its room channel that only the reviewer that filed it can agree " +
+      "to (or the owner); the note is the rationale it is sent. needs-decision (only the owner can settle it) applies " +
+      "at once. A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
     input_schema: {
       type: "object",
       properties: {
         run_id: { type: "string", description: "The run. Optional inside a run's own session." },
         ledger_id: { type: "string", description: 'The entry, e.g. "SB-F003" (from sbr_get or a brief).' },
         status: { type: "string", enum: [...LEDGER_SETTABLE], description: "The status to set." },
-        note: { type: "string", description: `Why, in one line (max ${LIMITS.note} characters).` },
+        note: { type: "string", description: `Your rationale, on the evidence (max ${LIMITS.note} characters).` },
       },
       required: ["ledger_id", "status"],
       additionalProperties: false,

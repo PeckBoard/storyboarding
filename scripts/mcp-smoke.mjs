@@ -175,6 +175,8 @@ const TOOLS = [
   "sbr_thread_post",
   "sbr_thread_rule",
   "sbr_thread_get",
+  "sbr_room_post",
+  "sbr_room_read",
 ];
 
 const user = await openSession("sb-mcp-smoke");
@@ -790,6 +792,27 @@ async function writePart() {
   check("threads page: GET run carries the thread and the redraw carries the decided text verbatim", p8.threads?.[0]?.status === "decided" && (p8.drawing?.redraw?.notes ?? "").includes(`Decided in issue thread T-1: ${decidedText}`), JSON.stringify({ t: p8.threads?.[0]?.status, redraw: p8.drawing?.redraw }).slice(0, 400));
   const orcGetT = await tool(orc, "sbr_thread_get", { run_id: wid, thread_id: th.thread_id });
   check("threads: the orchestrator may read a thread", orcGetT.thread?.id === "T-1", JSON.stringify(orcGetT).slice(0, 200));
+  // ── Run room: only the originator's agreement (or the owner) resolves ──
+  const fr = await openSession("sb-smoke-findings");
+  const frBrief = await tool(fr.token, "sbr_brief", { review_id: d3.review_id, role: "findings_reviewer" });
+  check("room: a findings reviewer registers", frBrief.role === "findings_reviewer", JSON.stringify(frBrief).slice(0, 300));
+  const prop = await tool(fr.token, "sbr_ledger_update", { run_id: wid, ledger_id: fid2, status: "resolved-by-evidence", note: "The glove shows five fingers in S1-01" });
+  check("room: the findings reviewer's resolution is only pending", prop.entry?.status === "open" && prop.entry?.pending_resolution?.status === "resolved-by-evidence" && prop.applied === false, JSON.stringify(prop).slice(0, 400));
+  const pid = prop.entry?.pending_resolution?.id;
+  const orcAgree = await tool(orc, "sbr_room_post", { run_id: wid, channel: fid2, kind: "agree", proposal: pid, text: "Agreed" });
+  check("room: the orchestrator cannot agree", /orchestrator mediates/.test(orcAgree.error ?? ""), JSON.stringify(orcAgree).slice(0, 300));
+  const orcNote = await tool(orc, "sbr_room_post", { run_id: wid, channel: fid2, kind: "note", text: "Dialogue: please answer the pending resolution.", mentions: ["dialogue"] });
+  check("room: the orchestrator may post a mediation note", typeof orcNote.post === "number", JSON.stringify(orcNote).slice(0, 300));
+  const frAgree = await tool(fr.token, "sbr_room_post", { run_id: wid, channel: fid2, kind: "agree", proposal: pid, text: "Agreed" });
+  check("room: a non-originator cannot agree", /only the session that filed/.test(frAgree.error ?? ""), JSON.stringify(frAgree).slice(0, 300));
+  const dlgRead = await tool(dlg, "sbr_room_read", { run_id: wid, channel: fid2 });
+  check("room: the originator reads the channel with the pending header", dlgRead.header?.pending_resolution?.id === pid && dlgRead.posts?.length >= 2, JSON.stringify(dlgRead).slice(0, 300));
+  const agreed = await tool(dlg, "sbr_room_post", { run_id: wid, channel: fid2, kind: "agree", proposal: pid, text: "Five fingers now: agreed." });
+  check("room: the originator's agree resolves it with the rationale stored", agreed.applied === true && agreed.entry?.status === "resolved-by-evidence" && agreed.entry?.settled?.kind === "agree", JSON.stringify(agreed).slice(0, 400));
+  const p9 = await api("GET", `${API}/run?id=${wid}`);
+  check("room page: GET run carries the room with the channel", p9.room?.channels?.some((c) => c.id === fid2), JSON.stringify(p9.room).slice(0, 300));
+  const owner = await api("POST", `${API}/room/decide`, { id: wid, ledger_id: fid, status: "fixed", note: "Owner checked the redraw" });
+  check("room: the owner decides directly", owner.entry?.status === "fixed" && owner.entry?.settled?.kind === "owner", JSON.stringify(owner).slice(0, 300));
 
   // ── Cancel stops the artist too ──
   const cx = await tool(user.token, "sbr_cancel", { id: wid, reason: "smoke test write part done" });

@@ -229,7 +229,20 @@ export function closingReasons(
   if (unsettled.length) {
     reasons.push(
       `${unsettled.length} ledger ${unsettled.length === 1 ? "entry is" : "entries are"} not fixed, ` +
-        `resolved by evidence or waived (${unsettled.slice(0, 8).map((e) => `${e.id} ${e.status}`).join(", ")})`,
+        `resolved by evidence or waived (${unsettled
+          .slice(0, 8)
+          .map((e) => `${e.id} ${e.status}${e.pending_resolution ? ` (${e.pending_resolution.id} ${e.pending_resolution.disputed ? "disputed" : "pending"})` : ""}`)
+          .join(", ")})`,
+    );
+  }
+  // A pending or disputed resolution is NOT settled: only the originator's
+  // agreement or the owner applies it (docs/WRITER.md, Originating-Reviewer
+  // Agreement).
+  const pending = (entries ?? []).filter((e) => e.pending_resolution);
+  if (pending.length) {
+    reasons.push(
+      `${pending.length} ledger ${pending.length === 1 ? "entry waits" : "entries wait"} for the originating reviewer's ` +
+        `agreement or the owner's decision (${pending.slice(0, 8).map((e) => e.id).join(", ")})`,
     );
   }
   return reasons;

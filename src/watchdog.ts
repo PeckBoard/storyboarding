@@ -40,6 +40,7 @@ import { artistBusy, artistNextMessage, artistPending } from "./writeTools";
 import { fixDeskBusy, fixDeskEnded, maybeAutoFixDesk } from "./fixdesk";
 import { owedText, sweepsOwed } from "./sweep";
 import { threadsBusy, threadsEnded } from "./threads";
+import { roomBusy, roomEnded } from "./room";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -83,6 +84,8 @@ export function orchestratorHasWork(run: Run, reviews: Review[]): boolean {
   if (fixDeskBusy(run)) return false;
   // An issue thread is debating or its decision is being applied.
   if (threadsBusy(run)) return false;
+  // An originator is answering a pending resolution (room.ts).
+  if (roomBusy(run)) return false;
   return true;
 }
 
@@ -102,6 +105,8 @@ export function onAgentEnded(payload: any): Record<string, unknown> {
 
   // A participant of an issue thread that owed a post: nudge once, then drop.
   threadsEnded(fresh, sid);
+  // An originator that owed a pending resolution an answer: nudge, then the owner.
+  roomEnded(getRun(fresh.id) ?? fresh, sid);
   if (entry.role === "orchestrator") return orchestratorEnded(fresh, sid, payload);
   if (entry.role === "artist") return artistEnded(fresh, sid, payload);
   if (entry.role === "fix_desk") return fixDeskEnded(fresh, sid, entry.review_id, howEnded(payload));

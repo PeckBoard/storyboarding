@@ -119,6 +119,12 @@ function ingestLines(run: Run): string[] {
     "     read it" + (ext === "html" || ext === "htm" ? " and drop navigation, headers and footers." : "."),
   ];
 }
+/// What the orchestrator tells the environment builder about the run room.
+const ENV_ROOM_LINES = [
+  "   Tell it too: findings are argued out in the run room (sbr_room_read / sbr_room_post, notes and",
+  "   evidence); a thread decision it applies is checked against its commit, and it never resolves a",
+  "   finding — only the reviewer that filed it, by agreeing, or the owner.",
+];
 
 function writeSystemPrompt(run: Run, caps: Caps): string {
   const w = run as WriterRun;
@@ -133,6 +139,7 @@ function writeSystemPrompt(run: Run, caps: Caps): string {
         "   that matches the planned shot size and keeps the 180° line. It is not a reviewer. The",
         "   inventory reviewer must never be the session that built or edited the environment",
         "   revision it audits, so never reuse it. Wait for it to commit (env revision ≥ 1).",
+        ...ENV_ROOM_LINES,
         ...lookStepLines(run, "shot plan"),
       ]
     : [
@@ -238,6 +245,7 @@ export function systemPrompt(run: Run, caps: Caps): string {
         "   run settings) and tell it to call sbr_env_get({ run_id }) and build the model with",
         "   sbr_env_upsert / sbr_env_commit. It is not a reviewer. The inventory reviewer must never be",
         "   the session that built or edited the environment revision it audits, so never reuse it.",
+        ...ENV_ROOM_LINES,
         ...lookStepLines(run, "registered panes"),
       ]
     : [
@@ -309,14 +317,16 @@ function findingsStepLines(): string[] {
     "5. FINDINGS. When a review ends with findings, the plugin tells you. Spawn ONE fresh findings",
     "   reviewer (spawn_subagent, system prompt `review`) with exactly the prompt the plugin's message",
     "   gives, adding nothing: no summary, view or instruction about any finding. Its brief tells it",
-    "   how to work; it alone sets each ledger entry's status (the owner settles needs-decision ones).",
+    "   how to work. It triages each entry, but a resolution it sets is only a PENDING proposal to the",
+    "   reviewer that filed the finding: only that reviewer's agreement (or the owner) resolves it.",
   ];
 }
 
 function closeStepLines(): string[] {
   return [
-    "7. CLOSE. Once every ledger entry is fixed, resolved by evidence or waived and nothing is",
-    "   pending, the plugin starts the final review over every pane by itself and tells you to spawn",
+    "7. CLOSE. Once every ledger entry is fixed, resolved by evidence or waived — agreed by the reviewer",
+    "   that filed it, or decided by the owner — and nothing is pending, the plugin starts the final",
+    "   review over every pane by itself and tells you to spawn",
     "   its reviewers. The run closes when every enabled reviewer reports clear in it. You never set",
     "   the status: the plugin derives it from the tool calls it accepted.",
     "8. EXPORT (only when the owner asks, for later chapters): sbr_export({ run_id, name }) answers with a",
@@ -337,8 +347,9 @@ function rulesLines(run: Run): string[] {
     "",
     `- ${ORCHESTRATOR_RULE_LINE}`,
     "  You only move the flow along: spawn sessions, register inputs, relay the owner's decisions and",
-    "  record changes. The ledger status is the findings reviewer's or the owner's; a fix is accepted",
-    "  or rejected by the owner on the page; role reports are the reviewers'; the look timeline is",
+    "  record changes. A ledger entry is resolved only by the explicit agreement of the reviewer that",
+    "  filed it, or by the owner; a fix is accepted or rejected by the owner on the page; role reports",
+    "  are the reviewers'; the look timeline is",
     "  the environment builder's. Your sbr_phase notes are progress text only: a note that judges a",
     "  finding is refused while findings are open.",
     "- Do not review the storyboard yourself and do not fix findings a reviewer has not reported yet.",
@@ -351,6 +362,7 @@ function rulesLines(run: Run): string[] {
     "  environment, a placement, an object, a camera, a look or a fix. You may READ them; you never",
     "  open, post in, vote on or rule one, and you never apply their outcome: the plugin routes it.",
     "- A refused tool call writes nothing: read the error, fix the call, try again.",
+    ...ROOM_ORCHESTRATOR_LINES,
     "- Ending a turn without calling any sbr_* tool counts as no progress. After two such turns in a",
     "  row the run is failed.",
     `- Limits: ${LIMITS.panes} panes, ${LIMITS.changes} changes and ${LIMITS.reviews} reviews per run,`,
@@ -520,11 +532,15 @@ export function findingsReviewerInstructions(run: Run, review: Review, write: bo
     "  no file tool can read an image — and read the manuscript and the reference text files with",
     "  your own file tools. Verify each finding against both. Reconcile findings that describe the",
     "  same problem.",
-    "- Set EVERY ledger entry with sbr_ledger_update({ run_id, ledger_id, status, note }) — open when",
+    "- Triage EVERY ledger entry with sbr_ledger_update({ run_id, ledger_id, status, note }) — open when",
     "  the finding is real and still to be fixed, needs-decision when only the owner can settle it,",
     "  resolved-by-evidence when the drawing proves the finding wrong, fixed only when you can see the",
-    "  fix. The fix desk waits until every open entry of this review is set, then paints fixes for the",
-    "  ones still open.",
+    "  fix. resolved-by-evidence and fixed do NOT resolve the entry: they become a PENDING RESOLUTION",
+    "  sent to the reviewer that filed it, with your note as the rationale, so write the note as your",
+    "  argument on the evidence. Only that reviewer's explicit agreement (or the owner) applies it; it",
+    "  may disagree with a counterargument on the finding's room channel, and you answer there. The fix",
+    "  desk waits until every open entry of this review is set, then paints fixes for the ones still",
+    "  open with no pending resolution.",
     `- Add the cold-read comparison rows with sbr_report({ review_id: "${review.id}", role: "cold_read",`,
     "  data: { comparison: [...] } }).",
     ...(write
@@ -535,6 +551,7 @@ export function findingsReviewerInstructions(run: Run, review: Review, write: bo
         ]
       : []),
     ...THREAD_LINES,
+    ...ROOM_LINES,
     "- A thread the plugin sends you to RULE (split after the round cap, or too few active participants):",
     "  rule on the evidence alone with sbr_thread_rule({ thread_id, proposal_id, reason }), or proposal_id",
     "  null when only the owner can decide. You cannot rule a thread you take part in: the owner decides it.",
@@ -672,6 +689,37 @@ export const THREAD_LINES: string[] = [
   "  dropped from the vote.",
 ];
 
+/// The run chat room and the originating-reviewer agreement (docs/WRITER.md,
+/// Run Chat Room): every run session but the cold reader gets these lines.
+export const ROOM_LINES: string[] = [
+  "- THE RUN ROOM: one channel per finding (its ledger id, e.g. SB-F010) plus `general`. Read it",
+  "  with sbr_room_read({ run_id, channel? }) and post with sbr_room_post({ run_id, channel, kind,",
+  "  text, evidence?, proposal?, mentions? }): kind note | evidence | proposal ({ status: fixed |",
+  "  resolved-by-evidence | open }) | counter | agree / disagree (proposal: the pending PR id). You are",
+  "  messaged when a post mentions you or lands on a finding you filed or posted on.",
+  "- PENDING RESOLUTIONS: nobody but the session that FILED a finding resolves it. Every other",
+  "  resolution — the findings reviewer's, a change review that no longer sees it, a thread",
+  "  decision, the fix desk — is only a PENDING proposal on its channel, and the entry stays open.",
+  "  Only the originator's explicit `agree` (or the owner on the page) applies it. Silence is not",
+  "  consent: an originator that ends turns without answering sends the entry to the owner as",
+  "  needs-decision, still unresolved. A `disagree` must carry the counterargument.",
+  "- If YOU filed a finding and get a pending resolution for it: LOOK at the pane again and answer",
+  "  on its channel with agree or disagree, on the evidence. Agree only when the evidence shows it.",
+  "- A finding agreed (or decided) settled keeps its rationale. Raising it again on the SAME evidence",
+  "  (same pane image, same environment) is refused until you post a `counter` to that rationale on",
+  "  its channel; on changed evidence it is a fresh look. The orchestrator only mediates there.",
+];
+
+/// The orchestrator's part in the room: it mediates, it never decides.
+export const ROOM_ORCHESTRATOR_LINES: string[] = [
+  "- The run room (sbr_room_read / sbr_room_post) is where the sessions argue a finding out. You are",
+  "  its MEDIATOR: you may post a `note` (a question, a summary, an invitation with mentions) and",
+  "  nothing else — never a proposal, an agree or disagree, a vote or a ruling (refused). A finding is",
+  "  resolved only by the explicit agreement of the reviewer that filed it, or by the owner; silence",
+  "  never counts, so never tell a session its silence settles anything. A pending resolution holds",
+  "  the run open; the run cannot close while one is pending or disputed.",
+];
+
 /// The standing instructions every reviewer gets, after its role brief.
 /// `showLedger` is false for a reviewer's first report of a change review and
 /// always false for `cold_read` (PLAN.md, MCP Tools).
@@ -724,6 +772,7 @@ export function reviewerInstructions(
   }
   out.push(
     ...(role === "cold_read" ? [] : THREAD_LINES),
+    ...(role === "cold_read" ? [] : ROOM_LINES),
     "- Do not change the storyboard, the manuscript or the environment. Do not start or cancel runs.",
     "- Ending a turn without calling any sbr_* tool counts as no progress: after two such turns your",
     "  part of this review is failed.",
@@ -875,6 +924,9 @@ export function artistPrompt(run: Run): string {
     "- A run_command that waits for the owner's approval just waits: do not retry it in a loop.",
     "- sbr_pane_drawn refuses a file that is another pane's image (or, in a redraw, the pane's old",
     "  one): hand in the image you generated for THIS pane.",
+    "- The run room (sbr_room_read / sbr_room_post) is where findings are discussed; you may post a",
+    "  note or evidence there when you are mentioned. You never resolve a finding: only the reviewer",
+    "  that filed it (by its explicit agreement) or the owner does; a redraw you hand in only proposes it.",
   ].join("\n");
 }
 

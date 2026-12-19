@@ -12,6 +12,7 @@ import { LIBRARY_TOOLS } from "./library";
 import { FIXDESK_TOOLS } from "./fixdesk";
 import { SWEEP_TOOLS } from "./sweep";
 import { THREAD_TOOLS } from "./threads";
+import { ROOM_TOOLS } from "./room";
 import { onAgentEnded } from "./watchdog";
 
 /// The agent-facing tools, keyed by the name declared in the manifest. Each
@@ -30,6 +31,7 @@ export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
   ...FIXDESK_TOOLS,
   ...SWEEP_TOOLS,
   ...THREAD_TOOLS,
+  ...ROOM_TOOLS,
 };
 
 export function dispatch(hook: string, payload: any): string {

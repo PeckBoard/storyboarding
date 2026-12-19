@@ -58,7 +58,7 @@ import {
   putSessionIndex,
   requireRun,
 } from "./store";
-import { setLedgerStatus } from "./flow";
+import { requestLedgerStatus } from "./room";
 import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, isLive, runMode } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
 import { errMsg } from "./verdict";
@@ -258,7 +258,9 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
   const byPane = new Map<string, FixAsk[]>();
   for (const f of latest.values()) {
     const e = ledger[f.ledger_id];
-    if (!e || e.status !== "open" || f.computed) continue;
+    // An entry with a pending resolution waits for its originator's answer:
+    // no fix is painted for it meanwhile.
+    if (!e || e.status !== "open" || e.pending_resolution || f.computed) continue;
     if (!severities.includes(e.severity)) {
       left.minor.push(f.ledger_id);
       continue;
@@ -401,6 +403,9 @@ export function fixDeskPrompt(run: Run): string {
     "If two asks contradict each other and you cannot satisfy both, call",
     "sbr_fix_conflict({ ticket_id, ledger_ids, note }) for the ones only the owner can decide.",
     "Do not change other panes, the shot plan, the ledger or the environment. One ticket per turn.",
+    "You never resolve a finding: an accepted fix is the OWNER's decision, and anything else only",
+    "proposes a resolution its originating reviewer must agree to. The run room (sbr_room_read /",
+    "sbr_room_post) is where findings are discussed; post a note or evidence there when you are mentioned.",
   ].join("\n");
 }
 
@@ -752,7 +757,9 @@ export function toolFixConflict(args: any, context: any): unknown {
     if (!ids.includes(id)) ids.push(id);
   }
   const note = reqString(a, "note", LIMITS.note);
-  for (const id of ids) setLedgerStatus(requireRun(run.id), id, "needs-decision", "the fix desk", note);
+  for (const id of ids) {
+    requestLedgerStatus(requireRun(run.id), id, "needs-decision", { kind: "plugin", role: "fix_desk", via: "the fix desk" }, note);
+  }
   ticket.conflicts.push({ ledger_ids: ids, note, at: nowIso() });
   const keep = ticket.asks.map((k, i) => ({ k, r: ticket.rects[i] })).filter((x) => !ids.includes(x.k.ledger_id));
   ticket.asks = keep.map((x) => x.k);
@@ -872,6 +879,16 @@ export function acceptTicket(runId: string, ticketId: string, by: string): Recor
   ticket.status = "accepted";
   ticket.decided = { by, at: nowIso(), note: "" };
   putRound(round);
+  // Accepting a fix is the OWNER's decision (only the page's route reaches
+  // here): the asks it paints are fixed on the owner's authority, recorded on
+  // each finding's channel.
+  for (const id of ids) {
+    try {
+      requestLedgerStatus(requireRun(fresh.id), id, "fixed", { kind: "owner", by }, `the owner accepted fix ${ticket.id} on ${ticket.label}`);
+    } catch (_e) {
+      // a waived entry stays waived
+    }
+  }
   return { ticket_id: ticket.id, status: ticket.status, sb_rev: reg.sb_rev, change_id: changeId, review_id: reviewId, joined: joining };
 }
 

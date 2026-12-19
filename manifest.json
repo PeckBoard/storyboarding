@@ -1,8 +1,8 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.5.0",
-  "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; sessions debate disputed fixes in issue threads (environment, placement, objects, camera, looks, art) until decided; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator orchestrates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
+  "version": "1.6.0",
+  "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
     "store",
@@ -587,7 +587,7 @@
     },
     {
       "name": "sbr_ledger_update",
-      "description": "Set the status of one findings-ledger entry: open, fixed, resolved-by-evidence (the drawing proves the finding wrong) or needs-decision (only the owner can settle it). For the findings reviewer only: the orchestrator is refused (it orchestrates, it does not decide). A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
+      "description": "Triage one findings-ledger entry (findings reviewer only; the orchestrator is refused). fixed or resolved-by-evidence (the drawing proves the finding wrong) — and open on a needs-decision entry — do NOT resolve it: they become a PENDING RESOLUTION on its room channel that only the reviewer that filed it can agree to (or the owner); the note is the rationale it is sent. needs-decision (only the owner can settle it) applies at once. A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -611,7 +611,7 @@
           },
           "note": {
             "type": "string",
-            "description": "Why, in one line (max 400 characters)."
+            "description": "Your rationale, on the evidence (max 400 characters)."
           }
         },
         "required": [
@@ -1693,6 +1693,86 @@
         },
         "additionalProperties": false
       }
+    },
+    {
+      "name": "sbr_room_post",
+      "description": "Post in the run's chat room (every run session but the cold reader): channel \"general\" or a finding's ledger id (SB-F010). kind note | evidence (anyone), proposal { status: fixed | resolved-by-evidence | open } or { withdraw: true }, counter (a reply to a finding's stored rationale, required before re-raising it on unchanged evidence), agree / disagree with a pending resolution (proposal: its PR id; disagree needs the counterargument). Only the finding's ORIGINATING session's agree (or the owner) resolves it; silence never does. The orchestrator mediates: notes only.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run session)."
+          },
+          "channel": {
+            "type": "string",
+            "description": "\"general\" or a ledger id (SB-F010)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "note",
+              "proposal",
+              "counter",
+              "evidence",
+              "agree",
+              "disagree"
+            ],
+            "description": "What the post is."
+          },
+          "text": {
+            "type": "string",
+            "description": "The post (max 600 characters)."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "What it rests on: a pane, the manuscript, a reference, the model (max 400)."
+          },
+          "proposal": {
+            "type": [
+              "object",
+              "string"
+            ],
+            "description": "proposal: { status } or { withdraw: true }; agree / disagree: the pending resolution id (PR-3)."
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Roles, session ids, \"originator\" or \"owner\" to wake."
+          }
+        },
+        "required": [
+          "channel",
+          "kind",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_room_read",
+      "description": "Read the run's chat room (every run session but the cold reader; a reviewer of a running review only after its first sbr_report for the panes in its scope): without channel the channel list with unread counts and each finding's header (status, originator, pending resolution, settled rationale); with channel its posts (since: only posts after that number). Reading marks them read.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run session)."
+          },
+          "channel": {
+            "type": "string",
+            "description": "\"general\" or a ledger id; omit for the list."
+          },
+          "since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Only posts after this post number."
+          }
+        },
+        "additionalProperties": false
+      }
     }
   ],
   "routes": {
@@ -1758,6 +1838,22 @@
       {
         "method": "POST",
         "path": "/api/plugin-ui/storyboarding/thread/decide"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/room"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/room/read"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/room/post"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/room/decide"
       },
       {
         "method": "POST",

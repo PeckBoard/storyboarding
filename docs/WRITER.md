@@ -351,7 +351,12 @@ that already holds another role, and returns the open `ledger` entries
 (`ledger_id, pane, label, role, severity, status, message`), the panes, the
 manuscript and references and its instructions (write mode adds: missing
 balloons, captions, labels or header bands are resolved-by-evidence).
-`sbr_ledger_update` still self-registers an unregistered caller.
+`sbr_ledger_update` still self-registers an unregistered caller. Each ledger
+row also carries `originator_role` and `pending_resolution`. The findings
+reviewer TRIAGES; it never sets a final status: its `fixed` and
+`resolved-by-evidence` (and `open` on a needs-decision entry) become a
+pending resolution its originator must agree to (Originating-Reviewer
+Agreement); only `needs-decision` applies at once.
 
 ## The Orchestrator Does Not Decide (Both Modes)
 
@@ -360,8 +365,12 @@ say over whether a finding is valid, how serious it is, whether it is fixed or
 whether a fix is acceptable. Enforced in code:
 
 - `sbr_ledger_update`: orchestrator refused ("the findings reviewer or the
-  owner decides"); the findings reviewer sets statuses, the owner settles
-  needs-decision on the page or via `ask_user`.
+  owner decides"); the findings reviewer's statuses are proposals to the
+  finding's originator (only its agreement or the owner resolves), the owner
+  settles needs-decision on the page (`POST room/decide`) or via `ask_user`.
+- `sbr_room_post`: the orchestrator may post a `note` only (mediation:
+  questions, summaries, invitations by mention); proposal, counter,
+  evidence, agree and disagree are refused.
 - `sbr_report`: orchestrator refused, also as an amend; the findings reviewer
   keeps the amend (cold-read comparison rows).
 - `sbr_fix_accept`: refused to every session; only the page's
@@ -462,6 +471,11 @@ draw. The fix desk (`src/fixdesk.ts`) paints area-only fix images.
   accept of the same round while that change review still batches JOINS that
   change (panes, summary, `sb_rev`) and widens the review's scope ± 1, so the
   round is ONE change. Reject closes the ticket; its findings stay open.
+  Accepting is the OWNER's decision: every ask's ledger entry is set `fixed`
+  on the owner's authority through the agreement gate (an owner decision on
+  its room channel, with the rationale "the owner accepted fix …"). No
+  session can accept (`sbr_fix_accept` is refused to all). Tickets skip an
+  entry with a pending resolution.
 - **Store.** `fixdesk/<run>` `{review_ids}`, `fixdesk/<run>:<review>`
   `FixRound {status: working|done|stalled|skipped, model, session_id,
   current, tickets, notes, change_id}`; ticket status queued → briefed →
@@ -510,6 +524,18 @@ A finding on pane N usually repeats nearby (`src/sweep.ts`).
 Sessions of a run debate a disagreement (environment, placement, object,
 camera, look, art fix) until it is decided what change happens
 (`src/threads.ts`). The orchestrator only reads them.
+Since 2.0.0 the threads are the CHANGE debates and the run room's finding
+channels are the record: every thread post and decision is mirrored as a
+plugin post on its linked ledger channels (`general` for a pane-only thread),
+and the `sbr_thread_*` tools work as before. A thread decision decides what
+CHANGE happens, never a finding's status: its entries stay unresolved until
+their originator agrees (or the owner decides). The environment builder's
+commit is CHECKED against the decided patch (`commitMismatch`: applying the
+patch again to the committed model, or the decided look state against the
+committed timeline, must change nothing); a commit that does not contain it
+is not recorded as the thread's change (`threads_applied[i].refused`), the
+thread stays decided, the builder is sent the exact patch again and the
+finding channels say so.
 
 | Tool | Who | Effect |
 | --- | --- | --- |
@@ -565,10 +591,103 @@ camera, look, art fix) until it is decided what change happens
   (dropped marked), proposals as diffs, posts with stance and evidence,
   status, and Choose / No change buttons when the owner decides.
 
+## Run Chat Room (Both Modes)
+
+One persistent room per run (`src/room.ts`): a `general` channel plus one
+channel per ledger entry (`SB-F010`, …). Members: every run session
+(reviewers, findings reviewer, environment builder, fix desk, artist) and the
+orchestrator as MEDIATOR; the cold reader is never a member.
+
+| Tool | Who | Effect |
+| --- | --- | --- |
+| `sbr_room_post({ run_id?, channel, kind, text, evidence?, proposal?, mentions? })` | run sessions but the cold reader; the orchestrator `note` only | `note`, `evidence` (any channel); on a finding channel `proposal` (`{ status: fixed \| resolved-by-evidence \| open }`, or `{ withdraw: true }` by its proposer), `counter` (a reply to the stored rationale), `agree` / `disagree` (`proposal`: the pending `PR-n`) |
+| `sbr_room_read({ run_id?, channel?, since? })` | run sessions but the cold reader | without `channel` the list with unread counts and each finding's header; with it the posts (after `since`), marked read |
+
+- **Posts** are persisted with author role and session id, time, and the
+  evidence fingerprint they refer to (`sb_rev`, `env_rev`, `looks_rev`, pane
+  image sha). Up to `ROOM_LIMITS.posts` (120) per channel; text 600,
+  evidence 400 characters.
+- **Notifications:** a post wakes (orchestrateSend) the sessions it mentions
+  (a role, a session id, `originator`; `owner` only counts unread) and, on a
+  finding channel, its originator, the pending proposer and everyone who
+  posted there — never the author, never the orchestrator unless mentioned,
+  never a session the content is hidden from.
+- **Unread** counts per member (`room_seen/<run>:<session>`) and for the
+  owner (`room_seen/<run>:owner`, marked by `POST room/read`).
+- **Independence:** a reviewer of a batching or running review sees no room
+  content (channels of its scope panes and `general`) until its first
+  `sbr_report`, like the ledger; the cold reader never gets room access.
+- **Rationale memory:** every agreement, disagreement and owner decision is
+  a post with its rationale and fingerprint; the latest resolution is also
+  `LedgerEntry.settled`. A later reviewer's `sbr_brief` lists
+  `settled_rationales` for the entries on its scope panes after its first
+  report. Re-filing a settled finding (same ledger match) on UNCHANGED
+  evidence (same pane image sha and environment revision as `settled`) is
+  refused until that session posted a `counter` on its channel; changed
+  evidence is a fresh look.
+- **Page:** tab "Room" with the owner's unread badge: channel list with
+  unread badges and a pending dot; the finding header (id, role, pane,
+  severity, status, originator, pending resolution, settled rationale); the
+  history; the owner's actions — a note on any channel, and on a finding
+  "Agree with PR-n" and "Decide" (status dropdown + required rationale).
+  No session controls. Routes: `GET room {id, channel}`, `POST room/read
+  {id, channel}`, `POST room/post {id, channel, text, mentions?}`, `POST
+  room/decide {id, ledger_id, status, note}`.
+- **Store:** `room/<run>` `{counts, next_pr}`, `room/<run>:<channel>`
+  `{posts}`, `room_seen/<run>:<who>` `{seen}`.
+
+## Originating-Reviewer Agreement (Both Modes)
+
+Every ledger entry records its ORIGINATOR at creation (`originator: {role,
+session_id, review_id}`; entries from before 2.0.0 derive it from
+`first_review`). Every ledger status write goes through ONE gate,
+`requestLedgerStatus` (room.ts); the raw writer `writeLedgerStatus` (flow.ts)
+is called by the gate only. The gate applies a status NOW only for:
+
+- the OWNER (page routes: `room/decide`, `fix/accept`, `thread/decide`; the
+  waiver keeps its own `waive` route and is recorded on the channel);
+- the originator's own session asking for it (its explicit agreement);
+- an escalation from `open` to `needs-decision` (still unresolved: the
+  findings reviewer, the fix desk's conflicts, a thread sent to the owner).
+
+Everything else becomes a PENDING RESOLUTION on the entry's channel
+(`pending_resolution: {id, status, rationale, evidence, proposer, notified,
+nudges, disputed, escalated}`) and the entry stays `open` (or
+`needs-decision`): the findings reviewer's `fixed` / `resolved-by-evidence`,
+a change review that no longer finds it (`finishReviewIfDone` reconcile:
+proposer `change_review`), a room `proposal`, a thread decision applied or a
+redraw finished (both through their change review). The originator is
+messaged with the proposal, rationale and fingerprint; only its `agree`
+(`sbr_room_post kind:"agree", proposal: "PR-n"`) applies it, storing
+`settled`. `disagree` needs a counterargument (≥ 12 characters); the
+originator's marks it `disputed` and the proposer is told; it stays pending
+until agreed, withdrawn, replaced or decided by the owner.
+
+- **Silence is not consent.** The watchdog (`roomEnded`, every run
+  session's turn end): an originator that ends a turn without posting on the
+  channel since the proposal is nudged; at `LIMITS.idleEnds` (2) such turn
+  ends the entry escalates to `needs-decision` (pending kept, `escalated`
+  set, a room note). An originator session that cannot be messaged (no
+  session id, session index gone, send refused) escalates at once. Review
+  completion, the final review and watchdog give-ups resolve nothing.
+- `needs-decision` leaves only by the originator's agreement or the owner.
+  A finding filed again against an entry withdraws a stale pending
+  resolution and does not reopen a needs-decision entry.
+- **Closing:** a pending or disputed entry is unsettled — the final review
+  does not start and `closingReasons` lists it.
+- Routing: the fix desk and the write-mode RESTAGE redraw skip entries with
+  a pending resolution; the orchestrator's silent turns while an originator
+  owes an answer count as waiting (`roomBusy`).
+- **The owner** (page user) may still waive MINORs, settle needs-decision,
+  accept or reject fixes, and decide any finding's status directly without
+  the originator; each is recorded on the channel as an owner decision. No
+  session gains any of these.
+
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`
 (Look Timeline) and `run.looks_rev`, `run.inherited_from`; `threads: Thread[]`
-(Issue Threads).
+(Issue Threads); `room: { channels: [{id, kind, count, unread, header}],
+unread, pending, members: [{session_id, role, unread}] }` (Run Chat Room).
 
 `run.mode`, `run.source`, `run.artist_model`, `run.artist_session_id`,
 `run.drawn`, and `shot_plan: (ShotPane & { drawn: boolean; image: string |

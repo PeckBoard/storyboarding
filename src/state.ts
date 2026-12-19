@@ -21,6 +21,7 @@ import { geoForReview, geoForRevision } from "./geo";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
 import { type Thread, threadsView } from "./threads";
+import { roomView } from "./room";
 import { countBySeverity, countByStatus, openCount } from "./rules";
 import {
   getActivity,
@@ -249,6 +250,8 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   fix_desk: ReturnType<typeof fixDeskView>;
   /// Issue threads (threads.ts): every thread with its posts and proposals.
   threads: Thread[];
+  /// The run chat room (room.ts `roomView`).
+  room: Record<string, unknown>;
   /// The character look timeline (looks.ts): committed revision, the
   /// committed and draft timelines, and the library it was inherited from.
   looks: { rev: number; dirty: boolean; inherited_from: string | null; committed: LookTimeline | null; draft: LookTimeline } | null;
@@ -336,6 +339,8 @@ export function runDetail(id: unknown, reviewId?: unknown): {
     manuscript_excerpt: write ? (getManuscriptDoc(run.id)?.excerpt ?? null) : null,
     fix_desk: fixDeskView(run),
     threads: threadsView(run),
+    // The run chat room (room.ts): channels with headers and the owner's unread.
+    room: roomView(run),
     drawing: drawingDoc
       ? {
           shot_plan_rev: drawingDoc.shot_plan_rev,

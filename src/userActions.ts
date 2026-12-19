@@ -7,6 +7,7 @@
 import { submitChange, tick, waiveLedgerEntry } from "./flow";
 import { getLedger, appendActivity, clip, getPanes, listReviews, nowIso, putPanes, putRun, requireRun } from "./store";
 import { openCount } from "./rules";
+import { recordOwnerWaiver } from "./room";
 import { type Pane, LIMITS } from "./types";
 import { argsOf, boxArg, idList, intList, isObj, onlyKeys, optBool, optString, reqString } from "./validate";
 
@@ -46,6 +47,8 @@ export function waiveFinding(body: unknown, by: string): Record<string, unknown>
   const a = argsOf(body, ["id", "ledger_id", "note"]);
   const run = requireRun(a.id);
   const entry = waiveLedgerEntry(run, reqString(a, "ledger_id", 40), by, optString(a, "note", LIMITS.note));
+  // The owner's decision, on the finding's room channel with its rationale.
+  recordOwnerWaiver(requireRun(run.id), entry.id, by, entry.note);
   const after = requireRun(run.id);
   tick(after);
   const fresh = requireRun(after.id);

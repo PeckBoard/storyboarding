@@ -13,6 +13,7 @@
 import { CSS } from "./style.js";
 import { LOOKS_CSS } from "./looks.js";
 import { THREADS_CSS } from "./threads.js";
+import { ROOM_CSS } from "./room.js";
 import { h, icon } from "./dom.js";
 import { createThrottle, isLive, runCount } from "./util.js";
 import { runsList } from "./view.js";
@@ -112,7 +113,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS + THREADS_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -250,6 +251,23 @@ function runActions() {
     // a proposal id, or "none" for no change.
     onThreadDecide: async (threadId, proposalId) => {
       const res = await api("POST", P + "/thread/decide", { id, thread_id: threadId, proposal_id: proposalId });
+      throttle.trigger();
+      return res;
+    },
+    // The run chat room (room.ts): one channel's history, the owner's read
+    // mark, note and direct decision on a finding.
+    onRoomLoad: (channel) => api("GET", P + "/room?id=" + encodeURIComponent(id) + "&channel=" + encodeURIComponent(channel)),
+    onRoomRead: async (channel) => {
+      await api("POST", P + "/room/read", { id, channel });
+      throttle.trigger();
+    },
+    onRoomPost: async (channel, text) => {
+      const res = await api("POST", P + "/room/post", { id, channel, text });
+      throttle.trigger();
+      return res;
+    },
+    onRoomDecide: async (ledgerId, status, note) => {
+      const res = await api("POST", P + "/room/decide", { id, ledger_id: ledgerId, status, note });
       throttle.trigger();
       return res;
     },

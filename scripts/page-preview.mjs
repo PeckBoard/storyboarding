@@ -7,9 +7,11 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|fix|threads|write-plan|write-drawing|write-review`
+// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|write-plan|write-drawing|write-review`
 // (`fix`: the change moment with a fix desk proposal on S4-07; `threads`: the
-// change moment with three issue threads, one waiting for the owner)
+// change moment with three issue threads, one waiting for the owner; `room*`:
+// the run chat room with SB-F010 open, pending its originator's agreement, or
+// escalated to the owner)
 // picks the fixture moment (write-* are writer-mode runs, docs/WRITER.md),
 // `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`), `h=` a frame
 // height in px (to capture a narrow page whole).
@@ -19,7 +21,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { airlockRun, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
+import { airlockRoom, airlockRun, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /// Read the built page on every request, so a rebuild needs no restart.
@@ -116,6 +118,13 @@ function answer(at, method, p, body) {
       hint: "",
     };
   }
+  if (route === "GET /room") {
+    const ch = u.searchParams.get("channel") || "general";
+    const r = airlockRoom(at);
+    const c = r.room.channels.find((x) => x.id === ch);
+    if (!c) return [400, { error: `channel '${ch}' is not "general" or a ledger id` }];
+    return { channel: ch, header: c.header, posts: r.posts[ch] || [] };
+  }
   if (route === "GET /image") {
     const sha = u.searchParams.get("sha") || "";
     const m = /^fixpane(\d+)$/.exec(sha);
@@ -142,6 +151,12 @@ function answer(at, method, p, body) {
     if (route === "POST /thread/decide") return { thread_id: b.thread_id, status: b.proposal_id === "none" ? "closed" : "decided", decided_proposal_id: b.proposal_id === "none" ? null : b.proposal_id };
     if (route === "POST /fix/reject") return { ticket_id: b.ticket_id, status: "rejected", open: [] };
     if (route === "POST /export") return { name: b.name, path: `.storyboards/library/${b.name}/library.json`, json: "{}", cast: 2 };
+    if (route === "POST /room/read") return { channel: b.channel, seen: 1 };
+    if (route === "POST /room/post") return { channel: b.channel, post: 9, woken: 1 };
+    if (route === "POST /room/decide") {
+      if (!b.note) return [400, { error: "note is required" }];
+      return { entry: { ledger_id: b.ledger_id, status: b.status }, run: data.run };
+    }
   }
   return [404, { error: "not found" }];
 }

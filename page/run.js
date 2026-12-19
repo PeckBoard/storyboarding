@@ -21,6 +21,7 @@ import { changeDialog } from "./forms.js";
 import { fixView, ticketFor } from "./fixes.js";
 import { looksView } from "./looks.js";
 import { threadsView } from "./threads.js";
+import { roomView } from "./room.js";
 import {
   ago,
   countSeverity,
@@ -136,12 +137,12 @@ export function createRunView(actions) {
   );
 
   const viewT = h("h2", { testid: "sb-view-title" });
-  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks", "threads"].map((v) =>
+  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks", "threads", "room"].map((v) =>
     h("button", { type: "button", "data-v": v, testid: "sb-tab-" + v, onclick: () => {
       ui.view = v;
       ui.sel = null;
       render();
-    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads" }[v]),
+    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads", room: "Room" }[v]),
   );
   const seg = h("div", { class: "seg", role: "tablist" }, segBtns);
   const followBtn = h("button", { class: "tg", type: "button", "aria-label": "Follow live", "aria-pressed": "true", testid: "sb-follow", onclick: () => {
@@ -522,6 +523,12 @@ export function createRunView(actions) {
       b.classList.toggle("on", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
       if (b.dataset.v === "plan") b.hidden = !ctx.write;
+      if (b.dataset.v === "room") {
+        // The owner's unread posts across every channel, as a badge on the tab.
+        const n = (data && data.room && data.room.unread) || 0;
+        b.textContent = "Room";
+        if (n) b.append(h("span", { class: "rmbadge tab", testid: "sb-room-tab-unread", text: String(n), "aria-label": `${n} unread` }));
+      }
     }
     followBtn.classList.toggle("on", ui.follow);
     followBtn.setAttribute("aria-pressed", ui.follow ? "true" : "false");
@@ -555,6 +562,7 @@ export function createRunView(actions) {
     } else if (ui.view === "plan") stagePlan();
     else if (ui.view === "looks") stageLooks();
     else if (ui.view === "threads") stageThreads();
+    else if (ui.view === "room") stageRoom();
     else if (!ctx.panes.length) {
       viewEl.append(empty("No panes yet", noPanesText()));
       viewT.textContent = "Storyboard";
@@ -594,6 +602,59 @@ export function createRunView(actions) {
       const c = ctx.env && ctx.env.characters.find((x) => x.id === id);
       return c ? c.name : id;
     }).join(", ");
+  }
+  // ── run chat room (both modes) ───────────────────────────────────────────────
+  /// The channels, the selected one's history (fetched per channel and kept
+  /// while its post count is unchanged) and the owner's actions. Opening a
+  /// channel marks it read for the owner.
+  const roomCache = new Map(); // channel → { count, posts }
+  const roomLoading = new Set();
+  const roomSeen = new Map(); // channel → post count already marked read
+  function stageRoom() {
+    const room = (data && data.room) || { channels: [], unread: 0, pending: 0 };
+    const chans = room.channels || [];
+    if (!ui.roomCh || !chans.some((c) => c.id === ui.roomCh)) {
+      const first = chans.find((c) => c.header && c.header.pending_resolution) || chans.find((c) => c.unread) || chans[0];
+      ui.roomCh = first ? first.id : "general";
+    }
+    const cur = chans.find((c) => c.id === ui.roomCh) || null;
+    viewT.textContent = "Room" + (room.pending ? ` · ${room.pending} pending` : "") + (room.unread ? ` · ${room.unread} unread` : "");
+    const cached = roomCache.get(ui.roomCh);
+    const fresh = cached && cur && cached.count === cur.count;
+    if (cur && !fresh && !roomLoading.has(ui.roomCh)) {
+      const ch = ui.roomCh;
+      roomLoading.add(ch);
+      actions
+        .onRoomLoad(ch)
+        .then((res) => {
+          roomCache.set(ch, { count: cur.count, posts: (res && res.posts) || [] });
+        })
+        .catch(() => roomCache.set(ch, { count: cur.count, posts: [] }))
+        .finally(() => {
+          roomLoading.delete(ch);
+          if (ui.view === "room" && ui.roomCh === ch) render();
+        });
+    }
+    if (cur && cur.unread && roomSeen.get(cur.id) !== cur.count) {
+      roomSeen.set(cur.id, cur.count);
+      actions.onRoomRead(cur.id);
+    }
+    const labelOf = (i) => (ctx.byIdx.get(i) && ctx.byIdx.get(i).label) || (ctx.shots[i] && ctx.shots[i].row.id) || `pane ${i + 1}`;
+    viewEl.append(
+      roomView(room, {
+        info: ctx.info,
+        labelOf,
+        sel: ui.roomCh,
+        posts: fresh || cached ? cached.posts : null,
+        onSelect: (ch) => {
+          ui.roomCh = ch;
+          render();
+        },
+        onPost: (ch, text) => actions.onRoomPost(ch, text),
+        onDecide: (lid, status, note) => actions.onRoomDecide(lid, status, note),
+        drafts: ui.roomDrafts || (ui.roomDrafts = {}),
+      }),
+    );
   }
   // ── issue threads (both modes) ───────────────────────────────────────────────
   /// The sessions' debates about a fix; the owner decides the ones sent to them.

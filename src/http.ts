@@ -14,6 +14,7 @@ import { folderFiles, scopeFolder } from "./files";
 import { exportFromPage } from "./library";
 import { fixAcceptRoute, fixRejectRoute } from "./fixdesk";
 import { threadDecideRoute } from "./threads";
+import { roomChannelRoute, roomDecideRoute, roomPostRoute, roomReadRoute } from "./room";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -105,6 +106,14 @@ const ROUTES: Record<string, Handler> = {
   [`POST ${API}/fix/reject`]: (body, _q, payload) => fixRejectRoute(body ?? {}, userOf(payload)),
   // The owner's decision on an issue thread sent to them (threads.ts).
   [`POST ${API}/thread/decide`]: (body, _q, payload) => threadDecideRoute(body ?? {}, userOf(payload)),
+  // The run chat room (room.ts): one channel's posts, the owner's read mark,
+  // the owner's note, and the owner's direct decision on a finding (with or
+  // without its originator's agreement; recorded on the channel).
+  [`GET ${API}/room`]: (_body, query) =>
+    roomChannelRoute({ id: queryParam(query, "id") ?? "", channel: queryParam(query, "channel") ?? "" }),
+  [`POST ${API}/room/read`]: (body) => roomReadRoute(body ?? {}),
+  [`POST ${API}/room/post`]: (body, _q, payload) => roomPostRoute(body ?? {}, userOf(payload)),
+  [`POST ${API}/room/decide`]: (body, _q, payload) => roomDecideRoute(body ?? {}, userOf(payload)),
   [`POST ${API}/cancel`]: (body) => {
     cancelRun(body?.id, "the owner");
     return { ok: true };

@@ -61,6 +61,7 @@ import {
   isLive,
 } from "./types";
 import { artistBusy } from "./writeTools";
+import { requestLedgerStatus, roomSystemPost } from "./room";
 
 // ── Ids and small helpers ───────────────────────────────────────────────────
 
@@ -299,6 +300,7 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
   const ts = nowIso();
   let lid: string;
   let kind: "new" | "still" | null = null;
+  let withdrawn: string | null = null;
   if (existing) {
     lid = existing.id;
     kind = review.kind === "full" ? null : "still";
@@ -315,7 +317,14 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
       if (existing.status === "fixed" || existing.status === "resolved-by-evidence") {
         existing.regressions = (Number(existing.regressions) || 0) + 1;
       }
-      existing.status = "open";
+      // A needs-decision entry stays the owner's (or its originator's) to
+      // settle: a finding filed against it does not reopen it.
+      if (existing.status !== "needs-decision") existing.status = "open";
+      // Found again: a resolution proposed before is stale.
+      if (existing.pending_resolution && !input.computed) {
+        withdrawn = existing.pending_resolution.id;
+        existing.pending_resolution = null;
+      }
       existing.severity = input.severity;
       existing.message = clip(input.message, LIMITS.message);
       existing.last_review = review.id;
@@ -342,6 +351,13 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
       waiver: null,
       note: "",
       updated_at: ts,
+      originator: {
+        role: input.role,
+        session_id: review.roles[input.role]?.session_id ?? null,
+        review_id: review.id,
+      },
+      pending_resolution: null,
+      settled: null,
     };
     ledger.entries[lid] = entry;
     ledger.next = ledger.next + 1;
@@ -369,6 +385,9 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
 
   putFindings(run.id, review.id, [...items, finding]);
   putLedger(ledger);
+  if (withdrawn) {
+    roomSystemPost(run, lid, `${review.label} found ${lid} again, so the pending resolution ${withdrawn} is withdrawn.`);
+  }
 
   const role = review.roles[input.role];
   if (role) {
@@ -430,10 +449,11 @@ export function recordComputedFindings(run: Run, review: Review): Finding[] {
 }
 
 
-/// Set a ledger entry's status (the findings reviewer and the plugin itself —
-/// never the orchestrator, which orchestrates and does not decide; `waived` is
-/// the user's alone, through the page).
-export function setLedgerStatus(
+/// Write a ledger entry's status. RAW: the one caller is the agreement gate
+/// (`requestLedgerStatus`, room.ts), which decides whether a status may be
+/// applied now (the owner, the originator's agreement, an escalation to
+/// needs-decision) or only proposed. Never call it from anywhere else.
+export function writeLedgerStatus(
   run: Run,
   id: string,
   status: LedgerStatus,
@@ -606,16 +626,33 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
       unchecked,
       reviewId: review.id,
     });
+    // A change review that no longer finds an entry does NOT fix it: it
+    // proposes `fixed` to the entry's originator, who alone (or the owner)
+    // can agree (room.ts, requestLedgerStatus).
     for (const id of fixed) {
       const e = ledger.entries[id];
       if (!e || isLedgerSettled(e.status)) continue;
-      e.status = "fixed";
       e.last_review = review.id;
       e.updated_at = nowIso();
       ledger.entries[id] = e;
     }
     review.tally = { fixed: fixed.length, still: still.length, new: Number(review.tally.new) || 0 };
     putLedger(ledger);
+    for (const id of fixed) {
+      const e = getLedger(run.id).entries[id];
+      if (!e || isLedgerSettled(e.status) || e.pending_resolution) continue;
+      try {
+        requestLedgerStatus(
+          run,
+          id,
+          "fixed",
+          { kind: "plugin", role: "change_review", via: review.label },
+          `${review.label}: the ${e.role} reviewer checked pane ${e.pane} and did not find it again`,
+        );
+      } catch (_e) {
+        // the entry stays open
+      }
+    }
   } else {
     review.tally = { fixed: 0, still: 0, new: Number(review.tally.new) || 0 };
   }

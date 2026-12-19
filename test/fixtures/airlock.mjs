@@ -310,9 +310,92 @@ export function airlockThreads() {
   ].map((t) => ({ decided_proposal_id: null, decided_by: null, ...t }));
 }
 
+/// The run chat room (docs/WRITER.md, Run Chat Room) for the `room`,
+/// `room-pending` and `room-escalated` moments, featuring SB-F010: the
+/// character reviewer's MAJOR on pane 9 (S4-10). Returns `GET run`'s `room`
+/// and every channel's posts (the preview's `GET room`).
+export function airlockRoom(at = "room") {
+  const t = (m) => `2026-12-12T10:${String(m).padStart(2, "0")}:00.000Z`;
+  const fp = { sb_rev: 13, env_rev: 7, looks_rev: 2, pane_sha: "fixpane9" };
+  const post = (n, channel, kind, author_role, author_session, text, extra = {}) => ({
+    n, channel, kind, author_role, author_session, text, evidence: "", mentions: [], proposal_id: null, proposed_status: null, fingerprint: fp, at: t(10 + n), ...extra,
+  });
+  const originator = { role: "character", session_id: "sess-char", review_id: "rv1" };
+  const pendingBase = {
+    id: "PR-3",
+    status: "resolved-by-evidence",
+    rationale: "The red is the airlock warning light on her jacket, not the jacket itself: S4-09 and S4-11 show the same light.",
+    evidence: fp,
+    proposer: { role: "findings_reviewer", session_id: "sess-fr", via: "the findings reviewer" },
+    at: t(14),
+    notified: true,
+    nudges: 0,
+    disputed: false,
+    escalated: null,
+  };
+  const general = [
+    post(1, "general", "note", "orchestrator", "sess-orc", "Change review 2 is batching; the character reviewer is asked about SB-F010 on its channel.", { fingerprint: { ...fp, pane_sha: null } }),
+    post(2, "general", "note", "environment_builder", "sess-env", "Environment r7 committed: the warning light L-2 now sits over the hatch.", { fingerprint: { ...fp, pane_sha: null } }),
+  ];
+  const f010 = [
+    post(1, "SB-F010", "evidence", "character", "sess-char", "Mara's jacket is red here but blue in every other pane.", { evidence: "S4-10, jacket torso; sheet mara.png shows navy." }),
+    post(2, "SB-F010", "note", "orchestrator", "sess-orc", "Character: can the findings reviewer see the same thing? Inviting both.", { mentions: ["character", "findings_reviewer"] }),
+  ];
+  let pending = null;
+  let status = "open";
+  if (at === "room-pending" || at === "room-escalated") {
+    f010.push(post(3, "SB-F010", "proposal", "findings_reviewer", "sess-fr", `the findings reviewer proposes resolved-by-evidence (PR-3): ${pendingBase.rationale}`, { proposal_id: "PR-3", proposed_status: "resolved-by-evidence", evidence: "S4-09, S4-11: the same red light." }));
+    pending = { ...pendingBase };
+  }
+  if (at === "room-escalated") {
+    f010.push(post(4, "SB-F010", "system", "plugin", null, "The originator ended a turn without answering PR-3; nudged it."));
+    f010.push(post(5, "SB-F010", "system", "plugin", null, "SB-F010 goes to the owner (needs-decision): the originating character ended 2 turns without agreeing or disagreeing with PR-3. Nothing was resolved — the owner decides on the page, or the originator can still agree."));
+    pending = { ...pendingBase, nudges: 2, escalated: "the originating character ended 2 turns without agreeing or disagreeing with PR-3" };
+    status = "needs-decision";
+  }
+  const header = (id, role, pane, severity, st, message, extra = {}) => ({
+    ledger_id: id, role, pane, label: `S4-${String(pane + 1).padStart(2, "0")}`, severity, status: st, message,
+    originator: { role, session_id: `sess-${role.slice(0, 4)}`, review_id: "rv1" }, pending_resolution: null, settled: null, ...extra,
+  });
+  const f006 = [post(1, "SB-F006", "agree", "anatomy", "sess-anat", "Agreed: the redrawn hand has five fingers.", { proposal_id: "PR-1", proposed_status: "fixed" })];
+  const posts = { general, "SB-F010": f010, "SB-F006": f006 };
+  const unread = { general: 1, "SB-F010": at === "room" ? 1 : at === "room-pending" ? 2 : 3, "SB-F006": 0 };
+  const channels = [
+    { id: "general", kind: "general", count: general.length, unread: unread.general, header: null },
+    {
+      id: "SB-F010",
+      kind: "finding",
+      count: f010.length,
+      unread: unread["SB-F010"],
+      header: { ...header("SB-F010", "character", 9, "MAJOR", status, "Mara's jacket is red here but blue in every other pane"), originator, pending_resolution: pending },
+    },
+    {
+      id: "SB-F006",
+      kind: "finding",
+      count: f006.length,
+      unread: 0,
+      header: header("SB-F006", "anatomy", 6, "MAJOR", "fixed", "Right hand drawn with six fingers", {
+        settled: { status: "fixed", kind: "agree", rationale: "Agreed: the redrawn hand has five fingers.", evidence: { ...fp, pane_sha: "fixpane6" }, by_role: "anatomy", by_session: "sess-anat", at: t(11) },
+      }),
+    },
+  ];
+  const room = {
+    channels,
+    unread: channels.reduce((s, c) => s + c.unread, 0),
+    pending: pending ? 1 : 0,
+    members: [
+      { session_id: "sess-orc", role: "orchestrator", unread: 1 },
+      { session_id: "sess-char", role: "character", unread: pending ? 1 : 0 },
+      { session_id: "sess-fr", role: "findings_reviewer", unread: 0 },
+    ],
+  };
+  return { room, posts };
+}
+
 export function airlockRun(at = "change", pick = null) {
   if (at === "threads") return { ...airlockRun("change", pick), threads: airlockThreads() };
   if (at === "fix") return { ...airlockRun("change", pick), fix_desk: airlockFixDesk() };
+  if (String(at).startsWith("room")) return { ...airlockRun("change", pick), room: airlockRoom(at).room };
   if (String(at).startsWith("write-")) return writeRun(at, pick);
   const all = [...Array(N)].map((_, i) => i);
   const t0 = "2026-12-12T10:00:00.000Z";

@@ -648,8 +648,8 @@ html, body { overflow-x: hidden; }
   .col-left .scroll { max-height: 420px; }
   .stage { min-height: 0; }
   .stage > .ch { flex-wrap: wrap; }
-  .seg { margin-left: 0; order: 3; width: 100%; }
-  .seg button { flex: 1; padding: 5px 4px; text-align: center; }
+  .seg { margin-left: 0; order: 3; width: 100%; min-width: 0; box-sizing: border-box; overflow-x: auto; scrollbar-width: none; }
+  .seg button { flex: 1 0 auto; padding: 5px 6px; text-align: center; }
   .view { min-height: 320px; padding: 6px 10px 10px; flex-direction: column; justify-content: flex-start; }
   .view.v-pane, .view.v-page { min-height: 0; }
   .view { container-type: normal; }

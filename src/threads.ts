@@ -29,7 +29,8 @@
 
 import { applyEnvPatch, ENV_PATCH_FIELDS } from "./env";
 import { draftRev, paneCountOf } from "./envTools";
-import { setLedgerStatus, submitChange, tick } from "./flow";
+import { submitChange, tick } from "./flow";
+import { requestLedgerStatus, roomSystemPost } from "./room";
 import { listRounds, putRound, ticketBrief } from "./fixdesk";
 import { orchestrateSend, storeList } from "./host";
 import { type LookState, getLooks, lookPaneCount, parseLookState } from "./looks";
@@ -275,6 +276,42 @@ function send(sid: string | null, text: string): boolean {
   }
 }
 
+/// A thread event on the run room's finding channels (docs/WRITER.md, Run
+/// Chat Room): the threads are the change debates, the channels the record
+/// of everything said about a finding. A pane-only thread posts on general.
+function mirror(run: Run, t: Thread, text: string): void {
+  const ids = t.ledger_ids.length ? t.ledger_ids : ["general"];
+  for (const id of ids) roomSystemPost(run, id, clip(`Issue thread ${t.id}: ${text}`, 600));
+}
+
+const ENV_SECTIONS = ["rooms", "walls", "doors", "items", "characters", "positions", "cameras", "setStates", "required"] as const;
+
+/// Does the committed model (or look timeline) contain the decided patch?
+/// Applying the patch again to the commit must change nothing; null when it
+/// does, else what differs.
+export function commitMismatch(run: Run, p: ThreadProposal, kind: "env" | "look"): string | null {
+  if (kind === "look") {
+    const ch = str(p.patch.character);
+    const raw = (isObj(p.patch.state) ? p.patch.state : {}) as Record<string, unknown>;
+    const states = getLooks(run.id)?.committed?.[ch] ?? [];
+    const st = states.find((s) => s.from_pane === raw.from_pane) as Record<string, unknown> | undefined;
+    if (!st) return `the committed look timeline has no ${ch} state from pane ${String(raw.from_pane)}`;
+    const norm = (v: unknown) => (typeof v === "string" ? v.trim() : (v ?? null));
+    const bad = Object.keys(raw).filter((k) => JSON.stringify(norm(st[k])) !== JSON.stringify(norm(raw[k])));
+    return bad.length ? `look ${ch} from pane ${String(raw.from_pane)}: ${bad.join(", ")} differ from the decision` : null;
+  }
+  const committed = Number(run.env_rev) > 0 ? getEnv(run.id, Number(run.env_rev)) : null;
+  if (!committed) return "no environment revision is committed";
+  let again: EnvModel;
+  try {
+    again = applyEnvPatch(committed, p.patch, { paneCount: paneCountOf(run), fields: ENV_PATCH_FIELDS }).model;
+  } catch (e) {
+    return `the decided patch does not apply to the commit: ${errMsg(e)}`;
+  }
+  const diff = ENV_SECTIONS.filter((k) => JSON.stringify((committed as any)[k]) !== JSON.stringify((again as any)[k]));
+  if (!diff.length) return null;
+  return `the committed model still differs from the decision in ${diff.join(", ")} (${envLines(committed, again, p.patch).join("; ")})`;
+}
 function linkedLines(run: Run, t: Thread): string[] {
   const ledger = getLedger(run.id).entries;
   const panes = getPanes(run.id, run.sb_rev);
@@ -639,7 +676,14 @@ function toOwner(run: Run, t: Thread, why: string): void {
     const e = ledger[id];
     if (!e || e.status === "waived" || e.status === "needs-decision") continue;
     try {
-      setLedgerStatus(requireRun(run.id), id, "needs-decision", `issue thread ${t.id}`, clip(`issue thread ${t.id}: ${why}`, LIMITS.note));
+      // An escalation through the agreement gate: still unresolved.
+      requestLedgerStatus(
+        requireRun(run.id),
+        id,
+        "needs-decision",
+        { kind: "plugin", role: "thread", via: `issue thread ${t.id}` },
+        clip(`issue thread ${t.id}: ${why}`, LIMITS.note),
+      );
     } catch (_e) {
       // the thread note is the record
     }
@@ -661,6 +705,12 @@ function decide(run: Run, t: Thread, pid: string, by: "consensus" | "findings_re
   for (const x of t.participants) {
     if (x.active) send(x.session_id, `Storyboarding run ${run.id}: issue thread ${t.id} is ${t.status} on ${pid} (${p.lines.join("; ")}). The plugin applies it; stop posting in it.`);
   }
+  mirror(
+    run,
+    t,
+    `${t.status} on ${pid} (${p.lines.join("; ")}). This decides the CHANGE, not the finding: the linked entries stay ` +
+      "unresolved until their originating reviewer agrees (or the owner decides).",
+  );
   applyDecision(requireRun(run.id), t, p);
 }
 
@@ -775,8 +825,8 @@ export function decidedArtFix(runId: string, ledgerId: string): string | null {
 
 /// `sbr_env_commit` / `sbr_look_commit` succeeded: every decided thread
 /// waiting for that commit records ONE change citing it and its ledger ids.
-export function threadsAfterCommit(runId: string, kind: "env" | "look"): { thread_id: string; change_id: string | null }[] {
-  const out: { thread_id: string; change_id: string | null }[] = [];
+export function threadsAfterCommit(runId: string, kind: "env" | "look"): { thread_id: string; change_id: string | null; refused?: string }[] {
+  const out: { thread_id: string; change_id: string | null; refused?: string }[] = [];
   for (const t of listThreads(runId)) {
     if ((t.status !== "decided" && t.status !== "ruled") || t.apply?.kind !== kind || t.apply.change_id) continue;
     const run = requireRun(runId);
@@ -787,6 +837,24 @@ export function threadsAfterCommit(runId: string, kind: "env" | "look"): { threa
     const panes = [...new Set([...p.panes, ...(t.pane !== null ? [t.pane] : []), ...ids.map((id) => ledger[id].pane)])]
       .filter((i) => i < paneCount)
       .sort((a, b) => a - b);
+    // The builder's commit must actually contain the decided patch: a commit
+    // that does not is refused as the thread's change (and said on the
+    // finding channels), so a decision is never recorded as applied when it
+    // was not.
+    const mismatch = commitMismatch(run, p, kind);
+    if (mismatch) {
+      const note = `the commit does not contain the decided change: ${mismatch}`;
+      if (t.apply.note !== note) {
+        t.apply.note = note;
+        t.notes.push(`Commit refused as the thread's change: ${mismatch}`);
+        mirror(run, t, `the environment builder's commit was NOT recorded as this thread's change: ${mismatch}. Apply exactly: ${p.lines.join("; ")}`);
+        appendActivity(runId, clip(`Issue thread ${t.id}: ${note}`, 200), "failed");
+        send(run.env_session_id ?? null, `Storyboarding run ${run.id}: your commit does not contain the decided change of issue thread ${t.id} (${mismatch}), so no change was recorded.\n${applyMessage(run, t, p)}`);
+      }
+      putThread(t);
+      out.push({ thread_id: t.id, change_id: null, refused: mismatch });
+      continue;
+    }
     let changeId: string | null = null;
     try {
       if (paneCount > 0) {
@@ -952,6 +1020,7 @@ export function toolThreadPost(args: any, context: any): unknown {
     }
   }
   t.posts.push({ n: t.posts.length + 1, session_id: sid, role, stance, text, evidence, proposal_id: proposalId, round: t.round, at: nowIso() });
+  mirror(run, t, postLine(t, t.posts[t.posts.length - 1]));
   me.posts += 1;
   me.silent = 0;
   if (!t.round_posted.includes(sid)) t.round_posted.push(sid);
@@ -1063,7 +1132,7 @@ export function threadDecideRoute(body: any, by: string): Record<string, unknown
   for (const id of t.ledger_ids) {
     if (ledger[id]?.status !== "needs-decision") continue;
     try {
-      setLedgerStatus(requireRun(run.id), id, "open", by, `owner decided issue thread ${t.id}: ${pid}`);
+      requestLedgerStatus(requireRun(run.id), id, "open", { kind: "owner", by }, `owner decided issue thread ${t.id}: ${pid}`);
     } catch (_e) {
       // left as it is
     }

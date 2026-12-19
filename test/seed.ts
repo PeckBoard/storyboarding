@@ -193,3 +193,19 @@ export function lastSent(host: Host): { session_id: string; text: string } {
   expect(host.sent.length, "no message was sent to any session").toBeGreaterThan(0);
   return host.sent[host.sent.length - 1];
 }
+/// Every pending resolution is agreed by the session that filed its entry
+/// (docs/WRITER.md, Originating-Reviewer Agreement): what a cooperative
+/// originator does with the change review's "fixed" proposals. Returns the
+/// ledger ids it agreed.
+export function agreeAll(runId: string, ids?: string[]): string[] {
+  const done: string[] = [];
+  for (const e of Object.values(getLedger(runId).entries)) {
+    const p = e.pending_resolution;
+    if (!p || (ids && !ids.includes(e.id))) continue;
+    const sid = e.originator?.session_id;
+    expect(sid, `${e.id} has no originator session`).toBeTruthy();
+    ok("sbr_room_post", { channel: e.id, kind: "agree", proposal: p.id, text: "Checked the pane again: it is fixed." }, { sessionId: sid });
+    done.push(e.id);
+  }
+  return done;
+}

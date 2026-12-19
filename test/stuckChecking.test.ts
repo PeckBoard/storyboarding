@@ -105,12 +105,13 @@ describe("an image read never leaves a pane checking", () => {
     expect(review(seeded.runId, reviewId).roles.anatomy.status).toBe("clear");
 
     // Only the panes in scope decide it, so the review finishes and both
-    // entries the role re-checked in scope are fixed on its word.
+    // entries the role re-checked in scope are PROPOSED fixed on its word
+    // (their originators agree or not; docs/WRITER.md).
     const r2 = review(seeded.runId, reviewId);
     expect(r2.status).toBe("done");
     const ledger = getLedger(seeded.runId).entries;
-    expect(ledger["SB-F001"].status).toBe("fixed");
-    expect(ledger["SB-F002"].status).toBe("fixed");
+    expect(ledger["SB-F001"].pending_resolution?.status).toBe("fixed");
+    expect(ledger["SB-F002"].pending_resolution?.status).toBe("fixed");
   });
 
   it("(b) the stale checking pane on a role still live is released at its turn end", () => {
@@ -165,10 +166,11 @@ describe("a turn end settles the role from its authoritative state", () => {
     expect(after.roles.anatomy.current_pane).toBe(null);
     expect(after.status).toBe("done");
     // `fixed` is claimed only where the role gave a result: pane 2 yes, the
+    // `fixed` is proposed only where the role gave a result: pane 2 yes, the
     // pane it never finished no.
     const ledger = getLedger(seeded.runId).entries;
-    expect(ledger["SB-F001"].status).toBe("fixed");
-    expect(ledger["SB-F002"].status).toBe("open");
+    expect(ledger["SB-F001"]).toMatchObject({ status: "open", pending_resolution: expect.objectContaining({ status: "fixed" }) });
+    expect(ledger["SB-F002"]).toMatchObject({ status: "open", pending_resolution: null });
     expect(getActivity(seeded.runId).some((l) => l.text.includes("unchecked"))).toBe(true);
   });
 

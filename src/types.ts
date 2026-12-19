@@ -690,8 +690,75 @@ export interface LedgerEntry {
   waiver: { by: string; at: string; note: string } | null;
   note: string;
   updated_at: string;
+  /// Who filed it first (docs/WRITER.md, Originating-Reviewer Agreement):
+  /// only that session's explicit agreement, or the owner, resolves it.
+  /// Absent on entries written before 2.0.0: derived from `first_review`.
+  originator?: Originator | null;
+  /// A proposed resolution waiting for the originator's agreement. The entry
+  /// stays unresolved (`open` or `needs-decision`) while it is set.
+  pending_resolution?: PendingResolution | null;
+  /// The rationale the latest resolution was agreed (or decided) on.
+  settled?: SettledRationale | null;
 }
 
+/// The session that first filed a ledger entry.
+export interface Originator {
+  role: string;
+  session_id: string | null;
+  review_id: string;
+}
+
+/// What a post or a status decision was made on: the revisions and the pane
+/// image at the time.
+export interface EvidenceFingerprint {
+  sb_rev: number;
+  env_rev: number;
+  looks_rev: number;
+  /// `img/` sha of the pane's image, or null (general channel, no image).
+  pane_sha: string | null;
+}
+
+export interface PendingResolution {
+  /// `PR-<n>` within the run's room.
+  id: string;
+  /// The status it would apply.
+  status: LedgerStatus;
+  rationale: string;
+  evidence: EvidenceFingerprint;
+  /// Who or what proposed it (`via`: findings reviewer, change review, …).
+  proposer: { role: string; session_id: string | null; via: string };
+  at: string;
+  /// The originator was messaged with it.
+  notified: boolean;
+  /// Turn ends of the originator without an answer since it was messaged.
+  nudges: number;
+  /// The originator disagreed: discussion goes on, nothing is applied.
+  disputed: boolean;
+  /// Why it went to the owner (needs-decision), or null.
+  escalated: string | null;
+}
+
+export interface SettledRationale {
+  status: LedgerStatus;
+  /// `agree`: the originator agreed; `owner`: the owner decided.
+  kind: "agree" | "owner";
+  rationale: string;
+  evidence: EvidenceFingerprint;
+  by_role: string;
+  by_session: string | null;
+  at: string;
+}
+
+// ── Run chat room (docs/WRITER.md, Run Chat Room) ───────────────────────────
+
+/// What a session may post: `note` (the only kind the orchestrator may post),
+/// `proposal` (a resolution), `counter` (a reply to a stored rationale),
+/// `evidence`, `agree` / `disagree` (with a pending proposal).
+export const ROOM_POST_KINDS = ["note", "proposal", "counter", "evidence", "agree", "disagree"] as const;
+export type RoomPostKind = (typeof ROOM_POST_KINDS)[number];
+/// Statuses a room proposal (or the owner) can ask for.
+export const ROOM_PROPOSABLE = ["fixed", "resolved-by-evidence", "open"] as const;
+export const ROOM_LIMITS = { posts: 120, text: 600, evidence: 400, mentions: 12, counter: 12 } as const;
 /// `ledger/<run>`.
 export interface LedgerDoc {
   run_id: string;
