@@ -8,6 +8,7 @@ import { getFindings, getLedger, getPanes, getReport } from "../src/store";
 import {
   ORC,
   USER,
+  clearSweep,
   call,
   err,
   expireBatchWindow,
@@ -259,8 +260,11 @@ describe("the full review", () => {
     // report, so a finished role may look again and file what it still sees.
     expect(review(seeded.runId, seeded.reviewId).roles.anatomy.status).toBe("clear");
     ok("sbr_pane_start", { pane: 0 }, sid);
-    ok("sbr_finding", { pane: 0, severity: "MINOR", message: "One more, seen on a second look" }, sid);
+    const late = ok("sbr_finding", { pane: 0, severity: "MINOR", message: "One more, seen on a second look" }, sid);
     ok("sbr_pane_done", { pane: 0, result: "finding" }, sid);
+    // The finding's issue sweep is owed: the role is not finished until it answers it.
+    expect(review(seeded.runId, seeded.reviewId).roles.anatomy.status).toBe("live");
+    clearSweep(seeded.reviewId, late.sweep, sid);
     expect(review(seeded.runId, seeded.reviewId).roles.anatomy.status).toBe("findings");
     const other = reviewerSid("dialogue");
     ok("sbr_brief", { review_id: seeded.reviewId, role: "dialogue" }, other);

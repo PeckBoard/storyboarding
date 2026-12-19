@@ -320,7 +320,7 @@ describe("the page routes share the tool code", () => {
     const got = authed("GET", `${API}/run`, `id=${id}`);
     expect(got.status).toBe(200);
     expect(got.json.run.id).toBe(id);
-    expect(got.json.roles.length).toBe(15);
+    expect(got.json.roles.length).toBe(16);
     expect(got.json.phases[0]).toEqual({ id: "ingest", label: "Ingest" });
     expect(got.json.phases[2]).toEqual({ id: "intake", label: "Intake" });
     expect(got.json.phases[4]).toEqual({ id: "drawing", label: "Draw" });

@@ -240,6 +240,13 @@ export const RUN_TOOL_SCHEMAS = [
           description:
             `Write mode (required there): model id for the artist session; must start with ${ARTIST_PROVIDERS.map((p) => `${p}:`).join(" or ")} (a native image tool).`,
         },
+        inherit: {
+          type: "string",
+          description:
+            "Optional: name of a reference library exported from an earlier chapter (sbr_export; " +
+            ".storyboards/library/<name>/library.json). The run starts with its cast and heights, each " +
+            "character's final look at pane 0, its environment model as the draft, and its references.",
+        },
         references: {
           type: "array",
           description: `Folder-relative paths of reference material: character sheets, beat sheets, style notes (max ${LIMITS.references}).`,
@@ -279,6 +286,20 @@ export const RUN_TOOL_SCHEMAS = [
                 "Every role except dialogue, coverage and timing_sound reads drawings, so give " +
                 "those a vision-capable model.",
               additionalProperties: { type: "string" },
+            },
+            fix_severities: {
+              type: "array",
+              description:
+                "Severities the fix desk paints area-only fixes for (default all three: BLOCKER, MAJOR, MINOR; " +
+                "case-insensitive).",
+              items: { type: "string" },
+            },
+            fix_model: {
+              type: "string",
+              description:
+                "Review mode: the codex: or grok: model of the fix desk, which paints area-only fix " +
+                "images for open findings with a box (settings.fix_severities). Absent = no fix desk in review mode " +
+                "(write mode uses artist_model).",
             },
           },
           additionalProperties: false,

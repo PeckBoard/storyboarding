@@ -558,6 +558,32 @@ textarea.inp { resize: vertical; }
 .tb.kvt td { overflow-wrap: anywhere; }
 .crop img { display: block; width: 100%; height: auto; }
 .crop-wait { aspect-ratio: 400 / 240; display: grid; place-items: center; color: #6b7282; font-size: 12px; }
+/* Fix desk: the pane's Proposed fix view (page/fixes.js). */
+.fixv { position: absolute; inset: 44px 16px 10px; overflow: auto; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.fxhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.fxt { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.fxt b { color: var(--tx); font-weight: 600; }
+.fxwrap { display: flex; justify-content: center; }
+.fxpw { width: min(100%, 560px); flex: none; border-radius: 8px; overflow: hidden; border: 1.5px solid var(--bd); background: var(--paper); }
+.view .fixv .hint { position: static; margin: 0; }
+.fxbox { fill: none; stroke: var(--ac); stroke-width: 2; stroke-dasharray: 6 4; }
+.fxn { fill: var(--ac); font: 700 11px var(--font); paint-order: stroke; stroke: var(--paper); stroke-width: 3px; }
+.fxasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.fxask { border: 1px solid var(--bd); border-radius: 10px; padding: 8px 10px; background: var(--fill); min-width: 0; }
+.fxask.conflict { border-color: var(--amb); }
+.fxask p { margin: 4px 0 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.fxask p.dim { color: var(--t2); }
+.fxah { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.fxah b { color: var(--tx); }
+.fxah code { margin-left: auto; color: var(--t3); font-size: 11px; }
+.fxi { width: 18px; height: 18px; border-radius: 50%; background: var(--ac); color: #fff; font-size: 10.5px; font-weight: 700; display: inline-grid; place-items: center; }
+html[data-theme="dark"] .fxi { color: #0a0b0f; }
+.fxacts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 4px; }
+.fxmsg { font-size: 12px; color: var(--t2); }
+.fixv > * { flex: none; }
+@media (max-width: 900px) {
+  .fixv { position: relative; inset: auto; width: 100%; margin-top: 40px; overflow: visible; }
+}
 @media (max-width: 900px) {
   .v-plan { min-height: 0; }
   .shotplan { position: relative; inset: auto; width: 100%; overflow: visible; }

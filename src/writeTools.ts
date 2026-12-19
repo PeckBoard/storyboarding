@@ -71,6 +71,7 @@ import {
 } from "./validate";
 import { errMsg } from "./verdict";
 import { MAX_UNMOTIVATED_TIGHT_RUN, MAX_UNMOTIVATED_TIGHT_SHARE, assertShotPlanFraming } from "./framing";
+import { assertLooksForDraw, lookLine } from "./looks";
 
 /// The artist's output folder (`<work>/panes`).
 export function panesDir(runId: string): string {
@@ -196,6 +197,7 @@ function paneBrief(run: Run, plan: ShotPane[], doc: DrawingDoc | null, index: nu
     prev,
     envSummary(run, index),
     firstDrawnByCast(plan, doc, pane.id),
+    lookLine(run, index, pane.cast),
   );
 }
 
@@ -425,6 +427,7 @@ export function toolDrawStart(args: any, context: any): unknown {
   }
   const plan = currentShotPlan(run);
   if (!run.artist_model) throw new Error(`run ${run.id} has no artist model`);
+  assertLooksForDraw(run, plan);
   const converter =
     a.converter === undefined || a.converter === null || a.converter === ""
       ? null
@@ -766,7 +769,14 @@ export function toolRedraw(args: any, context: any): unknown {
   try {
     orchestrateSend(
       sid,
-      artistRedrawBrief(run, panes, notes, (p) => firstDrawnByCast(plan, doc, p.id), restaged ? { before: oldPlan, restage } : undefined),
+      artistRedrawBrief(
+        run,
+        panes,
+        notes,
+        (p) => firstDrawnByCast(plan, doc, p.id),
+        restaged ? { before: oldPlan, restage } : undefined,
+        (p) => lookLine(run, plan.findIndex((x) => x.id === p.id), p.cast),
+      ),
     );
   } catch (e) {
     doc.redraw = null;

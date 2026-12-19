@@ -19,6 +19,7 @@ import { envAnswer, placeShotPlan } from "./env";
 import { type GeoFact } from "./geometry";
 import { geoForReview, geoForRevision } from "./geo";
 import { tick } from "./flow";
+import { fixDeskView } from "./fixdesk";
 import { countBySeverity, countByStatus, openCount } from "./rules";
 import {
   getActivity,
@@ -38,6 +39,7 @@ import {
   listRuns,
   requireRun,
 } from "./store";
+import { type LookTimeline, getLooks } from "./looks";
 import { pickDefaultModel, safeModels } from "./runs";
 import {
   type ActivityLine,
@@ -79,6 +81,7 @@ export function roleInfos(): RoleInfo[] {
     "environment_builder",
     "findings_reviewer",
     "artist",
+    "fix_desk",
   ];
   return ids.map((id) => ({
     id,
@@ -241,6 +244,11 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   shot_plan: (ShotPane & { drawn: boolean; image: string | null })[] | null;
   manuscript_excerpt: string | null;
   drawing: Pick<DrawingDoc, "current" | "drawn" | "redraw" | "shot_plan_rev"> | null;
+  /// The fix desk (fixdesk.ts): every round with its tickets and proposals.
+  fix_desk: ReturnType<typeof fixDeskView>;
+  /// The character look timeline (looks.ts): committed revision, the
+  /// committed and draft timelines, and the library it was inherited from.
+  looks: { rev: number; dirty: boolean; inherited_from: string | null; committed: LookTimeline | null; draft: LookTimeline } | null;
 } {
   const found = requireRun(id);
   tick(found);
@@ -323,6 +331,7 @@ export function runDetail(id: unknown, reviewId?: unknown): {
     },
     shot_plan: shotPlan,
     manuscript_excerpt: write ? (getManuscriptDoc(run.id)?.excerpt ?? null) : null,
+    fix_desk: fixDeskView(run),
     drawing: drawingDoc
       ? {
           shot_plan_rev: drawingDoc.shot_plan_rev,
@@ -331,6 +340,12 @@ export function runDetail(id: unknown, reviewId?: unknown): {
           redraw: drawingDoc.redraw,
         }
       : null,
+    looks: (() => {
+      const doc = getLooks(run.id);
+      return doc
+        ? { rev: doc.rev, dirty: doc.dirty, inherited_from: doc.inherited_from, committed: doc.committed, draft: doc.draft }
+        : null;
+    })(),
   };
 }
 

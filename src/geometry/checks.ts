@@ -23,6 +23,8 @@
 // |                  | FRONTAL_DEG of the bearing to the camera)              |
 // | `frontal_run`    | FRONTAL_RUN_MIN or more tight frontal panes in a row   |
 // | `camera_inside`  | the camera stands within CAMERA_INSIDE_M of a character |
+// | `height_mismatch`| two characters' drawn height ratio is more than        |
+// |                  | HEIGHT_TOLERANCE off the ratio the camera projects     |
 //
 //
 // A pair check is reported on the LATER pane, which is the pane a reviewer is
@@ -69,6 +71,7 @@ export const GEO_CHECKS = [
   "lens_contact",
   "frontal_run",
   "camera_inside",
+  "height_mismatch",
 ] as const;
 export type GeoCheck = (typeof GEO_CHECKS)[number];
 
@@ -76,7 +79,7 @@ export type GeoCheck = (typeof GEO_CHECKS)[number];
 /// are attributed to `geospatial` or `framing`). Everything decided on the
 /// 2D plan is the geospatial reviewer's; everything decided by projecting
 /// through the pane camera is the framing reviewer's.
-export type GeoRole = "geospatial" | "framing" | "shot_grammar";
+export type GeoRole = "geospatial" | "framing" | "shot_grammar" | "character";
 
 export const CHECK_ROLE: Record<GeoCheck, GeoRole> = {
   line_180: "geospatial",
@@ -93,6 +96,7 @@ export const CHECK_ROLE: Record<GeoCheck, GeoRole> = {
   lens_contact: "framing",
   frontal_run: "shot_grammar",
   camera_inside: "framing",
+  height_mismatch: "character",
 };
 
 /// Severity of a check that fails. A route through a wall cannot be drawn at
@@ -112,6 +116,7 @@ export const CHECK_SEVERITY: Record<GeoCheck, Severity> = {
   lens_contact: "MAJOR",
   frontal_run: "MAJOR",
   camera_inside: "MAJOR",
+  height_mismatch: "MAJOR",
 };
 
 export interface GeoFact {
@@ -160,6 +165,9 @@ export interface GeoDrawn {
   side?: string | null;
   /// `framing.panes[].characters`: the characters the drawing shows.
   characters?: string[] | null;
+  /// `character.panes[].heights`: where each character's head top and feet
+  /// are DRAWN, as 0–1 fractions of the pane height, by model id.
+  heights?: Record<string, { top: number; bottom: number }> | null;
 }
 
 export interface GeoInput {
@@ -992,6 +1000,79 @@ export function checkFraming(input: GeoInput, out: GeoFact[]): void {
   }
 }
 
+// ── Character heights ──────────────────────────────────────────────────────
+
+/// How far a drawn height ratio may be off the projected one (12 %).
+export const HEIGHT_TOLERANCE = 0.12;
+
+/// Two characters in the same pane camera's view whose DRAWN heights (the
+/// character reviewer's `heights`) are in a ratio more than HEIGHT_TOLERANCE
+/// off the one the camera projects from their model heights and positions.
+/// Skipped for a character the camera cannot project whole (out of frame or
+/// cut by the frame's top or bottom edge): a drawn crop has no full height.
+export function checkHeights(input: GeoInput, out: GeoFact[]): void {
+  const { env, panes, drawn } = input;
+  if (!drawn) return;
+  for (const p of panes) {
+    const heights = drawn[key(p.index)]?.heights;
+    if (!heights) continue;
+    const pr = projectPane(env, p.index);
+    if (!pr) continue;
+    const byId = (id: string) => {
+      const name = nameOf(env, id).toLowerCase();
+      const k = Object.keys(heights).find((h) => h === id || h.toLowerCase() === id.toLowerCase() || h.toLowerCase() === name);
+      return k ? heights[k] : null;
+    };
+    const seen = pr.cast.filter((c) => {
+      const b = c.p.box;
+      return c.p.in_frame && b && b[1] >= 0 && b[3] <= pr.frame.H && c.p.fraction > 0;
+    });
+    for (let i = 0; i < seen.length; i++) {
+      for (let j = i + 1; j < seen.length; j++) {
+        const a = seen[i];
+        const b = seen[j];
+        const da = byId(a.id);
+        const db = byId(b.id);
+        if (!da || !db) continue;
+        const ha = da.bottom - da.top;
+        const hb = db.bottom - db.top;
+        if (!(ha > 0) || !(hb > 0)) continue;
+        const drawnRatio = ha / hb;
+        const projected = a.p.fraction / b.p.fraction;
+        const off = Math.abs(drawnRatio / projected - 1);
+        const ok = off <= HEIGHT_TOLERANCE;
+        out.push({
+          id: `height_mismatch:${p.index}:${a.id}:${b.id}`,
+          check: "height_mismatch",
+          role: CHECK_ROLE.height_mismatch,
+          pane: p.index,
+          ok,
+          severity: CHECK_SEVERITY.height_mismatch,
+          message: ok
+            ? `${p.label}: ${a.name} and ${b.name} are drawn at the heights the camera projects`
+            : `${p.label}: ${a.name} and ${b.name} are drawn ${Math.round(off * 100)}% off their projected height ratio`,
+          evidence:
+            `Drawn ${a.name} ${round(ha, 3)} and ${b.name} ${round(hb, 3)} of the pane height (ratio ${round(drawnRatio, 2)}); ` +
+            `the camera projects ${round(a.p.fraction, 3)} and ${round(b.p.fraction, 3)} from heights ` +
+            `${round(heightOf(env, a.id))} m and ${round(heightOf(env, b.id))} m (ratio ${round(projected, 2)}).`,
+          fix: ok
+            ? ""
+            : `Redraw so ${a.name} is ${round(projected, 2)}× ${b.name}'s drawn height, per the reference sheets and the model heights.`,
+          map_pin: posOf(env, p.index, a.id),
+          object_id: null,
+          wall_id: null,
+          characters: [a.id, b.id],
+          data: {
+            drawn_ratio: round(drawnRatio, 3),
+            projected_ratio: round(projected, 3),
+            off: round(off, 3),
+            tolerance: HEIGHT_TOLERANCE,
+          },
+        });
+      }
+    }
+  }
+}
 // ── The engine ──────────────────────────────────────────────────────────────
 
 /// Run every check. Facts are returned for the panes in scope (a pair check
@@ -1012,6 +1093,7 @@ export function runGeometry(input: GeoInput): GeoOutput {
   checkInFrame(all, facts);
   compareDrawn(all, facts);
   checkFraming(all, facts);
+  checkHeights(all, facts);
 
   const scope = Array.isArray(input.scope) && input.scope.length ? new Set(input.scope) : null;
   const kept = (scope ? facts.filter((f) => scope.has(f.pane)) : facts).slice(0, LIMITS.geoChecks);

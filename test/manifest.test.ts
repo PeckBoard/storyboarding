@@ -18,6 +18,10 @@ import { PAGE_PATH, UI_ROUTES } from "../src/http";
 import { SESSION_TOOL_SCHEMAS } from "../src/sessionTools";
 import { RUN_TOOL_SCHEMAS } from "../src/tools";
 import { WRITE_TOOL_SCHEMAS } from "../src/writeTools";
+import { FIXDESK_TOOL_SCHEMAS } from "../src/fixdesk";
+import { SWEEP_TOOL_SCHEMAS } from "../src/sweep";
+import { LOOK_TOOL_SCHEMAS } from "../src/looks";
+import { LIBRARY_TOOL_SCHEMAS } from "../src/library";
 import { REVIEWER_ROLES } from "../src/types";
 import { HOST_FUNCTIONS } from "./fakeHost";
 
@@ -35,6 +39,10 @@ function codeTools(): {
     ...SESSION_TOOL_SCHEMAS,
     ...ENV_TOOL_SCHEMAS,
     ...WRITE_TOOL_SCHEMAS,
+    ...FIXDESK_TOOL_SCHEMAS,
+    ...SWEEP_TOOL_SCHEMAS,
+    ...LOOK_TOOL_SCHEMAS,
+    ...LIBRARY_TOOL_SCHEMAS,
   ].map((t: any) => {
     expect(
       Object.keys(t).sort(),
@@ -98,7 +106,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.2.0");
+    expect(manifest.version).toBe("1.3.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -168,7 +176,7 @@ describe("manifest.json", () => {
     for (const i of manifest.ui.items) expect(i.icon).toMatch(/^<svg /);
   });
 
-  it("declares exactly the code's 23 tools with strict schemas", () => {
+  it("declares exactly the code's tools with strict schemas", () => {
     expect(manifest.mcp_tools).toEqual(codeTools());
     expect(manifest.mcp_tools.map((t: any) => t.name)).toEqual([
       "sbr_start",
@@ -194,6 +202,15 @@ describe("manifest.json", () => {
       "sbr_draw_start",
       "sbr_pane_drawn",
       "sbr_redraw",
+      "sbr_fix_desk_start",
+      "sbr_fix_proposed",
+      "sbr_fix_conflict",
+      "sbr_fix_accept",
+      "sbr_sweep",
+      "sbr_look_get",
+      "sbr_look_upsert",
+      "sbr_look_commit",
+      "sbr_export",
     ]);
     for (const t of manifest.mcp_tools) {
       expect(t.input_schema.type).toBe("object");

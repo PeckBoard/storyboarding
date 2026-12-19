@@ -237,6 +237,87 @@ film), and some cameras 0–0.14 m from a character. So:
   and order never change, so the environment's pane indexes stay valid; move
   cameras with the env tools as before. The change review keeps scope ±1.
 
+## Look Timeline (Both Modes)
+
+A per-run document `looks/<run>` (`src/looks.ts`): per character id an ordered
+list of look states
+
+```ts
+{ from_pane: number;   // 0-based pane index the state is in force from
+  clothing, hair, face, cosmetics, damage, accessories, held_props, build_notes: string; // ≤ 600 each
+  cite: string | null } // manuscript line/char span or quote CAUSING the change, ≤ 400
+```
+
+plus `rev` (committed revisions), `draft`, `committed` (copy at the last
+commit), `dirty`, `edited_by`, `inherited_from`. `run.looks_rev` mirrors `rev`.
+
+| Tool | Who | Effect |
+| --- | --- | --- |
+| `sbr_look_get({ run_id })` | any run session | draft + committed, `pane_count` |
+| `sbr_look_upsert({ run_id, character, state })` | environment builder, orchestrator | add a state, or patch the one with the same `from_pane` field by field; refused when any state after the character's first has no `cite`; `from_pane` bounded like envTools' panes (shot plan rows in a write run, else registered panes) |
+| `sbr_look_commit({ run_id })` | environment builder, orchestrator | draft → committed, `rev + 1`; refused with an empty draft |
+
+- The state in force at pane i is the last one with `from_pane ≤ i`.
+- Gates: write mode `sbr_draw_start` needs `rev ≥ 1` when any shot-plan row has
+  cast; review mode `sbr_phase review` (round 1) needs it when the committed
+  environment has characters AND a reference file name contains `sheet` or a
+  character id (3+ chars). Otherwise lenient.
+- Artist pane briefs and redraw briefs carry `- Look (draw EXACTLY this; …)`:
+  per cast member the committed state in force for that pane.
+- The character reviewer's `sbr_brief` adds the rule (identical until a cited
+  state changes it; otherwise a finding citing the state), one line per pane in
+  scope with the states in force, and `looks: { [pane]: { [character]: state } }`.
+- Prompts: the environment builder builds it after the model (both modes).
+
+## Build and Height Check
+
+The character report's `panes[]` rows take an optional
+`heights: [{ character, top, bottom }]` (0–1 of the pane height; rows, since
+the report field language has no object maps). `geometry/checks.ts`
+`checkHeights`: for each pair of characters the pane camera projects whole
+(in frame, not cut by the top or bottom edge) with drawn heights for both,
+compare drawn ratio with projected ratio (model heights and positions);
+`|drawn/projected − 1| > HEIGHT_TOLERANCE` (0.12) → MAJOR `height_mismatch`,
+role `character`, id `height_mismatch:<pane>:<a>:<b>`. The engine re-runs on a
+character `sbr_report`, and the character brief's `geo` block shows these facts.
+
+## Reference Library (Export / Import)
+
+`src/library.ts`. The plugin has `files-read` but no file-write capability, so
+(no new capability was added):
+
+- `sbr_export({ run_id, name })` (orchestrator) and `POST export {id, name}`
+  (page) build the library, check it with the import validator, keep it in the
+  store (`library/<folder>:<name>`) and answer `{ name, path, json }`; the
+  orchestrator writes `json` to `path` =
+  `.storyboards/library/<name>/library.json` with its own `write_file`.
+- Library JSON (`format: "storyboards-library"`, `version: 1`): `name`,
+  `source_run_id`, `chapter_title`, `exported_at`, `cast[{id, name, heightM,
+  colour, build_notes}]`, `looks{id: {final, timeline}}`,
+  `canonical_panes{id: [{from_pane, pane, path}]}` (first pane per state with
+  the character in it, an image path, and no open BLOCKER/MAJOR ledger entry),
+  `references`, `reference_sheets`, `style{references, notes}`, `environment`
+  (sbr_env_upsert shape: rooms, walls, doors, items, characters, set_states;
+  set/door states at their FINAL value keyed `"0"`, moved items at their last
+  position, no positions or cameras) or null. Paths stay folder-relative.
+- `sbr_start({ …, inherit })` (+ New run form "Inherit library", options from
+  `GET files` `library_options`: kept libraries plus `.storyboards/library/*/
+  library.json` found in the listing): loads the kept library, else reads the
+  file; validates strictly (unknown keys, ids, paths, heights, env rows via
+  `applyEnvPatch`); refuses an unknown name before anything is created. Seeds:
+  references merged, `run.inherited_from`, environment as DRAFT r1 (env_rev
+  stays 0; cast heights win), looks draft with each character's final state at
+  pane 0, cite `inherited from <name>` (not committed: the builder extends and
+  commits).
+
+## Page: Looks and Export
+
+- Overview tab "Looks" (both modes): per character a horizontal track of state
+  cards (from pane, summary, cite); a card opens its pane (before the panes are
+  registered, its shot-plan row). Committed shown, else the draft (marked).
+- Header "Export": a name field under the header; the answer's path is shown
+  with a note that the orchestrator writes the file.
+
 ## Environment Builder in Write Mode
 
 Before the panes are drawn (none registered), `sbr_env_get.panes` lists the
@@ -272,7 +353,118 @@ manuscript and references and its instructions (write mode adds: missing
 balloons, captions, labels or header bands are resolved-by-evidence).
 `sbr_ledger_update` still self-registers an unregistered caller.
 
+## Fix Desk (Both Modes)
+
+Reviewers (any model) file findings with a `box` and a `fix`; they do not
+draw. The fix desk (`src/fixdesk.ts`) paints area-only fix images.
+
+- **Start.** After a review is done, when the findings reviewer's turn ends
+  with progress AND its triage is complete (watchdog `helperEnded` →
+  `maybeAutoFixDesk`: newest done review with findings, nothing batching or
+  running, no round yet, `untriaged()` empty — every ledger entry the review
+  found that is still `open` has been set by `sbr_ledger_update` since,
+  tracked in `review.triaged` by `noteTriaged`; otherwise an activity line
+  "Fix desk waits for triage"), or when
+  the orchestrator calls `sbr_fix_desk_start({ run_id, review_id? })` (no
+  triage wait; also
+  restarts a `stalled` round). ONE session per review round, role
+  `fix_desk` (`session_index` carries the review id), model
+  `settings.fix_model` else, in write mode, `run.artist_model`. Review mode
+  without `settings.fix_model` → round `skipped` with an activity note.
+- **Settings.** `settings.fix_model` (codex:/grok: only, like the artist);
+  `settings.fix_severities` (case-insensitive, stored upper case; default
+  `FIX_SEVERITIES` = BLOCKER, MAJOR, MINOR — the owner's default is ALL open
+  findings; narrow it to e.g. `["blocker","major"]`).
+- **Tickets.** Built when the round starts, from the review's findings
+  (latest per ledger id): ledger entry still `open` (never
+  resolved-by-evidence, needs-decision, waived or fixed), severity in
+  `fix_severities`, a `box`, not computed, not
+  `RESTAGE:` (also `SB-Fnnn: RESTAGE:` from a sweep) — RESTAGE goes to
+  `sbr_redraw`. Grouped by pane label into ONE ticket per pane with the
+  merged asks `{ledger_id, role, severity, message, fix, box}` and the
+  padded pixel rects (box ± 4 % of the pane, clipped). Panes cut from a page
+  image or of unknown pixel size get no ticket. What was left out is in
+  `round.notes` and the activity line.
+- **Per ticket** (one per turn, like the artist): brief → `sbr_pane_image`
+  → generate ONE edited image of the whole pane → end turn → next turn
+  composite ONLY the rects onto the ORIGINAL (`compositeCommands`, the run's
+  converter first, else magick → convert → ffmpeg; one plain command each):
+  magick/convert `ORIG ( EDIT -resize WxH! ) ( -size WxH xc:black -fill white
+  -draw "rectangle …" -blur 0xσ ) -composite -quality 90 OUT` (mask inset by
+  the feather width so the ramp stays inside the padded rect); ffmpeg
+  `scale,split → crop=w:h:x:y → overlay=x:y` per rect (hard edge). Output
+  `.storyboards/<run>/fixes/<ticket>.jpg`; the brief says to `mkdir -p` the
+  folder once. Then `sbr_fix_proposed({ ticket_id, path })`.
+- **Proposal check.** Under `<work>/fixes/`, jpg/png, ≤ 1 MiB, exactly the
+  original's pixel size, not the original's sha. `src/image.ts` reads
+  headers only (no PNG inflate / JPEG decode in the wasm plugin), so pixels
+  outside the rects are NOT verified: `verified_outside: false` is stored
+  and the page says so. `changedOutside()` is the pure check for decoded
+  rasters, for when a decoder exists.
+- **Conflicts.** `sbr_fix_conflict({ ticket_id, ledger_ids, note })`: those
+  entries → `needs-decision` and leave the ticket; no asks left → ticket
+  `conflict`.
+- **Watchdog** (`fixDeskEnded`): a turn with progress gets the next
+  ticket's brief (never from inside a tool call) or the continue message; a
+  silent turn is nudged; the third silent turn in a row (`FIX_IDLE_ENDS` =
+  `LIMITS.artistIdleEnds`) stops the round (`stalled`) and tells the
+  orchestrator. The run is not paused. While a round is `working` the
+  orchestrator's silent turns count as waiting (`orchestratorHasWork`).
+- **Decide.** Owner: `POST fix/accept {id, ticket_id}`, `POST fix/reject
+  {id, ticket_id, note?}`; orchestrator: `sbr_fix_accept({ ticket_id })`.
+  Accept refuses a pane whose image changed since the proposal, registers a
+  NEW storyboard revision with the fixed pane (`registerPanes`, all other
+  panes as they were; write mode also updates `drawing.drawn`), and records
+  the change: the first accept calls `submitChange` (scope ± 1); every later
+  accept of the same round while that change review still batches JOINS that
+  change (panes, summary, `sb_rev`) and widens the review's scope ± 1, so the
+  round is ONE change. Reject closes the ticket; its findings stay open.
+- **Store.** `fixdesk/<run>` `{review_ids}`, `fixdesk/<run>:<review>`
+  `FixRound {status: working|done|stalled|skipped, model, session_id,
+  current, tickets, notes, change_id}`; ticket status queued → briefed →
+  proposed → accepted | rejected, or conflict.
+- **GET run** adds `fix_desk: { rounds, model }`. Roles list adds `fix_desk`
+  ("Fix desk", "FX").
+- **Page.** Pane view: a "Proposed fix" chip ("Fix ticket" before a
+  proposal) opens the fix view (`page/fixes.js`): Before / After toggle, the
+  padded rects numbered over the image, the merged asks by role (severity,
+  ledger id, fix), conflicts, and Accept fix / Reject while proposed.
+
+## Issue Sweep (Both Modes)
+
+A finding on pane N usually repeats nearby (`src/sweep.ts`).
+
+- Every `sbr_finding` (any review kind) except the cold reader's, a
+  computed one or a linked one opens a sweep (one per ledger id per role per
+  review); the answer carries `sweep: {finding_id, ledger_id, panes, next}`.
+- Window per side: N-3…N-1 and N+1…N+3, bounded by the run. `same: true` at
+  M extends that side's limit to M ± 3 (bounded); a side ends when every
+  pane of its window is answered (three clean panes past the last hit) or at
+  the edge. Example (tested): hit at 54 → 51–53, 55–57; hit 56 → right to
+  59; hit 53 → left to 50; clean 55, 57, 58, 59 → right done.
+- `sbr_sweep({ review_id?, finding_id, pane, same, note?, box? })`: only an
+  owed pane (error lists the owed ones; an answered pane is refused). A hit
+  records a LINKED finding on M: same role and severity, message
+  `<origin ledger id>: <message>`, `fix` copied, `box` from the call,
+  `sweep_of` = origin ledger id; it enters the ledger like any finding. Sweep
+  panes may lie outside a change review's scope.
+- `sbr_report` is refused while the role owes sweep panes (the error lists
+  them per ledger id) — the first report and any later one. `sbr_pane_done`
+  does not answer a sweep; its answer carries `sweep_owed` as a reminder.
+- An owed sweep holds the review open: `syncSweepOwed` keeps
+  `RoleState.sweep_owed` (panes owed) in step, and `settleRole` does not
+  finish a role while it is above 0 — a role that finished and then files a
+  finding goes back to `live`. At its turn end the watchdog does not
+  `finishWithReport` it; it nudges it naming the owed panes per ledger id
+  (`roleNudgeMessage` `sweeps`) and fails it on the usual nudge / silent-turn
+  limits, which releases the review.
+- Every reviewer brief except the cold reader's carries `SWEEP_LINES`.
+- Store: `sweep/<run>:<review>` `{items: [{finding_id, ledger_id, role,
+  origin, severity, message, fix, left: {limit, hits}, right, answers}]}`.
+
 ## GET run Additions (page)
+Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`
+(Look Timeline) and `run.looks_rev`, `run.inherited_from`.
 
 `run.mode`, `run.source`, `run.artist_model`, `run.artist_session_id`,
 `run.drawn`, and `shot_plan: (ShotPane & { drawn: boolean; image: string |

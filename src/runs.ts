@@ -33,6 +33,8 @@ import {
   type Run,
   type RunSettings,
   type RunSource,
+  type Severity,
+  SEVERITIES,
   ARTIST_PROVIDERS,
   DEFAULT_BATCH_WINDOW_SEC,
   DEFAULT_ROUND_CAP,
@@ -42,6 +44,7 @@ import {
   isLive,
 } from "./types";
 import { assertRelPath, modeArg, sourceArg } from "./validate";
+import { loadLibrary, seedFromLibrary } from "./library";
 import { errMsg } from "./verdict";
 
 function str(v: unknown): string {
@@ -204,8 +207,7 @@ function intField(obj: Record<string, any>, field: string, def: number, min: num
   return v;
 }
 
-const SETTINGS_FIELDS = ["batchWindowSec", "roundCap", "roles", "models"];
-
+const SETTINGS_FIELDS = ["batchWindowSec", "roundCap", "roles", "models", "fix_model", "fix_severities"];
 /// Validate `settings`, filling the plan's defaults. Enabled roles keep
 /// REVIEWER_ROLES order; every enabled role ends with a model.
 export function parseSettings(raw: unknown, runModel: string, models: ModelChoice[]): RunSettings {
@@ -244,11 +246,41 @@ export function parseSettings(raw: unknown, runModel: string, models: ModelChoic
   }
   for (const role of roles) if (!out[role]) out[role] = runModel;
 
+  // The fix desk's model (docs/WRITER.md, Fix Desk): a codex:/grok: model,
+  // like the artist's, because it paints with a native image tool.
+  let fixModel: string | null = null;
+  if (s.fix_model !== undefined && s.fix_model !== null && s.fix_model !== "") {
+    try {
+      fixModel = chooseArtistModel(s.fix_model, models);
+    } catch (e) {
+      throw new Error(`settings.fix_model: ${errMsg(e).replace(/^artist_model /, "")}`);
+    }
+  }
+
+  // The severities the fix desk paints (default: all three). Case-insensitive.
+  let fixSeverities: Severity[] | null = null;
+  if (s.fix_severities !== undefined && s.fix_severities !== null) {
+    if (!Array.isArray(s.fix_severities) || !s.fix_severities.length) {
+      throw new Error(`settings.fix_severities must be a non-empty array of ${SEVERITIES.join(", ")}`);
+    }
+    const picked = new Set<Severity>();
+    for (const [i, v] of s.fix_severities.entries()) {
+      const up = typeof v === "string" ? v.trim().toUpperCase() : "";
+      if (!(SEVERITIES as readonly string[]).includes(up)) {
+        throw new Error(`settings.fix_severities[${i}] must be one of ${SEVERITIES.join(", ")}; got ${JSON.stringify(v)}`);
+      }
+      picked.add(up as Severity);
+    }
+    fixSeverities = SEVERITIES.filter((x) => picked.has(x));
+  }
+
   return {
     batchWindowSec: intField(s, "batchWindowSec", DEFAULT_BATCH_WINDOW_SEC, LIMITS.batchWindowSecMin, LIMITS.batchWindowSecMax, "settings"),
     roundCap: intField(s, "roundCap", DEFAULT_ROUND_CAP, LIMITS.roundCapMin, LIMITS.roundCapMax, "settings"),
     roles,
     models: out,
+    ...(fixModel ? { fix_model: fixModel } : {}),
+    ...(fixSeverities ? { fix_severities: fixSeverities } : {}),
   };
 }
 
@@ -265,6 +297,7 @@ const START_FIELDS = [
   "mode",
   "source",
   "artist_model",
+  "inherit",
 ];
 
 export interface StartInput {
@@ -278,6 +311,8 @@ export interface StartInput {
   mode?: unknown;
   source?: unknown;
   artist_model?: unknown;
+  /// A reference library name (library.ts): cast, looks and environment.
+  inherit?: unknown;
 }
 
 function given(v: unknown): boolean {
@@ -326,6 +361,14 @@ export function startRun(body: StartInput, startedBy: string): Run {
     for (const [i, r] of body.references.entries()) {
       const p = assertRelPath(`references[${i}]`, r);
       if (!references.includes(p)) references.push(p);
+    }
+  }
+  // A library from an earlier chapter: checked strictly before anything is
+  // written, its references merged after the run's own.
+  const lib = given(body.inherit) ? loadLibrary(folder.id, body.inherit) : null;
+  if (lib) {
+    for (const p of [...lib.references, ...lib.reference_sheets, ...lib.style.references]) {
+      if (!references.includes(p) && references.length < LIMITS.references) references.push(p);
     }
   }
 
@@ -377,10 +420,12 @@ export function startRun(body: StartInput, startedBy: string): Run {
           drawn: 0,
         }
       : {}),
+    ...(lib ? { inherited_from: lib.name } : {}),
   };
   const prompt = systemPrompt(run, capsOf([...SESSION_TOOL_NAMES, ...ENV_TOOL_NAMES]));
   assertFits(RUNS, run.id, run);
   putRun(run);
+  if (lib) seedFromLibrary(run, lib);
   appendActivity(
     run.id,
     mode === "write"

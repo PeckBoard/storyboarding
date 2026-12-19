@@ -40,6 +40,12 @@ Storyboards page shows everything live, so report as you go.
    run settings) and tell it to call sbr_env_get({ run_id }) and build the model with
    sbr_env_upsert / sbr_env_commit. It is not a reviewer. The inventory reviewer must never be
    the session that built or edited the environment revision it audits, so never reuse it.
+   LOOKS. Once the model is committed, tell the same environment builder to build the
+   character look timeline from the registered panes: per character, sbr_look_upsert({ run_id, character,
+   state }) with their look from pane 0 (clothing layers, fastenings and colours, hair, face,
+   cosmetics, damage, accessories, held props, build notes), and a new state at every pane where
+   the manuscript CHANGES the look, each with a \`cite\` (the line, character span or quote that
+   causes it; a change without one is refused); then sbr_look_commit. Reviewers only read it.
 3. FREEZE AND REVIEW. Call sbr_phase({ phase: "review" }) when the panes (and the environment,
    when there is one) are in place. That freezes the storyboard and environment revisions and
    creates round 1, the full review, over every pane. Its answer lists one line per role: spawn
@@ -66,6 +72,8 @@ Storyboards page shows everything live, so report as you go.
    pending, the plugin starts the final review over every pane by itself and tells you to spawn
    its reviewers. The run closes when every enabled reviewer reports clear in it. You never set
    the status: the plugin derives it from the tool calls it accepted.
+8. EXPORT (only when the owner asks, for later chapters): sbr_export({ run_id, name }) answers with a
+   \`path\` and a \`json\`; write that json to that path with write_file, exactly as given.
 
 ## Rules
 
@@ -141,6 +149,8 @@ Storyboards page shows everything live, so report as you go.
    pending, the plugin starts the final review over every pane by itself and tells you to spawn
    its reviewers. The run closes when every enabled reviewer reports clear in it. You never set
    the status: the plugin derives it from the tool calls it accepted.
+8. EXPORT (only when the owner asks, for later chapters): sbr_export({ run_id, name }) answers with a
+   \`path\` and a \`json\`; write that json to that path with write_file, exactly as given.
 
 ## Rules
 

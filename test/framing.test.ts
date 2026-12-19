@@ -14,6 +14,7 @@ import { type GeoPane, runGeometry } from "../src/geometry";
 import { getDrawing, getRun, getShotPlan, listChanges, putEnv, putReview, putRun } from "../src/store";
 import { type EnvCamera, type EnvModel, emptyEnv } from "../src/types";
 import { PNG_1X1, runHost, setHandlers } from "./fakeHost";
+import { commitLooks } from "./looksSeed";
 import { USER, err, expireBatchWindow, ok, review, reviews, run, seedReviewing } from "./seed";
 
 const ARTIST = { sessionId: "s2" };
@@ -84,6 +85,7 @@ function drawnWrite(shots: Shot[]): { host: Host; runId: string; ids: string[] }
   r.env_rev = 1;
   putRun(r);
   putEnv({ ...emptyEnv(runId, 1, new Date().toISOString()), committed: true });
+  commitLooks(runId);
   const ids = shots.map((s) => s[0]);
   for (const id of ids) host.files[`${work(runId)}/panes/${id}.png`] = png(id);
   ok("sbr_draw_start", { run_id: runId });

@@ -1,8 +1,8 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.2.0",
-  "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size); changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
+  "version": "1.3.0",
+  "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
     "store",
@@ -72,6 +72,10 @@
             "type": "string",
             "description": "Write mode (required there): model id for the artist session; must start with codex: or grok: (a native image tool)."
           },
+          "inherit": {
+            "type": "string",
+            "description": "Optional: name of a reference library exported from an earlier chapter (sbr_export; .storyboards/library/<name>/library.json). The run starts with its cast and heights, each character's final look at pane 0, its environment model as the draft, and its references."
+          },
           "references": {
             "type": "array",
             "description": "Folder-relative paths of reference material: character sheets, beat sheets, style notes (max 40).",
@@ -125,6 +129,17 @@
                 "additionalProperties": {
                   "type": "string"
                 }
+              },
+              "fix_severities": {
+                "type": "array",
+                "description": "Severities the fix desk paints area-only fixes for (default all three: BLOCKER, MAJOR, MINOR; case-insensitive).",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "fix_model": {
+                "type": "string",
+                "description": "Review mode: the codex: or grok: model of the fix desk, which paints area-only fix images for open findings with a box (settings.fix_severities). Absent = no fix desk in review mode (write mode uses artist_model)."
               }
             },
             "additionalProperties": false
@@ -1288,6 +1303,268 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "sbr_fix_desk_start",
+      "description": "Open the fix desk for a finished review (orchestrator): one image-model session that paints area-only fix images for the open findings with a box (settings.fix_severities, default all), one ticket per pane (RESTAGE findings are left to sbr_redraw). Runs on settings.fix_model, or the artist model in write mode; review mode without fix_model is skipped. The plugin also opens it by itself after the findings reviewer's turn. A stalled round is restarted.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside its orchestrator session)."
+          },
+          "review_id": {
+            "type": "string",
+            "description": "The finished review (default: the newest one that is done)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_fix_proposed",
+      "description": "Fix desk only: hand in the composited fix image of a ticket — the ORIGINAL pane with ONLY the ticket's padded boxes replaced by your edited image (the ticket gives the exact command). It must be under <work>/fixes/, a JPEG or PNG of at most 1 MiB with the original's exact pixel size. The owner accepts or rejects it; the next ticket comes when your turn ends.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "description": "The ticket id from the brief."
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder-relative path of the composited image."
+          }
+        },
+        "required": [
+          "ticket_id",
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_fix_conflict",
+      "description": "Fix desk only: some asks of a ticket contradict each other and only the owner can decide. The named ledger entries become needs-decision and leave the ticket; paint the rest, or, with nothing left, the ticket closes as a conflict.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "description": "The ticket id from the brief."
+          },
+          "ledger_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The asks (ledger ids) the owner must decide."
+          },
+          "note": {
+            "type": "string",
+            "description": "Why they conflict (max 400 characters)."
+          }
+        },
+        "required": [
+          "ticket_id",
+          "ledger_ids",
+          "note"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_fix_accept",
+      "description": "Orchestrator: accept a proposed fix (the owner can also accept or reject on the page). The fixed pane becomes a new storyboard revision and is recorded as a change; fixes accepted while that change review still batches join the same change, so the change review re-checks them ± 1.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside its orchestrator session)."
+          },
+          "ticket_id": {
+            "type": "string",
+            "description": "The proposed ticket to accept."
+          }
+        },
+        "required": [
+          "ticket_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_sweep",
+      "description": "Answer one pane of an issue sweep: after sbr_finding on pane N the plugin asks you about the panes around it (N-3…N+3) for the SAME problem. same: true records a linked finding on that pane (do not file it again) and extends the sweep three panes past it; same: false clears the pane. A side ends after three clean panes past its last hit or at the run's edge. sbr_report is refused while a sweep still owes panes. Reviewers only (not the cold reader).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "review_id": {
+            "type": "string",
+            "description": "Your review (optional: your own is the default)."
+          },
+          "finding_id": {
+            "type": "string",
+            "description": "The finding_id (or ledger_id) sbr_finding answered with for the origin finding."
+          },
+          "pane": {
+            "type": "integer",
+            "description": "The pane index you looked at (one the sweep asked for)."
+          },
+          "same": {
+            "type": "boolean",
+            "description": "True when this pane shows the SAME problem."
+          },
+          "note": {
+            "type": "string",
+            "description": "What you saw (max 1200 characters)."
+          },
+          "box": {
+            "type": "array",
+            "description": "With same: true, where the problem is on THIS pane as [x, y, w, h] in 0–1 coordinates.",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          }
+        },
+        "required": [
+          "finding_id",
+          "pane",
+          "same"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_look_get",
+      "description": "Read the character look timeline: per character id, the ordered look states (clothing, hair, face, cosmetics, damage, accessories, held props, build notes), each in force from one pane on, with the manuscript cite that causes it. Both the draft and the last committed revision. Any run session.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id. Optional inside a run's own session."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_look_upsert",
+      "description": "Add or patch ONE look state of a character in the draft timeline, matched by from_pane (a state at a pane the character already has is patched field by field). A state after the character's first MUST carry a cite: the manuscript line/char span or quote that causes the change; without one it is refused. For the environment builder and the orchestrator.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id. Optional inside a run's own session."
+          },
+          "character": {
+            "type": "string",
+            "description": "Environment character id, as the shot plan's cast uses it."
+          },
+          "state": {
+            "type": "object",
+            "properties": {
+              "from_pane": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "0-based pane index the state is in force from."
+              },
+              "clothing": {
+                "type": "string",
+                "description": "Clothing: layers, fastenings, colours (max 600 characters)."
+              },
+              "hair": {
+                "type": "string",
+                "description": "Hair (max 600 characters)."
+              },
+              "face": {
+                "type": "string",
+                "description": "Face (max 600 characters)."
+              },
+              "cosmetics": {
+                "type": "string",
+                "description": "Make-up and other cosmetics (max 600 characters)."
+              },
+              "damage": {
+                "type": "string",
+                "description": "Wounds, dirt, wetness, tears (max 600 characters)."
+              },
+              "accessories": {
+                "type": "string",
+                "description": "Accessories (max 600 characters)."
+              },
+              "held_props": {
+                "type": "string",
+                "description": "What they carry or hold (max 600 characters)."
+              },
+              "build_notes": {
+                "type": "string",
+                "description": "Build, height and proportions (max 600 characters)."
+              },
+              "cite": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What in the manuscript causes this state (a line or char span, or a quote; max 400). Required for every state after the first."
+              }
+            },
+            "required": [
+              "from_pane"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "character",
+          "state"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_look_commit",
+      "description": "Freeze the draft look timeline as a new revision. Pane briefs, redraw briefs and the character reviewer's brief read the committed revision. Write mode: sbr_draw_start needs one when the shot plan has cast. For the environment builder and the orchestrator.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id. Optional inside a run's own session."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_export",
+      "description": "Export this run's references for later chapters as a library: the cast (ids, names, heights, build notes), each character's final look and full look timeline, the first accepted pane per character per look, the reference sheets and style notes, and the latest environment model (set states at their final values). The plugin keeps it and answers with `path` (.storyboards/library/<name>/library.json) and `json`: write the json to that path with write_file. A new run inherits it with sbr_start inherit. For the orchestrator.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run id from your system prompt."
+          },
+          "name": {
+            "type": "string",
+            "description": "Library name: letters, digits, '-', '_' (max 64), e.g. \"book-1\"."
+          }
+        },
+        "required": [
+          "run_id",
+          "name"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
   "routes": {
@@ -1337,6 +1614,18 @@
       {
         "method": "POST",
         "path": "/api/plugin-ui/storyboarding/waive"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/export"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/fix/accept"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/fix/reject"
       },
       {
         "method": "POST",

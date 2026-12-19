@@ -7,7 +7,8 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|write-plan|write-drawing|write-review`
+// Host page query: `at=change|running|noenv|empty|fix|write-plan|write-drawing|write-review`
+// (`fix`: the change moment with a fix desk proposal on S4-07)
 // picks the fixture moment (write-* are writer-mode runs, docs/WRITER.md),
 // `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`), `h=` a frame
 // height in px (to capture a narrow page whole).
@@ -107,6 +108,10 @@ function answer(at, method, p, body) {
       dirs: [{ path: "boards/ch4", images: 12 }, { path: "refs", images: 2 }],
       truncated: false,
       indexed_at: new Date().toISOString(),
+      library_options: [
+        { name: "book-1", path: ".storyboards/library/book-1/library.json", kept: true },
+        { name: "prequel", path: ".storyboards/library/prequel/library.json", kept: false },
+      ],
       hint: "",
     };
   }
@@ -114,6 +119,12 @@ function answer(at, method, p, body) {
     const sha = u.searchParams.get("sha") || "";
     const m = /^fixpane(\d+)$/.exec(sha);
     const g = /^fixpage(\d+)$/.exec(sha);
+    // A fix desk proposal: the pane with its boxed areas repainted.
+    const fx = /^fixafter(\d+)$/.exec(sha);
+    if (fx) {
+      const svg = paneSvgText(Number(fx[1])).replace(/<\/svg>\s*$/, '<rect x="230" y="105" width="72" height="58" fill="#d9f5e3" opacity="0.85"/><text x="266" y="140" font-size="14" text-anchor="middle" fill="#1d6b3a">fixed</text><rect x="110" y="62" width="68" height="53" fill="#d9f5e3" opacity="0.85"/></svg>');
+      return { sha, n: 0, chunks: 1, mime: "image/svg+xml", width: 400, height: 240, base64_len: 0, data: b64(svg) };
+    }
     if (m) return { sha, n: 0, chunks: 1, mime: "image/svg+xml", width: 400, height: 240, base64_len: 0, data: b64(paneSvgText(Number(m[1]))) };
     if (g) return { sha, n: 0, chunks: 1, mime: "image/svg+xml", width: 800, height: 760, base64_len: 0, data: b64(pageSvgText(Number(g[1]))) };
     return [400, { error: `image ${sha} is not stored` }];
@@ -126,6 +137,9 @@ function answer(at, method, p, body) {
     if (route === "POST /waive") return { entry: { id: b.ledger_id, status: "waived" }, open_findings: 0, run: data.run };
     if (route === "POST /panes") return { sb_rev: 14, pane_count: 12, adjusted: b.boxes.map((x) => x.index) };
     if (route === "POST /cancel") return { ok: true };
+    if (route === "POST /fix/accept") return { ticket_id: b.ticket_id, status: "accepted", sb_rev: 14, change_id: "ch3", review_id: "rv3", joined: false };
+    if (route === "POST /fix/reject") return { ticket_id: b.ticket_id, status: "rejected", open: [] };
+    if (route === "POST /export") return { name: b.name, path: `.storyboards/library/${b.name}/library.json`, json: "{}", cast: 2 };
   }
   return [404, { error: "not found" }];
 }

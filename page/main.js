@@ -11,6 +11,7 @@
 // All user and agent strings are rendered with textContent.
 
 import { CSS } from "./style.js";
+import { LOOKS_CSS } from "./looks.js";
 import { h, icon } from "./dom.js";
 import { createThrottle, isLive, runCount } from "./util.js";
 import { runsList } from "./view.js";
@@ -110,7 +111,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS;
+style.textContent = CSS + LOOKS_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -238,6 +239,15 @@ function runActions() {
       await api("POST", P + "/waive", { id, ledger_id: ledgerId, note });
       throttle.trigger();
     },
+    // The owner's decision on a fix desk proposal (fixdesk.ts).
+    onFixDecide: async (ticketId, accept, note) => {
+      const res = await api("POST", P + (accept ? "/fix/accept" : "/fix/reject"), accept ? { id, ticket_id: ticketId } : { id, ticket_id: ticketId, note: note || "" });
+      throttle.trigger();
+      return res;
+    },
+    // Export the run's references as a library (POST export): answers with the
+    // file path and the JSON (the plugin keeps it; it cannot write files).
+    onExport: (name) => api("POST", P + "/export", { id, name }),
     onSaveBoxes: async (boxes) => {
       await api("POST", P + "/panes", { id, boxes });
       throttle.trigger();

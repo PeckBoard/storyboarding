@@ -195,7 +195,50 @@ function roleState(role, k, scope, o = {}) {
 /// (docs/WRITER.md): "write-plan" (shot plan in, environment being built),
 /// "write-drawing" (the artist on S4-06, five drawn), "write-review" (all
 /// drawn, round 1 running).
+/// The character look timeline (looks.ts) as `GET run` carries it: Mara tears
+/// her sleeve at S4-05 and is soaked from S4-09; Ilo picks up the wrench.
+export function airlockLooks() {
+  const st = (from_pane, o) => ({ from_pane, clothing: "", hair: "", face: "", cosmetics: "", damage: "", accessories: "", held_props: "", build_notes: "", cite: null, ...o });
+  const t = {
+    mara: [
+      st(0, { clothing: "orange EVA suit, collar sealed, chest patch 'M'", hair: "short, dark, tucked under the hood", build_notes: "1.68 m, slight" }),
+      st(4, { clothing: "orange EVA suit, left sleeve torn at the elbow", damage: "graze on the left forearm", cite: "chars 1204–1261: 'the hatch edge caught her sleeve'" }),
+      st(8, { clothing: "orange EVA suit, left sleeve torn", damage: "graze; suit soaked from the waist down", cite: "line 212: 'coolant sprayed across the deck'" }),
+    ],
+    ilo: [
+      st(0, { clothing: "grey coverall, sleeves rolled", hair: "shaved", build_notes: "1.86 m, broad shoulders" }),
+      st(6, { held_props: "torque wrench, right hand", cite: "chars 2410–2448: 'Ilo grabbed the wrench'" }),
+    ],
+  };
+  return { rev: 2, dirty: false, inherited_from: null, committed: t, draft: t };
+}
+/// The fix desk (docs/WRITER.md, Fix Desk) on the change moment: pane S4-07
+/// has a proposal merging two reviewers' asks, S4-03 is still being painted.
+export function airlockFixDesk() {
+  const pad = (b, w, h) => [Math.max(0, Math.floor((b[0] - 0.04) * w)), Math.max(0, Math.floor((b[1] - 0.04) * h)), Math.min(w, Math.ceil((b[0] + b[2] + 0.04) * w)), Math.min(h, Math.ceil((b[1] + b[3] + 0.04) * h))];
+  const asks7 = [
+    { ledger_id: "SB-F006", role: "anatomy", severity: "MAJOR", message: "Right hand drawn with six fingers", fix: "Redraw the right hand with five fingers, gripping the rail", box: [0.6, 0.48, 0.13, 0.2] },
+    { ledger_id: "SB-F013", role: "character", severity: "MINOR", message: "Suit patch reads N; Mara's reads M on her sheet", fix: "Letter the chest patch M", box: [0.3, 0.3, 0.12, 0.14] },
+  ];
+  const asks3 = [{ ledger_id: "SB-F002", role: "environment", severity: "BLOCKER", message: "Valve HV-03 drawn south of hatch D-2", fix: "Move the valve to the north side of the hatch", box: [0.7, 0.2, 0.15, 0.3] }];
+  const t = (id, pane, asks, status, proposal) => ({
+    id, pane, label: LABELS[pane], sb_rev: 13, orig_sha: "fixpane" + String(pane).padStart(2, "0"), orig_path: `boards/ch4/${LABELS[pane]}.png`, width: 400, height: 240, asks, rects: asks.map((a) => pad(a.box, 400, 240)), status, proposal, conflicts: [], decided: null,
+  });
+  return {
+    model: "codex:gpt-5.5-codex",
+    rounds: [{
+      run_id: "sb18", review_id: "rv1", review_label: "Round 1 · full pass", status: "working", model: "codex:gpt-5.5-codex", session_id: "sess-fix", current: "FX-rv1-2",
+      tickets: [
+        t("FX-rv1-2", 2, asks3, "briefed", null),
+        t("FX-rv1-6", 6, asks7, "proposed", { path: ".storyboards/sb18/fixes/FX-rv1-6.jpg", sha: "fixafter06", width: 400, height: 240, verified_outside: false, at: "2026-12-12T10:06:00.000Z" }),
+      ],
+      notes: ["RESTAGE (full redraw via sbr_redraw): SB-F011"], change_id: null, created_at: "2026-12-12T10:04:00.000Z", updated_at: "2026-12-12T10:06:00.000Z",
+    }],
+  };
+}
+
 export function airlockRun(at = "change", pick = null) {
+  if (at === "fix") return { ...airlockRun("change", pick), fix_desk: airlockFixDesk() };
   if (String(at).startsWith("write-")) return writeRun(at, pick);
   const all = [...Array(N)].map((_, i) => i);
   const t0 = "2026-12-12T10:00:00.000Z";
@@ -330,6 +373,7 @@ export function airlockRun(at = "change", pick = null) {
     env_rev: at === "noenv" || at === "empty" ? 0 : run.env_rev,
     reports: at === "empty" ? {} : airlockReports(),
     counts: { open_findings: run.open_findings, ledger: {}, severity: sev, findings_by_review: Object.fromEntries(reviews.map((r) => [r.id, r.findings])) },
+    looks: at === "empty" || at === "noenv" ? null : airlockLooks(),
   };
 }
 

@@ -1,0 +1,1066 @@
+// The fix desk (docs/WRITER.md, Fix Desk). Reviewers file findings with a
+// `box` and a `fix`; they do not draw. After a review is done and the
+// findings reviewer has set the ledger (or when the orchestrator calls
+// `sbr_fix_desk_start`), the plugin opens ONE fix-desk session per review
+// round on an image model (write mode: the artist model or settings.fix_model;
+// review mode: settings.fix_model, else the desk is skipped with a note).
+//
+// Every OPEN finding with a box whose severity is in `settings.fix_severities`
+// (default FIX_SEVERITIES: BLOCKER, MAJOR and MINOR) gets a fix image; `RESTAGE:`
+// findings go to a full redraw (`sbr_redraw`), computed findings to the
+// environment. The findings are grouped by pane into one TICKET per pane — the
+// coordination point when several reviewers flag the same pane. The desk
+// works one ticket per turn (like the artist): look at the pane, generate an
+// edited image, composite ONLY the union of the ticket's padded boxes onto the
+// ORIGINAL pane with the run's converter, hand it in with `sbr_fix_proposed`.
+// Conflicting asks go to the owner with `sbr_fix_conflict` (needs-decision).
+//
+// The owner accepts or rejects per ticket on the page (or the orchestrator
+// with `sbr_fix_accept`). An accept registers a new storyboard revision with
+// the fixed pane, and every accept while the change review it started is
+// still batching joins that ONE change, so the change review re-checks the
+// fixed panes ± 1 as normal. A reject closes the ticket; its findings stay
+// open.
+//
+//   fixdesk/<run>            { review_ids }: the rounds, oldest first
+//   fixdesk/<run>:<review>   FixRound
+
+import { envScope, submitChange, tick } from "./flow";
+import { orchestrateCreateSession, orchestrateSend, readFileBase64 } from "./host";
+import { imageSize, contentId } from "./image";
+import { computeScope, unionScope } from "./rules";
+import { workDir } from "./runs";
+import { registerPanes, runOfSession, callerOf } from "./sessionTools";
+import {
+  appendActivity,
+  clearSessionIdle,
+  clip,
+  getChange,
+  getDoc,
+  getDrawing,
+  getFindings,
+  getImageMeta,
+  getLedger,
+  getPanes,
+  getReview,
+  getSessionIndex,
+  listReviews,
+  nowIso,
+  putChange,
+  putDoc,
+  putDrawing,
+  putImage,
+  putReview,
+  putRun,
+  putSessionIndex,
+  requireRun,
+} from "./store";
+import { setLedgerStatus } from "./flow";
+import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, isLive, runMode } from "./types";
+import { argsOf, optString, reqString, str } from "./validate";
+import { errMsg } from "./verdict";
+
+export const FIXDESK = "fixdesk";
+/// Severities that get a fix image.
+export const FIX_SEVERITIES: readonly Severity[] = ["BLOCKER", "MAJOR", "MINOR"];
+
+/// The severities this run paints fixes for (settings.fix_severities narrows
+/// the default).
+export function fixSeveritiesOf(run: Run): readonly Severity[] {
+  const own = run.settings?.fix_severities;
+  return Array.isArray(own) && own.length ? own : FIX_SEVERITIES;
+}
+/// Padding around each box, as a share of the pane's width / height.
+export const FIX_PAD = 0.04;
+/// Silent fix-desk turns before the desk stops (the first after a brief is
+/// the image turn, as for the artist).
+export const FIX_IDLE_ENDS = LIMITS.artistIdleEnds;
+
+export interface FixAsk {
+  ledger_id: string;
+  role: ReviewerRole;
+  severity: Severity;
+  message: string;
+  fix: string;
+  box: [number, number, number, number];
+}
+
+export interface FixProposal {
+  path: string;
+  sha: string;
+  width: number;
+  height: number;
+  /// Whether the pixels outside the padded boxes were checked unchanged. The
+  /// plugin cannot decode PNG/JPEG pixels (src/image.ts reads headers only),
+  /// so this is false: only the dimensions are verified.
+  verified_outside: boolean;
+  at: string;
+}
+
+export type TicketStatus = "queued" | "briefed" | "proposed" | "accepted" | "rejected" | "conflict";
+
+export interface FixTicket {
+  id: string;
+  pane: number;
+  label: string;
+  /// The storyboard revision and the original pane image the ticket is for.
+  sb_rev: number;
+  orig_sha: string;
+  orig_path: string;
+  width: number;
+  height: number;
+  asks: FixAsk[];
+  /// The padded boxes in pixels, [x0, y0, x1, y1] (x1/y1 exclusive).
+  rects: [number, number, number, number][];
+  status: TicketStatus;
+  proposal: FixProposal | null;
+  conflicts: { ledger_ids: string[]; note: string; at: string }[];
+  decided: { by: string; at: string; note: string } | null;
+}
+
+export type RoundStatus = "working" | "done" | "stalled" | "skipped";
+
+export interface FixRound {
+  run_id: string;
+  review_id: string;
+  review_label: string;
+  status: RoundStatus;
+  model: string | null;
+  session_id: string | null;
+  current: string | null;
+  tickets: FixTicket[];
+  /// What was left out, one line each (RESTAGE, no box, minor-only …).
+  notes: string[];
+  /// The change the accepted tickets were recorded in, while its review batches.
+  change_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+// ── Store ───────────────────────────────────────────────────────────────────
+
+function roundKey(runId: string, reviewId: string): string {
+  return `${runId}:${reviewId}`;
+}
+
+export function roundIds(runId: string): string[] {
+  const v = getDoc(FIXDESK, runId);
+  return v && Array.isArray(v.review_ids) ? (v.review_ids as string[]) : [];
+}
+
+export function getRound(runId: string, reviewId: string): FixRound | null {
+  const v = getDoc(FIXDESK, roundKey(runId, reviewId));
+  return v && typeof v === "object" && Array.isArray(v.tickets) ? (v as FixRound) : null;
+}
+
+export function putRound(round: FixRound): void {
+  round.updated_at = nowIso();
+  putDoc(FIXDESK, roundKey(round.run_id, round.review_id), round);
+  const ids = roundIds(round.run_id);
+  if (!ids.includes(round.review_id)) putDoc(FIXDESK, round.run_id, { review_ids: [...ids, round.review_id] });
+}
+
+export function listRounds(runId: string): FixRound[] {
+  return roundIds(runId)
+    .map((id) => getRound(runId, id))
+    .filter((r): r is FixRound => !!r);
+}
+
+/// The round and ticket a ticket id names.
+export function findTicket(runId: string, ticketId: string): { round: FixRound; ticket: FixTicket } {
+  const id = str(ticketId);
+  if (!id) throw new Error("ticket_id is required");
+  for (const round of listRounds(runId)) {
+    const ticket = round.tickets.find((t) => t.id === id);
+    if (ticket) return { round, ticket };
+  }
+  throw new Error(`ticket ${id} is not a fix ticket of run ${runId}`);
+}
+
+/// The fix desk is painting: the orchestrator is meant to wait.
+export function fixDeskBusy(run: Run): boolean {
+  return listRounds(run.id).some((r) => r.status === "working");
+}
+
+// ── Tickets (pure) ──────────────────────────────────────────────────────────
+
+const RESTAGE = /^\s*(SB-F\d+:\s*)?RESTAGE:/i;
+
+export function isRestage(message: string): boolean {
+  return RESTAGE.test(message ?? "");
+}
+
+/// A 0–1 box padded by FIX_PAD on each side, in pixels, clipped to the pane.
+export function paddedRect(
+  box: [number, number, number, number],
+  width: number,
+  height: number,
+  pad = FIX_PAD,
+): [number, number, number, number] {
+  const [x, y, w, h] = box;
+  const x0 = Math.max(0, Math.floor((x - pad) * width));
+  const y0 = Math.max(0, Math.floor((y - pad) * height));
+  const x1 = Math.min(width, Math.ceil((x + w + pad) * width));
+  const y1 = Math.min(height, Math.ceil((y + h + pad) * height));
+  return [x0, y0, Math.max(x0 + 1, x1), Math.max(y0 + 1, y1)];
+}
+
+/// Is a pixel inside the union of the padded rects?
+export function insideRects(rects: [number, number, number, number][], px: number, py: number): boolean {
+  return rects.some(([x0, y0, x1, y1]) => px >= x0 && px < x1 && py >= y0 && py < y1);
+}
+
+/// The first pixel whose value differs OUTSIDE the padded rects, or null.
+/// For decoded rasters (row-major, `channels` values per pixel); the plugin
+/// itself cannot decode JPEG/PNG, so this is used where pixels are known.
+export function changedOutside(
+  before: ArrayLike<number>,
+  after: ArrayLike<number>,
+  width: number,
+  height: number,
+  channels: number,
+  rects: [number, number, number, number][],
+  tolerance = 0,
+): [number, number] | null {
+  for (let py = 0; py < height; py++) {
+    for (let px = 0; px < width; px++) {
+      if (insideRects(rects, px, py)) continue;
+      const i = (py * width + px) * channels;
+      for (let c = 0; c < channels; c++) {
+        if (Math.abs((before[i + c] ?? 0) - (after[i + c] ?? 0)) > tolerance) return [px, py];
+      }
+    }
+  }
+  return null;
+}
+
+/// Build the tickets of one review: its findings whose ledger entry is still
+/// open, BLOCKER or MAJOR, with a box, not RESTAGE, not computed, grouped by
+/// pane. Returns the tickets and a note per kind of finding left out.
+export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
+  const ledger = getLedger(run.id).entries;
+  const severities = fixSeveritiesOf(run);
+  const reviewPanes = getPanes(run.id, review.sb_rev);
+  const current = getPanes(run.id, run.sb_rev);
+  const notes: string[] = [];
+  const left = { restage: [] as string[], nobox: [] as string[], minor: [] as string[], page: [] as string[], size: [] as string[] };
+  // The latest finding per ledger id.
+  const latest = new Map<string, ReturnType<typeof getFindings>[number]>();
+  for (const f of getFindings(run.id, review.id)) latest.set(f.ledger_id, f);
+  const byPane = new Map<string, FixAsk[]>();
+  for (const f of latest.values()) {
+    const e = ledger[f.ledger_id];
+    if (!e || e.status !== "open" || f.computed) continue;
+    if (!severities.includes(e.severity)) {
+      left.minor.push(f.ledger_id);
+      continue;
+    }
+    if (isRestage(f.message) || isRestage(e.message)) {
+      left.restage.push(f.ledger_id);
+      continue;
+    }
+    if (!f.box) {
+      left.nobox.push(f.ledger_id);
+      continue;
+    }
+    const label = reviewPanes[f.pane]?.label ?? current[f.pane]?.label;
+    if (!label) continue;
+    const ask: FixAsk = {
+      ledger_id: f.ledger_id,
+      role: f.role,
+      severity: e.severity,
+      message: f.message,
+      fix: f.fix,
+      box: f.box,
+    };
+    byPane.set(label, [...(byPane.get(label) ?? []), ask]);
+  }
+  const tickets: FixTicket[] = [];
+  for (const [label, asks] of byPane) {
+    const pane = current.find((p) => p.label === label);
+    if (!pane || !pane.image || !pane.image_path) {
+      left.page.push(label);
+      continue;
+    }
+    const meta = getImageMeta(pane.image);
+    if (!meta || !(meta.width > 0) || !(meta.height > 0)) {
+      left.size.push(label);
+      continue;
+    }
+    tickets.push({
+      id: `FX-${review.id.slice(-6)}-${pane.index}`,
+      pane: pane.index,
+      label,
+      sb_rev: run.sb_rev,
+      orig_sha: pane.image,
+      orig_path: pane.image_path,
+      width: meta.width,
+      height: meta.height,
+      asks,
+      rects: asks.map((a) => paddedRect(a.box, meta.width, meta.height)),
+      status: "queued",
+      proposal: null,
+      conflicts: [],
+      decided: null,
+    });
+  }
+  tickets.sort((a, b) => a.pane - b.pane);
+  if (left.restage.length) notes.push(`RESTAGE (full redraw via sbr_redraw): ${left.restage.join(", ")}`);
+  if (left.nobox.length) notes.push(`no box, so no area fix: ${left.nobox.join(", ")}`);
+  if (left.minor.length) notes.push(`severity not in fix_severities (no fix image): ${left.minor.join(", ")}`);
+  if (left.page.length) notes.push(`panes cut from a page image (no pane file to composite): ${left.page.join(", ")}`);
+  if (left.size.length) notes.push(`panes of unknown pixel size: ${left.size.join(", ")}`);
+  return { tickets, notes };
+}
+
+// ── Commands and briefs ─────────────────────────────────────────────────────
+
+export function fixesDir(runId: string): string {
+  return `${workDir(runId)}/fixes`;
+}
+
+export function fixPath(runId: string, ticketId: string): string {
+  return `${fixesDir(runId)}/${ticketId}.jpg`;
+}
+
+/// Feather width in pixels: the mask ramps from 0 to 1 INSIDE each padded rect.
+export function featherPx(width: number, height: number): number {
+  return Math.max(2, Math.round(Math.min(width, height) * 0.01));
+}
+
+/// The composite commands, one per converter, the run's own converter first
+/// (`run.converter` when the probe found one, else magick → convert → ffmpeg).
+/// Each is ONE plain command (no shell). magick/convert feather the edges with
+/// a blurred mask kept inside the padded rects; ffmpeg overlays hard-edged
+/// crops of the padded rects.
+export function compositeCommands(run: Run, t: FixTicket, edit: string, out: string): string[] {
+  const W = t.width;
+  const H = t.height;
+  const F = featherPx(W, H);
+  const draws = t.rects
+    .map(([x0, y0, x1, y1]) => {
+      const a = Math.min(x0 + F, x1 - 1);
+      const b = Math.min(y0 + F, y1 - 1);
+      const c = Math.max(a, x1 - 1 - F);
+      const d = Math.max(b, y1 - 1 - F);
+      return `-draw "rectangle ${a},${b} ${c},${d}"`;
+    })
+    .join(" ");
+  const sigma = Math.max(1, Math.round((F / 3) * 10) / 10);
+  const im = (bin: string) =>
+    `${bin} ${t.orig_path} ( ${edit} -resize ${W}x${H}! ) ( -size ${W}x${H} xc:black -fill white ${draws} ` +
+    `-blur 0x${sigma} ) -composite -quality 90 ${out}`;
+  const n = t.rects.length;
+  const splits = n > 1 ? `split=${n}${t.rects.map((_, i) => `[e${i}]`).join("")}` : "null[e0]";
+  const chain = t.rects
+    .map(([x0, y0, x1, y1], i) => {
+      const from = i === 0 ? "[0:v]" : `[o${i - 1}]`;
+      return `[e${i}]crop=${x1 - x0}:${y1 - y0}:${x0}:${y0}[p${i}];${from}[p${i}]overlay=${x0}:${y0}[o${i}]`;
+    })
+    .join(";");
+  const ff =
+    `ffmpeg -y -loglevel error -i ${t.orig_path} -i ${edit} -filter_complex ` +
+    `"[1:v]scale=${W}:${H},${splits};${chain}" -map "[o${n - 1}]" -frames:v 1 -q:v 2 ${out}`;
+  const all: Record<string, string> = { magick: im("magick"), convert: im("convert"), ffmpeg: ff };
+  const order = run.converter ? [run.converter] : ["magick", "convert", "ffmpeg"];
+  return order.map((c) => all[c]);
+}
+
+export function fixDeskPrompt(run: Run): string {
+  return [
+    `You are the FIX DESK of Peckboard storyboarding run ${run.id} (${run.title}).`,
+    "Reviewers reported problems on panes with a box and a proposed fix. You paint area-only fixes:",
+    "the plugin sends you ONE ticket (one pane, the merged asks of every reviewer) per turn.",
+    "",
+    "Per ticket:",
+    "1. LOOK at the pane: sbr_pane_image({ pane }). That answer IS the original drawing.",
+    "2. Generate ONE edited image of the WHOLE pane with your native image tool: same framing, style,",
+    "   line weight and composition, changing ONLY what the asks name, inside their boxes. Then END",
+    "   YOUR TURN without a tool call: Peckboard copies the image into .peckboard/generated-images/",
+    "   when the turn ends.",
+    "3. Next turn: composite ONLY the ticket's boxes onto the ORIGINAL with the ONE run_command the",
+    "   ticket gives (fill in the generated file name; plain command, no shell). Pixels outside the",
+    "   boxes must stay the original's.",
+    "4. Hand it in: sbr_fix_proposed({ ticket_id, path }). The owner accepts or rejects it.",
+    "If two asks contradict each other and you cannot satisfy both, call",
+    "sbr_fix_conflict({ ticket_id, ledger_ids, note }) for the ones only the owner can decide.",
+    "Do not change other panes, the shot plan, the ledger or the environment. One ticket per turn.",
+  ].join("\n");
+}
+
+export function ticketBrief(run: Run, t: FixTicket): string {
+  const out = fixPath(run.id, t.id);
+  const [first, ...rest] = compositeCommands(run, t, "<generated>", out);
+  const asks = t.asks.map((a, i) => {
+    const [x0, y0, x1, y1] = t.rects[i];
+    return (
+      `- ${a.ledger_id} · ${a.role} · ${a.severity} · box [${a.box.map((v) => Math.round(v * 1000) / 1000).join(", ")}]` +
+      ` (padded pixels ${x0},${y0}–${x1},${y1}): ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`
+    );
+  });
+  return [
+    `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
+    "Fix ONLY these asks (one image for all of them):",
+    ...asks,
+    "",
+    `1. sbr_pane_image({ pane: ${t.pane} }) and look at it.`,
+    "2. Generate ONE edited image of the whole pane fixing only these asks, then end your turn.",
+    `3. Next turn: if ${fixesDir(run.id)}/ does not exist yet, run_command \`mkdir -p ${fixesDir(run.id)}\` once.`,
+    "   Then composite with run_command, <generated> = the file name your image tool reported (only if",
+    "   unknown, the newest file in .peckboard/generated-images/ created after this brief — LOOK at it):",
+    `   \`${first}\``,
+    ...(rest.length ? [`   If that converter is missing, in order: ${rest.map((c) => `\`${c}\``).join(" , then ")}`] : []),
+    `   The result must stay ${t.width}×${t.height} px and at most 1 MiB.`,
+    `4. sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
+    `Contradictory asks: sbr_fix_conflict({ ticket_id: "${t.id}", ledger_ids: [...], note }).`,
+  ].join("\n");
+}
+
+export function fixDeskNudge(run: Run, t: FixTicket): string {
+  const out = fixPath(run.id, t.id);
+  return (
+    `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still ` +
+    "owed. If you already generated its edited image, composite it with the command from the ticket and " +
+    `call sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }); otherwise look at the pane ` +
+    `(sbr_pane_image({ pane: ${t.pane} })), generate it now and end your turn.`
+  );
+}
+
+// ── Starting a round ────────────────────────────────────────────────────────
+
+/// The model the fix desk runs on, or null when there is none.
+export function fixModelOf(run: Run): string | null {
+  const own = str(run.settings?.fix_model);
+  if (own) return own;
+  return runMode(run) === "write" ? (run.artist_model ?? null) : null;
+}
+
+function tell(run: Run, text: string): void {
+  if (!run.session_id) return;
+  try {
+    orchestrateSend(run.session_id, text);
+  } catch (_e) {
+    // the activity log is the record
+  }
+}
+
+function nextQueued(round: FixRound): FixTicket | null {
+  return round.tickets.find((t) => t.status === "queued" || t.status === "briefed") ?? null;
+}
+
+/// Open the fix desk for a finished review. `explicit` (the orchestrator's
+/// sbr_fix_desk_start) refuses what the automatic start skips quietly; a
+/// stalled round is restarted with a fresh session.
+export function startFixDesk(run: Run, review: Review, explicit: boolean): { round: FixRound | null; note: string } {
+  if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
+    if (explicit) throw new Error(`run ${run.id} is ${run.status}; no fix desk`);
+    return { round: null, note: `run is ${run.status}` };
+  }
+  if (review.status !== "done") {
+    if (explicit) throw new Error(`${review.label} is ${review.status}; the fix desk works on a finished review`);
+    return { round: null, note: "review not done" };
+  }
+  const existing = getRound(run.id, review.id);
+  if (existing && existing.status !== "stalled") {
+    if (explicit) {
+      throw new Error(
+        `${review.label} already has a fix desk round (${existing.status}` +
+          `${existing.tickets.length ? `, ${existing.tickets.length} tickets` : ""}); accept or reject its tickets`,
+      );
+    }
+    return { round: existing, note: "already" };
+  }
+  const model = fixModelOf(run);
+  let round: FixRound;
+  if (existing) {
+    round = existing;
+  } else {
+    const built = buildTickets(run, review);
+    round = {
+      run_id: run.id,
+      review_id: review.id,
+      review_label: review.label,
+      status: "working",
+      model,
+      session_id: null,
+      current: null,
+      tickets: built.tickets,
+      notes: built.notes,
+      change_id: null,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+  }
+  if (!model) {
+    round.status = "skipped";
+    round.notes = [...round.notes, "review mode has no settings.fix_model, so no fix images"];
+    putRound(round);
+    appendActivity(
+      run.id,
+      `Fix desk skipped for ${review.label}: review mode needs settings.fix_model (a codex: or grok: model)`,
+      "info",
+    );
+    return { round, note: "skipped: no fix_model" };
+  }
+  if (!round.tickets.some((t) => t.status === "queued" || t.status === "briefed")) {
+    round.status = "done";
+    putRound(round);
+    appendActivity(
+      run.id,
+      `Fix desk: no area fixes for ${review.label}` + (round.notes.length ? ` (${round.notes.join("; ")})` : ""),
+      "info",
+    );
+    return { round, note: "no tickets" };
+  }
+  let sid: string;
+  try {
+    sid = orchestrateCreateSession({
+      folder_id: run.folder_id,
+      name: clip(`Storyboard fix desk: ${run.title} · ${review.label}`, 200),
+      model,
+      system_prompt: fixDeskPrompt(run),
+    });
+  } catch (e) {
+    if (explicit) throw new Error(`could not create the fix desk session (${model}): ${errMsg(e)}`);
+    appendActivity(run.id, `Fix desk could not start (${model}): ${errMsg(e)}`, "failed");
+    return { round: null, note: "session failed" };
+  }
+  putSessionIndex(sid, { run_id: run.id, review_id: review.id, role: "fix_desk" });
+  const first = nextQueued(round)!;
+  first.status = "briefed";
+  round.current = first.id;
+  round.session_id = sid;
+  round.status = "working";
+  putRound(round);
+  appendActivity(
+    run.id,
+    `Fix desk started for ${review.label} (${model}): ${round.tickets.length} ticket${round.tickets.length === 1 ? "" : "s"}` +
+      (round.notes.length ? `; left out — ${round.notes.join("; ")}` : ""),
+    "info",
+  );
+  try {
+    orchestrateSend(sid, ticketBrief(run, first));
+  } catch (e) {
+    round.status = "stalled";
+    putRound(round);
+    if (explicit) throw new Error(`the fix desk session was created but could not be briefed: ${errMsg(e)}`);
+  }
+  return { round, note: "started" };
+}
+
+/// The ledger entries the findings reviewer still has to set before the fix
+/// desk may start by itself: every entry this review found that is still
+/// `open` and `sbr_ledger_update` has not set since the review finished. An
+/// entry it settled (fixed, waived, resolved by evidence, needs-decision) is
+/// done whoever set it.
+export function untriaged(run: Run, review: Review): string[] {
+  const ledger = getLedger(run.id).entries;
+  const touched = new Set(review.triaged ?? []);
+  const ids = new Set(getFindings(run.id, review.id).map((f) => f.ledger_id));
+  return [...ids].filter((id) => ledger[id]?.status === "open" && !touched.has(id));
+}
+
+/// `sbr_ledger_update` has set `ledgerId`: record it on the newest finished
+/// review that found it and has no fix desk round yet (the one being triaged).
+export function noteTriaged(run: Run, ledgerId: string): void {
+  const review = [...listReviews(run)]
+    .reverse()
+    .find(
+      (r) =>
+        r.status === "done" &&
+        !getRound(run.id, r.id) &&
+        getFindings(run.id, r.id).some((f) => f.ledger_id === ledgerId),
+    );
+  if (!review) return;
+  const triaged = review.triaged ?? [];
+  if (triaged.includes(ledgerId)) return;
+  review.triaged = [...triaged, ledgerId];
+  putReview(review);
+}
+
+/// The automatic start, after the findings reviewer's turn: the newest
+/// finished review with findings, when nothing else is batching or running
+/// and the findings reviewer has set every entry it still had open
+/// (`untriaged`). The orchestrator's sbr_fix_desk_start does not wait.
+export function maybeAutoFixDesk(run: Run): void {
+  try {
+    if (!isLive(run) && run.status !== "needs-owner") return;
+    const reviews = listReviews(run);
+    if (reviews.some((r) => r.status === "batching" || r.status === "running")) return;
+    const done = [...reviews].reverse().find((r) => r.status === "done");
+    if (!done || getRound(run.id, done.id)) return;
+    if (!getFindings(run.id, done.id).length) return;
+    const left = untriaged(run, done);
+    if (left.length) {
+      appendActivity(
+        run.id,
+        `Fix desk waits for triage of ${done.label}: ${left.length} open entr${left.length === 1 ? "y" : "ies"} ` +
+          `not set yet (${left.slice(0, 8).join(", ")}${left.length > 8 ? ", …" : ""})`,
+        "info",
+      );
+      return;
+    }
+    const out = startFixDesk(run, done, false);
+    if (out.round?.status === "working") {
+      tell(
+        run,
+        `Storyboarding run ${run.id}: the fix desk is painting area-only fixes for ${done.label} ` +
+          `(${out.round.tickets.length} ticket${out.round.tickets.length === 1 ? "" : "s"}). The owner accepts or ` +
+          "rejects each proposal on the page (or you: sbr_fix_accept({ ticket_id })). Fix the rest yourself " +
+          "(RESTAGE findings: sbr_redraw) and wait for it.",
+      );
+    }
+  } catch (e) {
+    appendActivity(run.id, `Fix desk could not start: ${errMsg(e)}`, "failed");
+  }
+}
+
+/// The round is finished when no ticket is queued or briefed.
+function advance(run: Run, round: FixRound): FixTicket | null {
+  const next = nextQueued(round);
+  round.current = next ? next.id : null;
+  if (!next && round.status === "working") {
+    round.status = "done";
+    const waiting = round.tickets.filter((t) => t.status === "proposed").length;
+    appendActivity(run.id, `Fix desk done for ${round.review_label}: ${waiting} proposal${waiting === 1 ? "" : "s"} to decide`, "info");
+    tell(
+      run,
+      `Storyboarding run ${run.id}: the fix desk finished ${round.review_label}: ${waiting} proposed fix` +
+        `${waiting === 1 ? "" : "es"} wait for the owner (or sbr_fix_accept({ ticket_id })).`,
+    );
+  }
+  return next;
+}
+
+// ── Fix-desk session tools ──────────────────────────────────────────────────
+
+function deskContext(context: any, args: Record<string, any>, action: string): { run: Run; sid: string; round: FixRound; ticket: FixTicket } {
+  const { run, sid } = runOfSession(context, ["fix_desk"], action);
+  const entry = getSessionIndex(sid);
+  const round = entry?.review_id ? getRound(run.id, entry.review_id) : null;
+  if (!round || round.session_id !== sid) throw new Error("this session is no longer the fix desk of a round; end your turn");
+  const ticketId = reqString(args, "ticket_id", 80);
+  const ticket = round.tickets.find((t) => t.id === ticketId);
+  if (!ticket) {
+    throw new Error(`ticket ${ticketId} is not one of this round's: ${round.tickets.map((t) => t.id).join(", ")}`);
+  }
+  return { run, sid, round, ticket };
+}
+
+/// Read and check a proposed image: under fixes/, a JPEG or PNG of at most
+/// 1 MiB, the original's exact pixel size and not the original itself.
+export function checkProposal(run: Run, t: FixTicket, rawPath: unknown): FixProposal {
+  const path = str(rawPath);
+  if (!path) throw new Error("path is required");
+  const dir = fixesDir(run.id);
+  if (!path.startsWith(`${dir}/`) || path.includes("..")) {
+    throw new Error(`path must be under ${dir}/ (e.g. ${fixPath(run.id, t.id)})`);
+  }
+  const ext = (path.split(".").pop() ?? "").toLowerCase();
+  if (!["jpg", "jpeg", "png"].includes(ext)) throw new Error(`path must be a .jpg or .png image ('${path}')`);
+  let bytes;
+  try {
+    bytes = readFileBase64(path);
+  } catch (e) {
+    throw new Error(`'${path}' could not be read: ${errMsg(e)}`);
+  }
+  if (!bytes.base64) throw new Error(`'${path}' is empty`);
+  if (bytes.truncated || bytes.size > LIMITS.imageBytes) {
+    throw new Error(`'${path}' is ${bytes.size} bytes, over the ${LIMITS.imageBytes}-byte limit; use -quality 85`);
+  }
+  const size = imageSize(bytes.base64);
+  if (size.width !== t.width || size.height !== t.height) {
+    throw new Error(
+      `the proposal is ${size.width}×${size.height} px but pane ${t.label} is ${t.width}×${t.height}: composite onto ` +
+        "the ORIGINAL with the ticket's command (the edited image is resized to the pane), do not resize the result",
+    );
+  }
+  const sha = contentId(bytes.base64);
+  if (sha === t.orig_sha) throw new Error("this file is the original pane, unchanged; composite the edited image onto it");
+  if (!getImageMeta(sha)) {
+    putImage(sha, { mime: ext === "png" ? "image/png" : "image/jpeg", width: size.width, height: size.height }, bytes.base64);
+  }
+  return { path, sha, width: size.width, height: size.height, verified_outside: false, at: nowIso() };
+}
+
+export function toolFixProposed(args: any, context: any): unknown {
+  const a = argsOf(args, ["ticket_id", "path"]);
+  const { run, sid, round, ticket } = deskContext(context, a, "propose a fix");
+  if (ticket.status === "accepted" || ticket.status === "rejected" || ticket.status === "conflict") {
+    throw new Error(`ticket ${ticket.id} is ${ticket.status}; nothing more to hand in for it`);
+  }
+  ticket.proposal = checkProposal(run, ticket, a.path);
+  ticket.status = "proposed";
+  clearSessionIdle(sid);
+  const next = advance(run, round);
+  putRound(round);
+  appendActivity(run.id, `Fix desk proposed a fix for ${ticket.label} (${ticket.id})`, "info");
+  return {
+    ticket_id: ticket.id,
+    status: ticket.status,
+    sha: ticket.proposal.sha,
+    verified_outside: ticket.proposal.verified_outside,
+    next_ticket: next?.id ?? null,
+    next: next
+      ? `End this turn now; ticket ${next.id}'s brief comes as the next message.`
+      : "Every ticket of this round is handled. End your turn.",
+  };
+}
+
+export function toolFixConflict(args: any, context: any): unknown {
+  const a = argsOf(args, ["ticket_id", "ledger_ids", "note"]);
+  const { run, sid, round, ticket } = deskContext(context, a, "report a fix conflict");
+  if (ticket.status !== "queued" && ticket.status !== "briefed") {
+    throw new Error(`ticket ${ticket.id} is ${ticket.status}; a conflict is reported before a proposal`);
+  }
+  if (!Array.isArray(a.ledger_ids) || !a.ledger_ids.length) {
+    throw new Error("ledger_ids is required: the asks of this ticket only the owner can decide");
+  }
+  const ids: string[] = [];
+  for (const [i, v] of (a.ledger_ids as unknown[]).entries()) {
+    const id = str(v);
+    if (!ticket.asks.some((k) => k.ledger_id === id)) {
+      throw new Error(`ledger_ids[${i}] '${id}' is not an ask of ticket ${ticket.id}: ${ticket.asks.map((k) => k.ledger_id).join(", ")}`);
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  const note = reqString(a, "note", LIMITS.note);
+  for (const id of ids) setLedgerStatus(requireRun(run.id), id, "needs-decision", "the fix desk", note);
+  ticket.conflicts.push({ ledger_ids: ids, note, at: nowIso() });
+  const keep = ticket.asks.map((k, i) => ({ k, r: ticket.rects[i] })).filter((x) => !ids.includes(x.k.ledger_id));
+  ticket.asks = keep.map((x) => x.k);
+  ticket.rects = keep.map((x) => x.r);
+  if (!ticket.asks.length) ticket.status = "conflict";
+  clearSessionIdle(sid);
+  const next = ticket.status === "conflict" ? advance(requireRun(run.id), round) : ticket;
+  putRound(round);
+  return {
+    ticket_id: ticket.id,
+    needs_decision: ids,
+    asks_left: ticket.asks.map((k) => k.ledger_id),
+    status: ticket.status,
+    next:
+      ticket.status === "conflict"
+        ? next
+          ? `Nothing left to paint on this ticket. End this turn; ticket ${next.id} comes next.`
+          : "Nothing left to paint. End your turn."
+        : `Paint the remaining asks (${ticket.asks.map((k) => k.ledger_id).join(", ")}) and hand them in with sbr_fix_proposed.`,
+  };
+}
+
+// ── Accept / reject ─────────────────────────────────────────────────────────
+
+/// Accept a proposed fix: a new storyboard revision with the fixed pane, and
+/// one change for every fix accepted while its change review still batches.
+export function acceptTicket(runId: string, ticketId: string, by: string): Record<string, unknown> {
+  const run = requireRun(runId);
+  tick(run);
+  const fresh = requireRun(run.id);
+  const { round, ticket } = findTicket(fresh.id, ticketId);
+  if (ticket.status !== "proposed" || !ticket.proposal) {
+    throw new Error(`ticket ${ticket.id} is ${ticket.status}; only a proposed fix can be accepted`);
+  }
+  if (fresh.status === "closed" || fresh.status === "cancelled" || fresh.status === "failed") {
+    throw new Error(`run ${fresh.id} is ${fresh.status}; the fix cannot be recorded`);
+  }
+  const current = getPanes(fresh.id, fresh.sb_rev);
+  const pane = current.find((p) => p.label === ticket.label);
+  if (!pane) throw new Error(`pane ${ticket.label} is not in storyboard r${fresh.sb_rev}`);
+  if (pane.image !== ticket.orig_sha) {
+    throw new Error(
+      `pane ${ticket.label} has changed since the fix was proposed (storyboard r${fresh.sb_rev}); reject this ticket`,
+    );
+  }
+  const changeLimit = (fresh.change_ids ?? []).length;
+  const batching = round.change_id ? getChange(fresh.id, round.change_id) : null;
+  const batchReview = batching?.review_id ? getReview(fresh.id, batching.review_id) : null;
+  const joining = !!(batching && batchReview && batchReview.status === "batching");
+  if (!joining && changeLimit >= LIMITS.changes) {
+    throw new Error(`run ${fresh.id} already holds ${changeLimit} changes, the limit for one run`);
+  }
+
+  const seed = new Map<string, string>();
+  for (const p of current) {
+    if (p.image_path && p.image) seed.set(p.image_path, p.image);
+    if (p.page_image_path && p.page_image) seed.set(p.page_image_path, p.page_image);
+  }
+  seed.set(ticket.proposal.path, ticket.proposal.sha);
+  const entries = current.map((p) => ({
+    label: p.label,
+    page: p.page,
+    ...(p.box ? { box: p.box } : {}),
+    ...(p.label === ticket.label
+      ? { image: ticket.proposal!.path }
+      : p.image_path
+        ? { image: p.image_path }
+        : {}),
+    ...(p.page_image_path ? { page_image: p.page_image_path } : {}),
+  }));
+  const reg = registerPanes(fresh, entries, `Fix accepted: ${ticket.label} (${ticket.id})`, seed);
+  const after = requireRun(fresh.id);
+
+  // Write mode: the drawing record follows the pane, so the shot plan shows it.
+  if (runMode(after) === "write") {
+    const doc = getDrawing(after.id);
+    if (doc) {
+      doc.drawn[ticket.label] = { path: ticket.proposal.path, sha: ticket.proposal.sha, at: nowIso() };
+      doc.updated_at = nowIso();
+      putDrawing(doc);
+    }
+  }
+
+  const ids = ticket.asks.map((k) => k.ledger_id);
+  let changeId: string;
+  let reviewId: string;
+  if (joining && batching && batchReview) {
+    batching.panes = [...new Set([...batching.panes, pane.index])].sort((x, y) => x - y);
+    batching.summary = clip(`${batching.summary}; ${ticket.label} (${ids.join(", ")})`, LIMITS.summary);
+    batching.sb_rev = after.sb_rev;
+    putChange(batching);
+    batchReview.scope = unionScope(
+      batchReview.scope,
+      computeScope({ paneCount: after.pane_count, panes: [pane.index], items: [], setStates: [] }, envScope(after)),
+    );
+    putReview(batchReview);
+    changeId = batching.id;
+    reviewId = batchReview.id;
+    appendActivity(after.id, `Fix ${ticket.id} accepted by ${by}; joined change ${batching.id}`, "info");
+  } else {
+    const out = submitChange(
+      after,
+      {
+        summary: clip(`Fix desk: ${ticket.label} (${ids.join(", ")})`, LIMITS.summary),
+        panes: [pane.index],
+        env_touched: false,
+        items: [],
+        set_states: [],
+      },
+      by,
+    );
+    changeId = out.change.id;
+    reviewId = out.review.id;
+    round.change_id = out.change.id;
+    appendActivity(after.id, `Fix ${ticket.id} accepted by ${by}`, "info");
+  }
+  ticket.status = "accepted";
+  ticket.decided = { by, at: nowIso(), note: "" };
+  putRound(round);
+  return { ticket_id: ticket.id, status: ticket.status, sb_rev: reg.sb_rev, change_id: changeId, review_id: reviewId, joined: joining };
+}
+
+export function rejectTicket(runId: string, ticketId: string, by: string, note: string): Record<string, unknown> {
+  const run = requireRun(runId);
+  const { round, ticket } = findTicket(run.id, ticketId);
+  if (ticket.status !== "proposed") {
+    throw new Error(`ticket ${ticket.id} is ${ticket.status}; only a proposed fix can be rejected`);
+  }
+  ticket.status = "rejected";
+  ticket.decided = { by, at: nowIso(), note: clip(note, LIMITS.note) };
+  putRound(round);
+  appendActivity(run.id, `Fix ${ticket.id} (${ticket.label}) rejected by ${by}${note ? `: ${note}` : ""}; its findings stay open`, "info");
+  return { ticket_id: ticket.id, status: ticket.status, open: ticket.asks.map((k) => k.ledger_id) };
+}
+
+// ── Orchestrator tools ──────────────────────────────────────────────────────
+
+function orchestratorRun(context: any, args: Record<string, any>, action: string): Run {
+  const { run } = runOfSession(context, ["orchestrator"], action);
+  const named = str(args.run_id);
+  if (named && named !== run.id) throw new Error(`this session belongs to run ${run.id} and cannot ${action} on run ${named}`);
+  return run;
+}
+
+export function toolFixDeskStart(args: any, context: any): unknown {
+  const a = argsOf(args, ["run_id", "review_id"]);
+  const run = orchestratorRun(context, a, "start the fix desk");
+  const reviews = listReviews(run);
+  const wanted = str(a.review_id);
+  const review = wanted
+    ? reviews.find((r) => r.id === wanted)
+    : [...reviews].reverse().find((r) => r.status === "done");
+  if (!review) throw new Error(wanted ? `review ${wanted} is not a review of run ${run.id}` : "no review is done yet");
+  const out = startFixDesk(run, review, true);
+  const after = requireRun(run.id);
+  after.progress_seq = (Number(after.progress_seq) || 0) + 1;
+  after.idle_ends = 0;
+  putRun(after);
+  const r = out.round;
+  return {
+    review_id: review.id,
+    status: r?.status ?? null,
+    tickets: (r?.tickets ?? []).map((t) => ({ id: t.id, pane: t.pane, label: t.label, asks: t.asks.map((k) => k.ledger_id) })),
+    notes: r?.notes ?? [],
+    next:
+      r?.status === "working"
+        ? "The fix desk paints one ticket per turn. End your turn; the owner (or you, sbr_fix_accept) decides each proposal."
+        : r?.status === "skipped"
+          ? "Skipped: review mode needs settings.fix_model. Fix the findings yourself and record them with sbr_submit_change."
+          : "No area fixes to paint. Fix what is open yourself and record it with sbr_submit_change.",
+  };
+}
+
+export function toolFixAccept(args: any, context: any): unknown {
+  const a = argsOf(args, ["run_id", "ticket_id"]);
+  const { sid } = callerOf(context);
+  const run = orchestratorRun(context, a, "accept a fix");
+  const out = acceptTicket(run.id, reqString(a, "ticket_id", 80), `session:${sid}`);
+  return {
+    ...out,
+    next: "Recorded. Fixes accepted while that change review still batches join the same change.",
+  };
+}
+
+/// The page's view of the fix desk: every round with its tickets.
+export function fixDeskView(run: Run): { rounds: FixRound[]; model: string | null } {
+  return { rounds: listRounds(run.id), model: fixModelOf(run) };
+}
+
+// ── Watchdog ────────────────────────────────────────────────────────────────
+
+/// `session.agent.ended` for the fix desk: like the artist's. A turn that
+/// moved on gets the next ticket's brief (never sent from inside a tool
+/// call); a silent one is nudged; FIX_IDLE_ENDS silent turns in a row stop
+/// the round (`stalled`; sbr_fix_desk_start restarts it).
+export function fixDeskEnded(run: Run, sid: string, reviewId: string | null, how: string): Record<string, unknown> {
+  const round = reviewId ? getRound(run.id, reviewId) : null;
+  if (!round || round.session_id !== sid || round.status !== "working") return { ok: true };
+  const entry = getSessionIndex(sid);
+  if (!entry) return { ok: true };
+  const seq = Number(entry.progress_seq) || 0;
+  const progressed = seq !== (Number(entry.seq_at_last_end) || 0);
+  const current = round.tickets.find((t) => t.id === round.current) ?? null;
+  if (!current) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    return { ok: true, idle: true };
+  }
+  if (progressed) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    if (current.status === "queued") {
+      current.status = "briefed";
+      putRound(round);
+      return send(run, round, sid, ticketBrief(run, current), { ok: true, briefed: current.id });
+    }
+    return send(run, round, sid, fixDeskNudge(run, current), { ok: true, continued: current.id });
+  }
+  const idle = (Number(entry.idle_ends) || 0) + 1;
+  putSessionIndex(sid, { ...entry, idle_ends: idle, seq_at_last_end: seq });
+  if (idle >= FIX_IDLE_ENDS) {
+    round.status = "stalled";
+    putRound(round);
+    appendActivity(run.id, `Fix desk stopped on ${current.id} (${how}); sbr_fix_desk_start restarts it`, "failed");
+    tell(
+      run,
+      `Storyboarding run ${run.id}: the fix desk stopped without handing in ${current.id} (it may be waiting for a ` +
+        "command approval). Restart it with sbr_fix_desk_start({ run_id }) or fix the panes yourself.",
+    );
+    return { ok: true, stalled: true };
+  }
+  appendActivity(
+    run.id,
+    idle === 1 ? `The fix desk's image turn for ${current.id} ended; asked it to hand the fix in` : `Watchdog: the fix desk ended a turn without progress; nudged it`,
+    "info",
+  );
+  return send(run, round, sid, fixDeskNudge(run, current), { ok: true, nudged: true });
+}
+
+function send(run: Run, round: FixRound, sid: string, text: string, ok: Record<string, unknown>): Record<string, unknown> {
+  try {
+    orchestrateSend(sid, text);
+  } catch (e) {
+    round.status = "stalled";
+    putRound(round);
+    appendActivity(run.id, `The fix desk could not be resumed: ${errMsg(e)}`, "failed");
+    return { ok: true, stalled: true };
+  }
+  return ok;
+}
+
+// ── Registry and schemas ────────────────────────────────────────────────────
+
+export const FIXDESK_TOOLS: Record<string, (args: any, context: any) => unknown> = {
+  sbr_fix_desk_start: toolFixDeskStart,
+  sbr_fix_proposed: toolFixProposed,
+  sbr_fix_conflict: toolFixConflict,
+  sbr_fix_accept: toolFixAccept,
+};
+
+export const FIXDESK_TOOL_SCHEMAS = [
+  {
+    name: "sbr_fix_desk_start",
+    description:
+      "Open the fix desk for a finished review (orchestrator): one image-model session that paints area-only " +
+      "fix images for the open findings with a box (settings.fix_severities, default all), one ticket per pane (RESTAGE findings are " +
+      "left to sbr_redraw). Runs on settings.fix_model, or the artist model in write mode; review mode without " +
+      "fix_model is skipped. The plugin also opens it by itself after the findings reviewer's turn. A stalled " +
+      "round is restarted.",
+    input_schema: {
+      type: "object",
+      properties: {
+        run_id: { type: "string", description: "The run (optional inside its orchestrator session)." },
+        review_id: { type: "string", description: "The finished review (default: the newest one that is done)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_fix_proposed",
+    description:
+      "Fix desk only: hand in the composited fix image of a ticket — the ORIGINAL pane with ONLY the ticket's " +
+      "padded boxes replaced by your edited image (the ticket gives the exact command). It must be under " +
+      "<work>/fixes/, a JPEG or PNG of at most 1 MiB with the original's exact pixel size. The owner accepts or " +
+      "rejects it; the next ticket comes when your turn ends.",
+    input_schema: {
+      type: "object",
+      properties: {
+        ticket_id: { type: "string", description: "The ticket id from the brief." },
+        path: { type: "string", description: "Folder-relative path of the composited image." },
+      },
+      required: ["ticket_id", "path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_fix_conflict",
+    description:
+      "Fix desk only: some asks of a ticket contradict each other and only the owner can decide. The named " +
+      "ledger entries become needs-decision and leave the ticket; paint the rest, or, with nothing left, the " +
+      "ticket closes as a conflict.",
+    input_schema: {
+      type: "object",
+      properties: {
+        ticket_id: { type: "string", description: "The ticket id from the brief." },
+        ledger_ids: { type: "array", items: { type: "string" }, description: "The asks (ledger ids) the owner must decide." },
+        note: { type: "string", description: `Why they conflict (max ${LIMITS.note} characters).` },
+      },
+      required: ["ticket_id", "ledger_ids", "note"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_fix_accept",
+    description:
+      "Orchestrator: accept a proposed fix (the owner can also accept or reject on the page). The fixed pane " +
+      "becomes a new storyboard revision and is recorded as a change; fixes accepted while that change review " +
+      "still batches join the same change, so the change review re-checks them ± 1.",
+    input_schema: {
+      type: "object",
+      properties: {
+        run_id: { type: "string", description: "The run (optional inside its orchestrator session)." },
+        ticket_id: { type: "string", description: "The proposed ticket to accept." },
+      },
+      required: ["ticket_id"],
+      additionalProperties: false,
+    },
+  },
+];
+
+// Routes the page calls (http.ts): POST fix/accept, POST fix/reject.
+export function fixAcceptRoute(body: any, by: string): Record<string, unknown> {
+  const a = argsOf(body ?? {}, ["id", "ticket_id"]);
+  return acceptTicket(reqString(a, "id", 80), reqString(a, "ticket_id", 80), by);
+}
+
+export function fixRejectRoute(body: any, by: string): Record<string, unknown> {
+  const a = argsOf(body ?? {}, ["id", "ticket_id", "note"]);
+  return rejectTicket(reqString(a, "id", 80), reqString(a, "ticket_id", 80), by, optString(a, "note", LIMITS.note));
+}

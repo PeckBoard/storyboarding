@@ -122,7 +122,7 @@ export function reviewRole(
     ok("sbr_pane_start", { pane }, sid);
     const f = opts.findings?.[pane];
     if (f) {
-      ok(
+      const r = ok(
         "sbr_finding",
         {
           pane,
@@ -132,6 +132,7 @@ export function reviewRole(
         },
         sid,
       );
+      if (r.sweep) clearSweep(reviewId, r.sweep, sid);
     }
     ok("sbr_pane_done", { pane, result: f ? "finding" : "clear" }, sid);
   }
@@ -139,6 +140,14 @@ export function reviewRole(
     ok("sbr_report", { review_id: reviewId, data: opts.report ?? { headline: `${role} done` } }, sid);
   }
   return { sid, brief };
+}
+
+/// Answer every pane an issue sweep asks with `same: false` (the neighbours
+/// are clean), so a flow test that is not about the sweep can report.
+export function clearSweep(reviewId: string, sweep: { finding_id: string; panes: number[] }, sid: { sessionId: string }): void {
+  for (const pane of sweep.panes) {
+    ok("sbr_sweep", { review_id: reviewId, finding_id: sweep.finding_id, pane, same: false }, sid);
+  }
 }
 
 /// Read helpers (straight out of the fake store, so a test can assert on the

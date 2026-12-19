@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  clearSweep,
   err,
   expireBatchWindow,
   ok,
@@ -63,6 +64,9 @@ describe("a reviewer that has already reported", () => {
     );
     expect(filed.finding.ledger_id).toBe("SB-F001");
     expect(filed.finding.kind).toBe("still");
+    // Its sweep is owed, so it is not finished again until it answers it.
+    expect(review(seeded.runId, reviewId).roles.dialogue.status).toBe("live");
+    clearSweep(reviewId, filed.sweep, sid);
     expect(review(seeded.runId, reviewId).roles.dialogue.status).toBe("findings");
   });
 

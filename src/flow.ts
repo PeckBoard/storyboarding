@@ -266,6 +266,8 @@ export interface FindingInput {
   /// so one fact is recorded once per review.
   computed_id?: string | null;
   ledger_id?: string | null;
+  /// Issue sweep: the ledger id of the finding whose sweep found this one.
+  sweep_of?: string | null;
 }
 
 /// Record a finding: write it to the review's findings document and open or
@@ -360,6 +362,7 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
     fix: clip(input.fix ?? "", LIMITS.fix),
     computed: input.computed === true,
     computed_id: input.computed_id ?? null,
+    ...(input.sweep_of ? { sweep_of: input.sweep_of } : {}),
     kind,
     created_at: ts,
   };
@@ -497,6 +500,16 @@ export function settleRole(review: Review, role: RoleState): void {
   // already finished (the watchdog may finish one at its turn end with panes
   // unchecked, `finishWithReport`) is only re-derived.
   const finished = role.status === "clear" || role.status === "findings";
+  // A role that still owes issue-sweep panes is not finished, even after its
+  // report: a finding filed after it opens a sweep that holds the review open
+  // again until it is answered (or the watchdog fails the role).
+  if ((Number(role.sweep_owed) || 0) > 0) {
+    if (finished) {
+      role.status = "live";
+      role.finished_at = null;
+    }
+    return;
+  }
   if (!finished && (panesWithoutResult(review, role).length || role.reports < 1)) return;
   role.status = role.findings > 0 ? "findings" : "clear";
   role.current_pane = null;

@@ -215,6 +215,9 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
   const docUrl = h("input", { class: "inp", type: "url", maxlength: "2000", placeholder: "https://example.com/chapter-4", testid: "sb-new-url", "aria-label": "Source URL", autocomplete: "off", spellcheck: "false" });
   const artist = combo({ options: artistOpts, value: artistOpts.length === 1 ? artistOpts[0].value : null, placeholder: "Choose the artist model", label: "Artist model", testid: "sb-new-artist", emptyText: "No codex: or grok: models available" });
   const refs = combo({ multiple: true, placeholder: "None", label: "References", testid: "sb-new-refs", emptyText: "No files listed" });
+  // A reference library from an earlier chapter (sbr_export): its cast, looks
+  // and environment seed the new run.
+  const inherit = combo({ placeholder: "None", label: "Inherit library", testid: "sb-new-inherit", emptyText: "No libraries in this folder" });
   const model = combo({ options: modelOpts, value: defaults.model || (modelOpts[0] && modelOpts[0].value) || null, label: "Orchestrator model", testid: "sb-new-model" });
   const folder = combo({
     options: folders.map((f) => ({ value: f.id, label: f.name, hint: f.path })),
@@ -297,7 +300,7 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
   let filesSeq = 0;
   async function fillFiles(fid) {
     const my = ++filesSeq;
-    for (const c of [manuscript, source, refs, docFile]) {
+    for (const c of [manuscript, source, refs, docFile, inherit]) {
       c.setOptions([]);
       c.disable(true);
     }
@@ -306,6 +309,8 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
     try {
       const f = await loadFiles(fid);
       if (my !== filesSeq) return;
+      inherit.setOptions((f.library_options || []).map((l) => ({ value: l.name, label: l.name, hint: l.kept ? "exported here" : l.path })));
+      inherit.disable(false);
       if (!f.available) {
         filesNote.textContent = f.hint || "No file list for this folder.";
         return;
@@ -343,6 +348,7 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
       sourceFld,
       artistFld,
       field("References", refs.el, "Character sheets, set sheets, beat sheets."),
+      field("Inherit library", inherit.el, "Cast, heights, looks and environment from an earlier chapter's export."),
       filesNote,
       field("Orchestrator model", model.el),
       h(
@@ -370,6 +376,7 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
         ? { source: srcKind === "file" ? { path: docFile.get() } : { url: docUrl.value.trim() }, artist_model: artist.get() }
         : { manuscript: manuscript.get(), storyboard_source: source.get() }),
       references: refs.get(),
+      ...(inherit.get() ? { inherit: inherit.get() } : {}),
       model: model.get(),
       settings: {
         roles: roles.filter((r) => enabled.has(r.id)).map((r) => r.id),

@@ -49,7 +49,10 @@ import {
 } from "./prompt";
 import { allPanes, openCount, sceneOf } from "./rules";
 import { assertRelPath } from "./validate";
+import { noteTriaged } from "./fixdesk";
+import { owedText, startSweep, sweepAsk, sweepsOwed } from "./sweep";
 import { validateReport } from "./schemas";
+import { assertLooksForReview, characterLookLines, looksForPanes } from "./looks";
 import {
   appendActivity,
   clip,
@@ -186,7 +189,7 @@ function requireRunningReview(run: Run, review: Review): Review {
 }
 
 /// The reviewer role state of the calling session inside its review.
-function reviewerContext(
+export function reviewerContext(
   context: any,
   action: string,
 ): { run: Run; review: Review; role: RoleState; sid: string } {
@@ -219,7 +222,7 @@ function reviewerContext(
 }
 
 /// Write the review and settle the role and the review if they are finished.
-function afterReviewerCall(run: Run, review: Review, role: RoleState): void {
+export function afterReviewerCall(run: Run, review: Review, role: RoleState): void {
   bumpRoleProgress(role);
   settleRole(review, role);
   putReview(review);
@@ -452,6 +455,7 @@ export function toolPhase(args: any, context: any): unknown {
           "no panes are registered yet, so there is nothing to review; call sbr_set_panes first",
         );
       }
+      assertLooksForReview(run);
       review = createReview(run, "full", allPanes(run.pane_count), [], null);
       started = true;
       run.status = "reviewing";
@@ -706,9 +710,13 @@ export function toolBrief(args: any, context: any): unknown {
       "",
       ...reviewerInstructions(review, role, paneLabels(fresh, review, review.scope), showLedger),
       ...(write ? writeModeReviewerLines(role, redrawn) : []),
+      ...(role === "character"
+        ? characterLookLines(fresh, review.scope, (i) => panes[i]?.label ?? `pane ${i}`)
+        : []),
     ].join("\n"),
     panes: inScope,
     geo: geoBrief(fresh, review, role),
+    ...(role === "character" ? { looks: looksForPanes(fresh, review.scope) } : {}),
     report_shape: reportShape(role),
     ledger: showLedger
       ? open.map((e) => ({
@@ -833,16 +841,22 @@ export function toolPaneDone(args: any, context: any): unknown {
     const st = role.panes[String(i)];
     return st === "pending" || st === "checking";
   });
+  const owed = sweepsOwed(run, review, role.role);
   return {
     pane,
     result,
     panes_left: left,
     status: role.status,
+    // A sweep is answered with sbr_sweep only; this is a reminder of what it owes.
+    sweep_owed: owed,
     next: left.length
       ? `Next pane in scope: ${left[0]}.`
-      : role.reports > 0
-        ? "Every pane in scope has a result and your report is in: your part of this review is done."
-        : "Every pane in scope has a result. Send sbr_report to finish.",
+      : owed.length
+        ? `Every pane in scope has a result, but your issue sweep still owes: ${owedText(owed)}. ` +
+          "Answer them with sbr_sweep: your part of this review is not done until you do."
+        : role.reports > 0
+          ? "Every pane in scope has a result and your report is in: your part of this review is done."
+          : "Every pane in scope has a result. Send sbr_report to finish.",
   };
 }
 
@@ -882,6 +896,8 @@ export function toolFinding(args: any, context: any): unknown {
   };
   const finding = recordFinding(run, review, input);
   const fresh = requireRun(run.id);
+  // Issue sweep: ask about the neighbouring panes (not the cold reader).
+  const sweepItem = startSweep(fresh, review, finding);
   afterReviewerCall(fresh, review, role);
   return {
     finding: {
@@ -892,10 +908,12 @@ export function toolFinding(args: any, context: any): unknown {
       severity: finding.severity,
     },
     role_findings: role.findings,
+    sweep: sweepAsk(review, sweepItem),
     next:
-      finding.kind === "still"
+      (finding.kind === "still"
         ? `Recorded against ${finding.ledger_id}, which earlier rounds also found.`
-        : "Recorded. Call sbr_pane_done for this pane when you are finished with it.",
+        : "Recorded. Call sbr_pane_done for this pane when you are finished with it.") +
+      (sweepItem ? " Then SWEEP its neighbours as `sweep.next` says." : ""),
   };
 }
 
@@ -935,6 +953,15 @@ export function toolReport(args: any, context: any): unknown {
   if (!amending) requireRunningReview(fresh, review);
   const state = review.roles[role];
   if (!state) throw new Error(`${role} is not a reviewer of ${review.label}`);
+  if (!amending) {
+    const owed = sweepsOwed(fresh, review, role);
+    if (owed.length) {
+      throw new Error(
+        "your issue sweep is not finished, so the report is refused. Answer these panes with " +
+          `sbr_sweep({ review_id: "${review.id}", finding_id, pane, same }) first: ${owedText(owed)}`,
+      );
+    }
+  }
 
   const paneCount = Math.max(getPanes(fresh.id, review.sb_rev).length, fresh.pane_count);
   const data = validateReport(role, a.data, { paneCount });
@@ -962,7 +989,7 @@ export function toolReport(args: any, context: any): unknown {
     // Running the engine again now is what turns a drawn-vs-expected
     // mismatch into a computed finding; it is idempotent, so nothing earlier
     // is recorded twice.
-    if (role === "framing" || role === "shot_grammar") {
+    if (role === "framing" || role === "shot_grammar" || role === "character") {
       recordComputedFindings(requireRun(fresh.id), review);
     }
     afterReviewerCall(fresh, review, state);
@@ -1019,6 +1046,9 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   else clearSessionIdle(sid);
   const by = entry ? `the ${entry.role}` : "the findings reviewer";
   const updated = setLedgerStatus(fresh, ledgerId, status, by, note);
+  // The findings reviewer's triage of the finished review: the fix desk
+  // starts by itself only once every open entry it found has been set.
+  noteTriaged(requireRun(fresh.id), updated.id);
   const after = requireRun(fresh.id);
   bumpRunProgress(after);
   after.updated_at = nowIso();

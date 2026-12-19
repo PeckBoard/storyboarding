@@ -18,6 +18,8 @@ import { normEnv, paneCam, draw3d, orbitCam, orbitDist, envBounds, charsAt } fro
 import { map2d, missingItems } from "./map2d.js";
 import { renderLens, K } from "./lenses.js";
 import { changeDialog } from "./forms.js";
+import { fixView, ticketFor } from "./fixes.js";
+import { looksView } from "./looks.js";
 import {
   ago,
   countSeverity,
@@ -61,6 +63,8 @@ export function createRunView(actions) {
     cancelArm: false,
     shot: null, // the shot-plan row picked from the filmstrip (write runs)
     planShown: false, // a write run without panes opened on its Shot plan once
+    fix: false, // the pane's "Proposed fix" view (fix desk) is open
+    fixSide: "after", // before / after in that view
   };
   let data = null;
   let ctx = null;
@@ -76,6 +80,34 @@ export function createRunView(actions) {
   const orcBtn = h("button", { class: "btn ghost", type: "button", testid: "sb-orc-open", onclick: () => data && actions.onOpenSession(data.run.session_id) }, "Orchestrator ", icon("open"));
   const chgBtn = h("button", { class: "btn pri", type: "button", testid: "sb-record-change", onclick: () => openChange() }, icon("edit"), "Record change");
   const cancelBtn = h("button", { class: "btn ghost", type: "button", testid: "sb-cancel", onclick: () => onCancelClick() }, icon("stop"), "Cancel run");
+  // Export the run's references as a library for later chapters (library.ts):
+  // a name input under the header, then the answer's path.
+  const expName = h("input", { class: "inp", type: "text", maxlength: "64", placeholder: "book-1", "aria-label": "Library name", testid: "sb-export-name", autocomplete: "off", spellcheck: "false" });
+  const expMsg = h("span", { class: "expmsg", role: "status", testid: "sb-export-msg" });
+  const expSave = h("button", { class: "btn pri", type: "button", testid: "sb-export-save", onclick: () => doExport() }, "Export");
+  const expBox = h("div", { class: "banner expbox", testid: "sb-export" }, h("b", { text: "Export references" }), expName, expSave, expMsg);
+  expBox.hidden = true;
+  const expBtn = h("button", { class: "btn ghost", type: "button", testid: "sb-export-open", onclick: () => {
+    expBox.hidden = !expBox.hidden;
+    if (!expBox.hidden) expName.focus();
+  } }, "Export");
+  async function doExport() {
+    const name = expName.value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name)) {
+      expMsg.textContent = "Use letters, digits, '-' or '_' (max 64).";
+      return;
+    }
+    expSave.disabled = true;
+    expMsg.textContent = "Exporting…";
+    try {
+      const res = await actions.onExport(name);
+      expMsg.textContent = `Kept as “${res.name}” (${res.cast} character${res.cast === 1 ? "" : "s"}): new runs in this folder can inherit it. To write ${res.path} too, ask the orchestrator to run sbr_export.`;
+    } catch (e) {
+      expMsg.textContent = String((e && e.message) || e);
+    } finally {
+      expSave.disabled = false;
+    }
+  }
   const top = h(
     "header",
     { class: "top" },
@@ -84,7 +116,7 @@ export function createRunView(actions) {
     h("div", { class: "title" }, titleEl, subEl),
     pills,
     phasesEl,
-    h("div", { class: "tacts" }, orcBtn, chgBtn, cancelBtn),
+    h("div", { class: "tacts" }, orcBtn, chgBtn, expBtn, cancelBtn),
   );
   const banner = h("div", { class: "banner", role: "status", testid: "sb-banner" });
   banner.hidden = true;
@@ -103,12 +135,12 @@ export function createRunView(actions) {
   );
 
   const viewT = h("h2", { testid: "sb-view-title" });
-  const segBtns = ["pane", "page", "2d", "3d", "plan"].map((v) =>
+  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks"].map((v) =>
     h("button", { type: "button", "data-v": v, testid: "sb-tab-" + v, onclick: () => {
       ui.view = v;
       ui.sel = null;
       render();
-    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan" }[v]),
+    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks" }[v]),
   );
   const seg = h("div", { class: "seg", role: "tablist" }, segBtns);
   const followBtn = h("button", { class: "tg", type: "button", "aria-label": "Follow live", "aria-pressed": "true", testid: "sb-follow", onclick: () => {
@@ -149,7 +181,7 @@ export function createRunView(actions) {
   );
 
   const overlay = h("div", { class: "overlay" });
-  const el = h("div", { class: "app run" }, top, banner, h("div", { class: "wrap" }, left, centre, right), overlay);
+  const el = h("div", { class: "app run" }, top, banner, expBox, h("div", { class: "wrap" }, left, centre, right), overlay);
 
   // Persistent 3D canvas with orbit controls (the design keeps one canvas so a
   // drag survives redraws).
@@ -520,6 +552,7 @@ export function createRunView(actions) {
       );
       viewT.textContent = ctx.info(ui.sel).name + (ui.sel === "artist" ? " · drawing view" : " · reviewer view");
     } else if (ui.view === "plan") stagePlan();
+    else if (ui.view === "looks") stageLooks();
     else if (!ctx.panes.length) {
       viewEl.append(empty("No panes yet", noPanesText()));
       viewT.textContent = "Storyboard";
@@ -559,6 +592,32 @@ export function createRunView(actions) {
       const c = ctx.env && ctx.env.characters.find((x) => x.id === id);
       return c ? c.name : id;
     }).join(", ");
+  }
+  // ── looks (both modes) ──────────────────────────────────────────────────────────
+  /// The character look timeline; a state opens its pane (or, before the
+  /// panes are drawn, its shot-plan row).
+  function stageLooks() {
+    viewT.textContent = "Looks";
+    const labelOf = (i) => (ctx.byIdx.get(i) && ctx.byIdx.get(i).label) || (ctx.shots[i] && ctx.shots[i].row.id) || `pane ${i + 1}`;
+    const names = {};
+    for (const c of (ctx.env && ctx.env.characters) || []) names[c.id] = c.name;
+    viewEl.append(
+      looksView(data && data.looks, {
+        labelOf,
+        names,
+        onPick: (i) => {
+          if (ctx.byIdx.has(i)) {
+            ui.cur = i;
+            ui.view = "pane";
+            ui.follow = false;
+          } else if (ctx.write && ctx.shots[i]) {
+            ui.shot = ctx.shots[i].row.id;
+            ui.view = "plan";
+          }
+          render();
+        },
+      }),
+    );
   }
 
   /// The shot plan as a table: id, shot, room, cast, beat, lines, drawn. A
@@ -653,8 +712,37 @@ export function createRunView(actions) {
     }
   }
 
+  /// The fix desk's "Proposed fix" view of the current pane (fixes.js).
+  function stageFix(p, fx) {
+    const back = h("button", { class: "chip on", type: "button", testid: "sb-fix-chip", "aria-pressed": "true" }, "Proposed fix");
+    back.addEventListener("click", () => {
+      ui.fix = false;
+      render();
+    });
+    viewEl.append(h("div", { class: "ovl" }, back));
+    viewEl.append(
+      fixView({
+        ticket: fx.ticket,
+        info: ctx.info,
+        images: ctx.images,
+        ui,
+        rerender: render,
+        onDecide: (id, accept) => actions.onFixDecide(id, accept),
+      }),
+    );
+    viewT.textContent = "Pane " + p.label + " · proposed fix";
+  }
+
   function stagePane() {
     const p = ctx.byIdx.get(ui.cur);
+    const fx = ticketFor(ctx.d, p.label);
+    if (ui.fix && fx) return stageFix(p, fx);
+    const fixChip = fx
+      ? h("button", { class: "chip" + (fx.ticket.status === "proposed" ? " bad" : ""), type: "button", testid: "sb-fix-chip", "aria-pressed": "false", onclick: () => {
+          ui.fix = true;
+          render();
+        } }, fx.ticket.status === "proposed" ? "Proposed fix" : "Fix ticket")
+      : null;
     const ar = aspectOf(p.image);
     // As wide as the stage allows while its height still fits (the stage is a
     // size container: 100cqh is its height).
@@ -676,7 +764,7 @@ export function createRunView(actions) {
         ui.ghost = !ui.ghost;
         render();
       });
-      viewEl.append(h("div", { class: "ovl" }, gh));
+      viewEl.append(h("div", { class: "ovl" }, gh, fixChip));
       const ic = h("canvas", { testid: "sb-inset-3d" });
       const c = pc.raw;
       const dist = nearestDist(ui.cur);
@@ -695,6 +783,7 @@ export function createRunView(actions) {
     } else {
       viewEl.append(h("div", { class: "inset muted", testid: "sb-inset" }, h("div", { class: "h" }, h("b", { text: "No camera" })), h("p", { text: ctx.env ? "The environment model has no camera for this pane." : "No environment model yet." })));
     }
+    if (!pc && fixChip) viewEl.append(h("div", { class: "ovl" }, fixChip));
     viewT.textContent = "Pane " + p.label;
   }
 

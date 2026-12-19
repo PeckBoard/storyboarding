@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v1.6.0, installed with `skill_update`). The skill body below and the
+> (v1.7.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -209,6 +209,55 @@ environment revision it audits: it derives the required list itself from the
 manuscript and the references, and may write only `required`. The plugin
 enforces it; do not try to save a session by reusing the builder.
 
+## The Character Look Timeline
+
+Right after the environment model (write mode: after the shot plan; review
+mode: after intake) the environment builder records each character's **look
+timeline** with `sbr_look_upsert({ run_id, character, state })`: a state per
+character from pane 0 (clothing layers, fastenings and colours, hair, face,
+cosmetics, damage — wounds, dirt, wetness, tears — accessories, held props,
+build notes), and a new state at every pane where the manuscript CHANGES the
+look. Every state after a character's first must carry a `cite`: the line,
+character span or quote that causes the change; the plugin refuses one
+without. Then `sbr_look_commit`. Only the environment builder and the
+orchestrator may write it; reviewers read it (`sbr_look_get`).
+
+- Write mode: `sbr_draw_start` is refused until a timeline is committed when
+  the shot plan has any cast. Every artist pane brief and redraw brief carries
+  the look in force for each cast member.
+- Review mode: `sbr_phase review` is refused until a timeline is committed
+  when the committed environment has characters and the references hold
+  character sheets (no characters or no sheets: allowed).
+- The character reviewer's brief lists the state in force per pane in scope:
+  anything that differs from it without a cited change is a finding that
+  cites the state.
+
+## Build and Height
+
+The character reviewer also checks build, height and proportions
+(head-to-body ratio, limb length, shoulder width) against the reference sheet
+(the authority) and the relative height of characters sharing a pane against
+the model's character heights. For a pane with two or more characters it
+reports `heights` (per character id, the drawn head top and feet as 0–1
+fractions of the pane height) in its `panes` rows; the engine compares their
+ratio with the camera's projection and files a MAJOR computed
+`height_mismatch` (role `character`) when it is more than 12 % off.
+
+## Reference Libraries for Later Chapters
+
+When the owner asks, export a run's references with
+`sbr_export({ run_id, name })` (or the run page's Export button): cast, heights,
+the final look and full timeline per character, the first accepted pane per
+look, reference sheets, style notes and the latest environment model (set
+states at their final values). The plugin cannot write files: it keeps the
+library itself and answers with `path`
+(`.storyboards/library/<name>/library.json`) and `json`; the orchestrator
+writes that json to that path with `write_file`. A later chapter's run starts
+with `sbr_start({ …, inherit: "<name>" })` (New run form: Inherit library):
+the cast and heights, each character's final look at pane 0 (cite
+"inherited from <name>"), the environment as draft r1 and the references are
+seeded. The library is checked strictly; an unknown name is refused.
+
 ## Reviews
 
 - **Round 1** (`full`): `sbr_phase({ phase: "review" })` freezes the storyboard
@@ -310,6 +359,41 @@ reopened and its regression count goes up.
 - **Only the user waives, and only a `MINOR`** — on the Storyboards page, with a
   note. A waived entry cannot be reopened by a session. Put every
   `needs-decision` entry and every proposed waiver to the user with `ask_user`.
+
+## Issue Sweep
+
+Every reviewer except the cold reader sweeps each finding: after
+`sbr_finding` on pane N, its answer lists panes N-3…N-1 and N+1…N+3 (inside
+the run, even outside the review's scope). Look at each one and answer it with
+`sbr_sweep({ review_id, finding_id, pane, same, note, box })`. `same: true`
+records a linked finding on that pane (message prefixed with the origin's
+ledger id) and extends that side three panes past the hit; a side ends after
+three clean panes past its last hit or at the run's edge. `sbr_pane_done`
+does not answer a sweep, and `sbr_report` is refused until every swept pane
+is answered. A reviewer that still owes sweep panes is not done — also after
+its report, for a finding filed later — so its review stays running until it
+answers them or the watchdog fails it; the watchdog's nudge names the owed
+panes.
+
+## The Fix Desk
+
+The plugin opens one fix desk session per review round once the findings
+reviewer's turn ends with EVERY open entry that review found set with
+`sbr_ledger_update` (open, needs-decision, resolved-by-evidence or fixed);
+you can start it earlier with `sbr_fix_desk_start({ run_id })`. It runs
+on `settings.fix_model` (a codex: or grok: model) or, in write mode, the
+artist model; review mode without `fix_model` skips it with an activity note.
+Every finding whose entry is still `open`, with a box and a severity in
+`settings.fix_severities` (default all three), becomes part of ONE ticket per
+pane — never a resolved-by-evidence, needs-decision, waived or fixed one;
+`RESTAGE:` findings
+are left to `sbr_redraw`. The desk paints an edited pane, composites only the
+padded boxes onto the original and proposes it (`sbr_fix_proposed`), or sends
+contradicting asks to the owner (`sbr_fix_conflict` → needs-decision). The
+owner accepts or rejects each proposal on the page; you may accept with
+`sbr_fix_accept({ ticket_id })`. Accepted fixes become one storyboard
+revision and one change per batch window, re-reviewed ± 1 like any change. A
+rejected fix leaves its findings open: fix them yourself.
 
 ## Changes and Re-Review
 

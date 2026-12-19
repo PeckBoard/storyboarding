@@ -37,6 +37,8 @@ import {
 import { type Review, type RoleState, type RoleStatus, type Run, LIMITS, isLive, roleName } from "./types";
 import { errMsg } from "./verdict";
 import { artistBusy, artistNextMessage, artistPending } from "./writeTools";
+import { fixDeskBusy, fixDeskEnded, maybeAutoFixDesk } from "./fixdesk";
+import { owedText, sweepsOwed } from "./sweep";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -76,6 +78,8 @@ export function orchestratorHasWork(run: Run, reviews: Review[]): boolean {
   if (!isLive(run)) return false;
   if (reviews.some((r) => r.status === "batching" || r.status === "running")) return false;
   if (artistBusy(run)) return false;
+  // The fix desk is painting: its proposals are the next move.
+  if (fixDeskBusy(run)) return false;
   return true;
 }
 
@@ -95,6 +99,7 @@ export function onAgentEnded(payload: any): Record<string, unknown> {
 
   if (entry.role === "orchestrator") return orchestratorEnded(fresh, sid, payload);
   if (entry.role === "artist") return artistEnded(fresh, sid, payload);
+  if (entry.role === "fix_desk") return fixDeskEnded(fresh, sid, entry.review_id, howEnded(payload));
   if (entry.review_id && entry.role !== "environment_builder" && entry.role !== "findings_reviewer") {
     return reviewerEnded(fresh, sid, entry.review_id, entry.role, payload);
   }
@@ -248,7 +253,11 @@ function reviewerEnded(
     finishReviewIfDone(run, review);
     return { ok: true, finished: role.status };
   }
-  if (role.reports >= 1) {
+  // A role that still owes issue-sweep panes is unfinished even after its
+  // report (settleRole kept it live): it is nudged with what it owes, and
+  // fails like any other unfinished role.
+  const owedSweeps = sweepsOwed(run, review, roleId);
+  if (role.reports >= 1 && !owedSweeps.length) {
     const missing = finishWithReport(review, role);
     putReview(review);
     if (missing.length) {
@@ -262,8 +271,12 @@ function reviewerEnded(
     finishReviewIfDone(run, review);
     return { ok: true, finished: role.status, unchecked: missing };
   }
-
   const missingPanes = paneLabelsOf(run, review, panesWithoutResult(review, role));
+  const missing = {
+    panes: missingPanes,
+    reported: role.reports >= 1,
+    sweeps: owedSweeps.length ? owedText(owedSweeps) : undefined,
+  };
   if (progressed) {
     role.idle_ends = 0;
     role.nudges = (Number(role.nudges) || 0) + 1;
@@ -277,7 +290,7 @@ function reviewerEnded(
       finishReviewIfDone(run, review);
       return { ok: true, failed: true };
     }
-    return nudgeRole(run, review, role, how, { panes: missingPanes, progressed: true });
+    return nudgeRole(run, review, role, how, { ...missing, progressed: true });
   }
 
   role.idle_ends = (Number(role.idle_ends) || 0) + 1;
@@ -293,7 +306,13 @@ function reviewerEnded(
     finishReviewIfDone(run, review);
     return { ok: true, failed: true };
   }
-  return nudgeRole(run, review, role, how, role.briefed_at ? { panes: missingPanes, progressed: false } : undefined);
+  return nudgeRole(
+    run,
+    review,
+    role,
+    how,
+    role.briefed_at || missing.sweeps ? { ...missing, progressed: false } : undefined,
+  );
 }
 
 function paneLabelsOf(run: Run, review: Review, indexes: number[]): string[] {
@@ -306,7 +325,7 @@ function nudgeRole(
   review: Review,
   role: RoleState,
   how: string,
-  missing?: { panes: string[]; progressed: boolean },
+  missing?: { panes: string[]; progressed: boolean; reported?: boolean; sweeps?: string },
 ): Record<string, unknown> {
   role.activity = missing?.progressed
     ? "Nudged: its turn ended before its part was finished"
@@ -351,6 +370,8 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
   }
   if (progressed) {
     putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    // The findings reviewer has set the ledger: the fix desk can start.
+    if (roleId === "findings_reviewer") maybeAutoFixDesk(getRun(run.id) ?? run);
     return { ok: true, progress: true };
   }
   const idle = (Number(entry.idle_ends) || 0) + 1;

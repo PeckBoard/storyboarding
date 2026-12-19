@@ -235,6 +235,19 @@ export const ROLE_SCHEMAS: Record<ReviewerRole, RoleSchema> = {
           of: { character: { kind: "string", max: 120, req: true }, box: { kind: "box" }, note: { kind: "string", max: TEXT } },
           limit: 200,
         },
+        /// Where each character's head top and feet are DRAWN, as 0–1
+        /// fractions of the pane height, by model id. The engine compares the
+        /// ratio between two characters with the one the camera projects
+        /// (`height_mismatch`).
+        heights: {
+          kind: "rows",
+          of: {
+            character: { kind: "string", max: LIMITS.envId, req: true },
+            top: { kind: "number", min: 0, max: 1, req: true },
+            bottom: { kind: "number", min: 0, max: 1, req: true },
+          },
+          limit: LIMITS.characters,
+        },
       },
     },
     states: {

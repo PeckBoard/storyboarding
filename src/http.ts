@@ -11,6 +11,8 @@ import { envDetail, imageChunk, pageState, reviewFindings, runDetail, runSummary
 import { cancelRun, startRun } from "./runs";
 import { adjustPaneBoxes, recordUserChange, waiveFinding } from "./userActions";
 import { folderFiles, scopeFolder } from "./files";
+import { exportFromPage } from "./library";
+import { fixAcceptRoute, fixRejectRoute } from "./fixdesk";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -94,6 +96,12 @@ const ROUTES: Record<string, Handler> = {
   // A waiver is the owner's alone, and only for a MINOR finding: that is why
   // it is a page route and not an MCP tool (PLAN.md, Closing).
   [`POST ${API}/waive`]: (body, _q, payload) => waiveFinding(body ?? {}, userOf(payload)),
+  // Export the run's references as a library for later chapters (library.ts):
+  // kept in the plugin store; the answer carries the JSON and the file path.
+  [`POST ${API}/export`]: (body, _q, payload) => exportFromPage(body ?? {}, userOf(payload)),
+  // The owner's decision on a fix desk proposal (fixdesk.ts).
+  [`POST ${API}/fix/accept`]: (body, _q, payload) => fixAcceptRoute(body ?? {}, userOf(payload)),
+  [`POST ${API}/fix/reject`]: (body, _q, payload) => fixRejectRoute(body ?? {}, userOf(payload)),
   [`POST ${API}/cancel`]: (body) => {
     cancelRun(body?.id, "the owner");
     return { ok: true };

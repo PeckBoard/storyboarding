@@ -7,6 +7,10 @@ import { RUN_TOOLS } from "./tools";
 import { SESSION_TOOLS } from "./sessionTools";
 import { ENV_TOOLS } from "./envTools";
 import { WRITE_TOOLS } from "./writeTools";
+import { LOOK_TOOLS } from "./looks";
+import { LIBRARY_TOOLS } from "./library";
+import { FIXDESK_TOOLS } from "./fixdesk";
+import { SWEEP_TOOLS } from "./sweep";
 import { onAgentEnded } from "./watchdog";
 
 /// The agent-facing tools, keyed by the name declared in the manifest. Each
@@ -20,6 +24,10 @@ export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
   ...SESSION_TOOLS,
   ...ENV_TOOLS,
   ...WRITE_TOOLS,
+  ...LOOK_TOOLS,
+  ...LIBRARY_TOOLS,
+  ...FIXDESK_TOOLS,
+  ...SWEEP_TOOLS,
 };
 
 export function dispatch(hook: string, payload: any): string {

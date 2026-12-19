@@ -123,6 +123,20 @@ export function drawnOf(runId: string, reviewId: string): Record<string, GeoDraw
       side: typeof r.side === "string" ? r.side : null,
     };
   }
+  // The character reviewer's drawn head-top / feet positions (`heights`), for
+  // the height-ratio check.
+  const character = getReport(runId, reviewId, "character")?.data;
+  for (const r of rows(character)) {
+    if (!Number.isInteger(r.pane) || !Array.isArray(r.heights)) continue;
+    const k = String(r.pane);
+    const heights: Record<string, { top: number; bottom: number }> = {};
+    for (const h of r.heights) {
+      if (h && typeof h.character === "string" && typeof h.top === "number" && typeof h.bottom === "number") {
+        heights[h.character] = { top: h.top, bottom: h.bottom };
+      }
+    }
+    out[k] = { ...(out[k] ?? {}), heights };
+  }
   return out;
 }
 
@@ -183,6 +197,7 @@ const ROLE_FACTS: Record<string, (f: GeoFact) => boolean> = {
     f.check === "drawn_side" ||
     f.check === "lens_contact" ||
     f.check === "frontal_run",
+  character: (f) => f.check === "height_mismatch",
 };
 
 export function rolesWithGeo(): string[] {

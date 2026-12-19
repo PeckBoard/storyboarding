@@ -9,6 +9,7 @@ import { tick } from "../src/flow";
 import { getDrawing, getPanes, getRun, getSessionIndex, listChanges, putDrawing, putEnv, putReview, putRun } from "../src/store";
 import { LIMITS, emptyEnv } from "../src/types";
 import { PNG_1X1, runHost, setHandlers } from "./fakeHost";
+import { commitLooks } from "./looksSeed";
 import { USER, call, err, ok, review, reviews, run } from "./seed";
 
 const API = "/api/plugin-ui/storyboarding";
@@ -86,6 +87,7 @@ function seedPlanned(ids = ["S1-01", "S1-02"]): { host: Host; runId: string; ids
     positions: { "0": { mara: { x: 1, y: 2, facingDeg: 90 } } },
     cameras: { "0": { x: 0, y: 0, z: 1.6, yawDeg: 0, pitchDeg: 0, fovDeg: 50, aspect: 1.78 } },
   });
+  commitLooks(runId);
   for (const id of ids) host.files[`${work(runId)}/panes/${id}.png`] = png(id);
   return { host, runId, ids };
 }
@@ -730,6 +732,7 @@ describe("the artist's style rules and on-model references", () => {
     const r = getRun(runId)!;
     r.env_rev = 1;
     putRun(r);
+    commitLooks(runId);
     for (const id of ids) host.files[`${work(runId)}/panes/${id}.png`] = png(id);
     ok("sbr_draw_start", { run_id: runId });
     // Pane 1 shows nobody; pane 2 shows Mara first: only her sheet.

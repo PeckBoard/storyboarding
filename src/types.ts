@@ -29,6 +29,8 @@ export const ROLES = [
   "environment_builder",
   "findings_reviewer",
   "artist",
+  /// The fix desk (docs/WRITER.md, Fix Desk): paints area-only fix images.
+  "fix_desk",
 ] as const;
 
 export type Role = (typeof ROLES)[number];
@@ -55,6 +57,7 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   environment_builder: { name: "Environment builder", initials: "EB", colour: "#8be3ff" },
   findings_reviewer: { name: "Findings reviewer", initials: "FR", colour: "#c0c6d4" },
   artist: { name: "Artist", initials: "AR", colour: "#ffb86b" },
+  fix_desk: { name: "Fix desk", initials: "FX", colour: "#ffa3a3" },
 };
 
 export function roleName(role: string): string {
@@ -295,6 +298,11 @@ export interface RunSettings {
   roles: ReviewerRole[];
   /// Reviewer role → model id. Every enabled role has an entry.
   models: Record<string, string>;
+  /// Review mode's fix desk model (a codex: or grok: model); absent = no fix
+  /// desk in review mode. Write mode uses the artist model.
+  fix_model?: string;
+  /// Severities the fix desk paints fixes for; absent = all three.
+  fix_severities?: Severity[];
 }
 
 /// `runs/<run>`.
@@ -369,6 +377,11 @@ export interface Run {
   drawn?: number;
   /// Write mode: the image converter the orchestrator found (sbr_draw_start).
   converter?: Converter | null;
+  /// Committed revisions of the character look timeline (`looks/<run>`, looks.ts).
+  looks_rev?: number;
+  /// The reference library the run inherited its cast, looks and environment
+  /// from (`sbr_start` inherit, library.ts).
+  inherited_from?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -556,6 +569,10 @@ export interface RoleState {
   /// Nudges sent after a turn that made progress but left the role
   /// unfinished with no report (LIMITS.roleNudges caps them).
   nudges?: number;
+  /// Issue sweep panes this role still owes (docs/WRITER.md, Issue Sweep),
+  /// kept in step by sweep.ts. While it is above 0 the role is not finished:
+  /// it holds its review open until it answers them or the watchdog fails it.
+  sweep_owed?: number;
   briefed_at: string | null;
   finished_at: string | null;
 }
@@ -585,6 +602,10 @@ export interface Review {
   tally: { fixed: number; still: number; new: number };
   /// The review that superseded this one.
   superseded_by: string | null;
+  /// Ledger ids `sbr_ledger_update` has set since this review finished (the
+  /// findings reviewer's triage). The fix desk starts by itself only once
+  /// every still-open entry this review found is in it (fixdesk.ts).
+  triaged?: string[];
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -615,6 +636,9 @@ export interface Finding {
   /// (`line_180:2:mara|ilo`), so the same fact is never recorded twice in one
   /// review. Null for a reviewer's own finding.
   computed_id?: string | null;
+  /// Issue sweep (docs/WRITER.md): the ledger id of the finding whose sweep
+  /// found this one on a neighbouring pane.
+  sweep_of?: string | null;
   /// Change and final reviews: `new` or `still` against the ledger.
   kind: FindingKind | null;
   created_at: string;

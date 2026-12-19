@@ -9,6 +9,7 @@
 
 import { listProjectFiles, requireFolder, type ProjectFile } from "./host";
 import { DOC_BUDGET_BYTES, docBytes, getDoc, nowIso, putDoc } from "./store";
+import { folderLibraries } from "./library";
 
 export const FILES = "files";
 
@@ -18,6 +19,7 @@ const SKIP = /(^|\/)(\.[^/]*|node_modules|target|dist|build|out|__pycache__|venv
 const IMAGE = /\.(png|jpe?g|webp|gif)$/i;
 const PDF = /\.pdf$/i;
 const TEXT = /\.(md|markdown|txt|fountain|fdx|rtf|docx?|odt|html?)$/i;
+const LIBRARY_FILE = /^\.storyboards\/library\/[^/]+\/library\.json$/;
 
 /// At most this many files go into one index.
 export const MAX_INDEXED = 4000;
@@ -42,6 +44,9 @@ export interface FileIndex {
   dirs: IndexedDir[];
   truncated: boolean;
   indexed_at: string;
+  /// Reference library files (`.storyboards/library/<name>/library.json`),
+  /// listed although `.storyboards` is a hidden directory (library.ts).
+  libraries?: string[];
 }
 
 function kindOf(path: string): FileKind | null {
@@ -55,9 +60,14 @@ function kindOf(path: string): FileKind | null {
 export function buildIndex(folderId: string, listing: { files: ProjectFile[]; truncated: boolean }, at: string): FileIndex {
   let truncated = listing.truncated;
   const files: IndexedFile[] = [];
+  const libraries: string[] = [];
   const dirs = new Map<string, number>();
   for (const f of listing.files) {
     const path = typeof f?.path === "string" ? f.path.replace(/\\/g, "/") : "";
+    if (LIBRARY_FILE.test(path)) {
+      if (libraries.length < 200) libraries.push(path);
+      continue;
+    }
     if (!path || SKIP.test(path)) continue;
     const kind = kindOf(path);
     if (!kind) continue;
@@ -79,6 +89,7 @@ export function buildIndex(folderId: string, listing: { files: ProjectFile[]; tr
     dirs: [...dirs.entries()].map(([path, images]) => ({ path, images })).sort((a, b) => a.path.localeCompare(b.path)),
     truncated,
     indexed_at: at,
+    libraries: libraries.sort(),
   };
   // Keep the document under the store budget: drop images first (a source is
   // picked by its directory, references are usually few), then anything.
@@ -105,6 +116,9 @@ export interface FolderFiles extends Partial<FileIndex> {
   live: boolean;
   /// What to do when there is no list.
   hint: string;
+  /// The reference libraries a new run may inherit (exported here, or found
+  /// in the listing): the New run form's Inherit dropdown.
+  library_options?: { name: string; path: string; kept: boolean }[];
 }
 
 /// `GET files?folder=`.
@@ -113,12 +127,14 @@ export function folderFiles(folderId: unknown, payload: any): FolderFiles {
   if (scopeFolder(payload) === folder.id) {
     const index = buildIndex(folder.id, listProjectFiles(), nowIso());
     putDoc(FILES, folder.id, index);
-    return { ...index, available: true, live: true, hint: "" };
+    return { ...index, available: true, live: true, hint: "", library_options: folderLibraries(folder.id, index.libraries) };
   }
   const kept = getDoc(FILES, folder.id) as FileIndex | null;
   const hint =
     `Open Storyboards from Folders → ${folder.name} to list its files ` +
     "(a page opened there may read the folder; the sidebar page may not).";
-  if (kept && Array.isArray(kept.files)) return { ...kept, available: true, live: false, hint };
-  return { folder_id: folder.id, available: false, live: false, hint };
+  if (kept && Array.isArray(kept.files)) {
+    return { ...kept, available: true, live: false, hint, library_options: folderLibraries(folder.id, kept.libraries ?? []) };
+  }
+  return { folder_id: folder.id, available: false, live: false, hint, library_options: folderLibraries(folder.id) };
 }

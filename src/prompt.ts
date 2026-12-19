@@ -72,6 +72,24 @@ function sourceLabel(run: Run): string {
   if (!s) return "(none)";
   return s.kind === "url" ? s.url : s.path;
 }
+/// The look-timeline step of the environment builder (both modes; looks.ts),
+/// plus the inherited library, when the run has one.
+function lookStepLines(run: Run, after: string): string[] {
+  return [
+    "   LOOKS. Once the model is committed, tell the same environment builder to build the",
+    `   character look timeline from the ${after}: per character, sbr_look_upsert({ run_id, character,`,
+    "   state }) with their look from pane 0 (clothing layers, fastenings and colours, hair, face,",
+    "   cosmetics, damage, accessories, held props, build notes), and a new state at every pane where",
+    "   the manuscript CHANGES the look, each with a `cite` (the line, character span or quote that",
+    "   causes it; a change without one is refused); then sbr_look_commit. Reviewers only read it.",
+    ...(run.inherited_from
+      ? [
+          `   This run inherited library "${run.inherited_from}": the environment draft and each character's`,
+          "   look at pane 0 are already seeded from it. Extend them for this chapter, then commit both.",
+        ]
+      : []),
+  ];
+}
 
 /// How to turn the run's source into plain text, by kind and extension.
 function ingestLines(run: Run): string[] {
@@ -114,6 +132,7 @@ function writeSystemPrompt(run: Run, caps: Caps): string {
         "   that matches the planned shot size and keeps the 180° line. It is not a reviewer. The",
         "   inventory reviewer must never be the session that built or edited the environment",
         "   revision it audits, so never reuse it. Wait for it to commit (env revision ≥ 1).",
+        ...lookStepLines(run, "shot plan"),
       ]
     : [
         "3. ENVIRONMENT. The environment tools (sbr_env_*) are not installed in this build, and drawing",
@@ -215,6 +234,7 @@ export function systemPrompt(run: Run, caps: Caps): string {
         "   run settings) and tell it to call sbr_env_get({ run_id }) and build the model with",
         "   sbr_env_upsert / sbr_env_commit. It is not a reviewer. The inventory reviewer must never be",
         "   the session that built or edited the environment revision it audits, so never reuse it.",
+        ...lookStepLines(run, "registered panes"),
       ]
     : [
         "2. ENVIRONMENT. The environment tools (sbr_env_*) are not installed in this build, so there is",
@@ -295,6 +315,8 @@ function closeStepLines(): string[] {
     "   pending, the plugin starts the final review over every pane by itself and tells you to spawn",
     "   its reviewers. The run closes when every enabled reviewer reports clear in it. You never set",
     "   the status: the plugin derives it from the tool calls it accepted.",
+    "8. EXPORT (only when the owner asks, for later chapters): sbr_export({ run_id, name }) answers with a",
+    "   `path` and a `json`; write that json to that path with write_file, exactly as given.",
   ];
 }
 
@@ -360,22 +382,30 @@ function writeNudgeWhere(run: WriterRun): string {
 export function roleNudgeMessage(
   review: Review,
   role: string,
-  missing?: { panes: string[]; progressed: boolean },
+  missing?: { panes: string[]; progressed: boolean; reported?: boolean; sweeps?: string },
 ): string {
+  const report = missing?.reported ? "" : "; and no sbr_report yet";
   const left = missing?.panes.length
-    ? ` Still without a result: ${missing.panes.join(", ")}; and no sbr_report yet.`
-    : missing
+    ? ` Still without a result: ${missing.panes.join(", ")}${report}.`
+    : missing && !missing.reported
       ? " Every pane in scope has a result, but there is no sbr_report yet."
       : "";
+  // Issue-sweep panes still owed hold the review open, report or not.
+  const sweep = missing?.sweeps
+    ? ` Your issue sweep still owes: ${missing.sweeps}. Answer each with ` +
+      `sbr_sweep({ review_id: "${review.id}", finding_id, pane, same }).`
+    : "";
   const opening = missing?.progressed
-    ? `Storyboarding review ${review.id}: your turn ended before your part was finished.${left} `
+    ? `Storyboarding review ${review.id}: your turn ended before your part was finished.${left}${sweep} `
     : `Storyboarding review ${review.id}: your last turn ended without calling any sbr_* tool ` +
-      `(looking at a pane with sbr_pane_image does not count).${left} `;
+      `(looking at a pane with sbr_pane_image does not count).${left}${sweep} `;
   return (
     opening +
-    `Call sbr_brief({ review_id: "${review.id}", role: "${role}" }) if you have not yet, then check ` +
-    "each pane in scope (sbr_pane_start / sbr_pane_done), report what you find with sbr_finding, " +
-    "and finish with sbr_report. " +
+    (missing?.reported
+      ? ""
+      : `Call sbr_brief({ review_id: "${review.id}", role: "${role}" }) if you have not yet, then check ` +
+        "each pane in scope (sbr_pane_start / sbr_pane_done), report what you find with sbr_finding, " +
+        "and finish with sbr_report. ") +
     (missing?.progressed
       ? "Ending turns without finishing ends your part of this review."
       : "Another silent turn ends your part of this review.")
@@ -442,8 +472,13 @@ export function findingsReviewerMessage(run: Run, review: Review, findings: numb
     "  you, so you can look at panes with sbr_pane_image, and it gives your instructions. Then do",
     "  exactly what it says.",
     "",
-    "Then end your turn and wait. Fix what the findings reviewer leaves open, and record every fix",
-    "with sbr_submit_change.",
+    "Then end your turn and wait. Once the findings reviewer has set EVERY open entry this review",
+    "found (sbr_ledger_update) and ended its turn, the plugin opens a FIX DESK session that paints",
+    "area-only fix images for the entries still open with a box (never resolved-by-evidence,",
+    "needs-decision, waived or fixed ones; RESTAGE: findings are left to sbr_redraw / your own fixes).",
+    "You can also start it yourself with sbr_fix_desk_start({ run_id }) without waiting for the triage,",
+    "and accept a proposed fix with sbr_fix_accept({ ticket_id }) (the owner can accept or reject on",
+    "the page). Fix what is left open, and record every fix with sbr_submit_change.",
   ].join("\n");
 }
 
@@ -457,9 +492,11 @@ export function findingsReviewerInstructions(run: Run, review: Review, write: bo
     "  no file tool can read an image — and read the manuscript and the reference text files with",
     "  your own file tools. Verify each finding against both. Reconcile findings that describe the",
     "  same problem.",
-    "- Set each ledger entry with sbr_ledger_update({ run_id, ledger_id, status, note }):",
-    "  needs-decision when only the owner can settle it, resolved-by-evidence when the drawing proves",
-    "  the finding wrong, fixed only when you can see the fix.",
+    "- Set EVERY ledger entry with sbr_ledger_update({ run_id, ledger_id, status, note }) — open when",
+    "  the finding is real and still to be fixed, needs-decision when only the owner can settle it,",
+    "  resolved-by-evidence when the drawing proves the finding wrong, fixed only when you can see the",
+    "  fix. The fix desk waits until every open entry of this review is set, then paints fixes for the",
+    "  ones still open.",
     `- Add the cold-read comparison rows with sbr_report({ review_id: "${review.id}", role: "cold_read",`,
     "  data: { comparison: [...] } }).",
     ...(write
@@ -523,6 +560,12 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "appearance: face, build, costume, patches, damage, carried items.",
     "A state that appears or disappears with no cause is a finding. Report the reference rows, the",
     "character boxes per pane and the state rows (label, valuesByPane).",
+    "Check BUILD and HEIGHT too: overall build, height, proportions (head-to-body ratio, limb length,",
+    "shoulder width) against the reference sheet, and the relative height of characters sharing a",
+    "pane against the environment model's character heights. The reference sheets are the authority.",
+    "For every pane with two or more characters, report `heights` in its panes row: per character",
+    "(model id) the drawn head top and feet as 0–1 fractions of the pane height; the engine compares",
+    "their ratio with the camera's projection and files `height_mismatch` when it is over 12% off.",
   ],
   environment: [
     "Check set geography, fixtures and set states against the PREVIOUS pane in the same room:",
@@ -570,6 +613,19 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
   ],
 };
 
+/// The issue sweep (docs/WRITER.md, Issue Sweep): every reviewer but the cold
+/// reader checks a finding's neighbours for the same problem.
+export const SWEEP_LINES: string[] = [
+  "- SWEEP every finding: the same problem usually repeats on the panes around it. After",
+  "  sbr_finding on pane N, its answer lists the panes to sweep (N-3…N-1 and N+1…N+3, inside the run,",
+  "  even outside your scope). LOOK at each and answer it with sbr_sweep({ review_id, finding_id, pane,",
+  "  same, note }) — same: true when it shows the SAME problem (the plugin records it as a linked",
+  "  finding on that pane, so do not file it again), false when it does not. Each hit extends that",
+  "  direction by three more panes; a direction ends after three clean panes past its last hit or",
+  "  at the run's edge. sbr_pane_done does not answer a sweep, and sbr_report is refused while a",
+  "  sweep still owes panes.",
+];
+
 /// The standing instructions every reviewer gets, after its role brief.
 /// `showLedger` is false for a reviewer's first report of a change review and
 /// always false for `cold_read` (PLAN.md, MCP Tools).
@@ -600,6 +656,7 @@ export function reviewerInstructions(
     "  severity BLOCKER (the storyboard cannot be drawn on), MAJOR (it must change), MINOR (it should).",
     "  `box` is the rectangle on the pane in 0–1 coordinates, so the page can point at it.",
     "- One finding per problem, in your own words, with the evidence you saw and the fix you propose.",
+    ...(role === "cold_read" ? [] : SWEEP_LINES),
     "- Finish with sbr_report (the shape is below). Your status is derived from these calls: you are",
     "  done when every pane in scope has a result and your report is in.",
   ];
@@ -827,6 +884,7 @@ export function artistPaneBrief(
   prevPaneId: string | null,
   envSummary?: string | null,
   firstDrawn?: Record<string, CastRef>,
+  lookLine?: string | null,
 ): string {
   const onModel = onModelLine(run, pane.cast, firstDrawn);
   return [
@@ -834,6 +892,7 @@ export function artistPaneBrief(
     ...paneRowLines(pane),
     ...(envSummary ? [`- Environment: ${envSummary}`] : []),
     ...(onModel ? [onModel] : []),
+    ...(lookLine ? [lookLine] : []),
     prevPaneId
       ? `- Continuity: LOOK at ${paneImagePath(run, prevPaneId)} (pane ${prevPaneId}) and match it.`
       : "- Continuity: this is the first pane; look at the references first.",
@@ -874,6 +933,7 @@ export function artistRedrawBrief(
   notes: string,
   firstDrawn?: (pane: ShotPaneLike) => Record<string, CastRef>,
   restaged?: { before: ShotPaneLike[]; restage: Record<string, RestageLike> },
+  lookLineOf?: (pane: ShotPaneLike) => string | null,
 ): string {
   return [
     `Redraw ${panes.length} pane${panes.length === 1 ? "" : "s"}: ${panes.map((p) => p.id).join(", ")}.`,
@@ -885,6 +945,7 @@ export function artistRedrawBrief(
     "pane's image and end your turn.",
     ...panes.flatMap((p) => {
       const onModel = onModelLine(run, p.cast, firstDrawn?.(p));
+      const look = lookLineOf?.(p) ?? null;
       const r = restaged?.restage[p.id];
       const restage = r ? restageLines(restaged!.before.find((b) => b.id === p.id), r) : [];
       return [
@@ -893,6 +954,7 @@ export function artistRedrawBrief(
         ...restage,
         ...paneRowLines(p),
         ...(onModel ? [onModel] : []),
+        ...(look ? [look] : []),
         ...convertLines(run, p.id),
       ];
     }),
