@@ -22,6 +22,7 @@ import { FIXDESK_TOOL_SCHEMAS } from "../src/fixdesk";
 import { SWEEP_TOOL_SCHEMAS } from "../src/sweep";
 import { LOOK_TOOL_SCHEMAS } from "../src/looks";
 import { LIBRARY_TOOL_SCHEMAS } from "../src/library";
+import { THREAD_TOOL_SCHEMAS } from "../src/threads";
 import { REVIEWER_ROLES } from "../src/types";
 import { HOST_FUNCTIONS } from "./fakeHost";
 
@@ -43,6 +44,7 @@ function codeTools(): {
     ...SWEEP_TOOL_SCHEMAS,
     ...LOOK_TOOL_SCHEMAS,
     ...LIBRARY_TOOL_SCHEMAS,
+    ...THREAD_TOOL_SCHEMAS,
   ].map((t: any) => {
     expect(
       Object.keys(t).sort(),
@@ -106,7 +108,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.4.0");
+    expect(manifest.version).toBe("1.5.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -211,6 +213,10 @@ describe("manifest.json", () => {
       "sbr_look_upsert",
       "sbr_look_commit",
       "sbr_export",
+      "sbr_thread_open",
+      "sbr_thread_post",
+      "sbr_thread_rule",
+      "sbr_thread_get",
     ]);
     for (const t of manifest.mcp_tools) {
       expect(t.input_schema.type).toBe("object");

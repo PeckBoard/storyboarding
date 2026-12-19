@@ -20,6 +20,7 @@ import { renderLens, K } from "./lenses.js";
 import { changeDialog } from "./forms.js";
 import { fixView, ticketFor } from "./fixes.js";
 import { looksView } from "./looks.js";
+import { threadsView } from "./threads.js";
 import {
   ago,
   countSeverity,
@@ -135,12 +136,12 @@ export function createRunView(actions) {
   );
 
   const viewT = h("h2", { testid: "sb-view-title" });
-  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks"].map((v) =>
+  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks", "threads"].map((v) =>
     h("button", { type: "button", "data-v": v, testid: "sb-tab-" + v, onclick: () => {
       ui.view = v;
       ui.sel = null;
       render();
-    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks" }[v]),
+    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads" }[v]),
   );
   const seg = h("div", { class: "seg", role: "tablist" }, segBtns);
   const followBtn = h("button", { class: "tg", type: "button", "aria-label": "Follow live", "aria-pressed": "true", testid: "sb-follow", onclick: () => {
@@ -553,6 +554,7 @@ export function createRunView(actions) {
       viewT.textContent = ctx.info(ui.sel).name + (ui.sel === "artist" ? " · drawing view" : " · reviewer view");
     } else if (ui.view === "plan") stagePlan();
     else if (ui.view === "looks") stageLooks();
+    else if (ui.view === "threads") stageThreads();
     else if (!ctx.panes.length) {
       viewEl.append(empty("No panes yet", noPanesText()));
       viewT.textContent = "Storyboard";
@@ -592,6 +594,15 @@ export function createRunView(actions) {
       const c = ctx.env && ctx.env.characters.find((x) => x.id === id);
       return c ? c.name : id;
     }).join(", ");
+  }
+  // ── issue threads (both modes) ───────────────────────────────────────────────
+  /// The sessions' debates about a fix; the owner decides the ones sent to them.
+  function stageThreads() {
+    const list = (data && data.threads) || [];
+    const waiting = list.filter((t) => t.status === "owner").length;
+    viewT.textContent = "Threads" + (waiting ? ` · ${waiting} for you` : "");
+    const labelOf = (i) => (ctx.byIdx.get(i) && ctx.byIdx.get(i).label) || (ctx.shots[i] && ctx.shots[i].row.id) || `pane ${i + 1}`;
+    viewEl.append(threadsView(list, { info: ctx.info, labelOf, onDecide: (tid, pid) => actions.onThreadDecide(tid, pid) }));
   }
   // ── looks (both modes) ──────────────────────────────────────────────────────────
   /// The character look timeline; a state opens its pane (or, before the

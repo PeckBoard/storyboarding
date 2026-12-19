@@ -41,6 +41,7 @@ describe("the declared routes", () => {
       `POST ${API}/export`,
       `POST ${API}/fix/accept`,
       `POST ${API}/fix/reject`,
+      `POST ${API}/thread/decide`,
       `POST ${API}/cancel`,
     ]);
   });

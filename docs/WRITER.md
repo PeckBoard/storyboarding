@@ -505,9 +505,70 @@ A finding on pane N usually repeats nearby (`src/sweep.ts`).
 - Store: `sweep/<run>:<review>` `{items: [{finding_id, ledger_id, role,
   origin, severity, message, fix, left: {limit, hits}, right, answers}]}`.
 
+## Issue Threads (Both Modes)
+
+Sessions of a run debate a disagreement (environment, placement, object,
+camera, look, art fix) until it is decided what change happens
+(`src/threads.ts`). The orchestrator only reads them.
+
+| Tool | Who | Effect |
+| --- | --- | --- |
+| `sbr_thread_open({ run_id?, ledger_ids?, pane?, topic, question, invite })` | any run session but the orchestrator | topic `environment\|placement\|object\|camera\|look\|art`; at least one ledger id or a pane; `invite` = roles present on the run (`runRoleSessions`: environment_builder, the current else latest review's reviewers, findings_reviewer, newest fix desk, artist); unknown/absent roles and `orchestrator` refused. The opener is a participant. Each invitee is woken (orchestrateSend) with the brief and how to post |
+| `sbr_thread_post({ thread_id, stance, text, evidence, proposal?, proposal_id? })` | active participants (orchestrator refused) | `propose` with a `proposal`; `agree` / `object` with a `proposal_id` |
+| `sbr_thread_rule({ thread_id, proposal_id \| null, reason })` | findings reviewer, not a participant, only a thread sent to it | a proposal → `ruled`; `null` → owner |
+| `sbr_thread_get({ run_id?, thread_id? })` | any run session, orchestrator included | list, or one thread with `apply_instructions` once decided |
+
+- **Proposals** (validated against the env draft, else the committed model):
+  `{kind:"env", patch}` (sbr_env_upsert fields; every id must already exist —
+  rows, walls, `remove` lists and position character ids; then `applyEnvPatch`);
+  `{kind:"placement", pane, character, x, y, facingDeg}`; `{kind:"object",
+  item, …item fields}` (a new item id is allowed, its room must exist);
+  `{kind:"camera", pane, …camera fields}`; `{kind:"look", character, state}`
+  (`state.cite` required, `parseLookState`); `{kind:"art", ledger_ids, text}`.
+  Each is stored with readable diff `lines` (`items CT-1: x 1 → 3`), panes,
+  items and set states.
+- **Rounds.** A round ends when every active participant has posted since the
+  last one ended (`round_posted`). **Decided** when every active participant's
+  latest stance is agree with (or propose of) the same proposal
+  (`consensus`). `THREAD_ROUND_CAP` = 4: after round 4 still split, or with
+  fewer than two active participants, the findings reviewer is messaged to
+  rule; if it is a participant, or there is none, or it rules `null`, the
+  thread goes to the OWNER: linked entries → `needs-decision`, page route
+  `POST thread/decide {id, thread_id, proposal_id | "none"}` (a proposal
+  reopens those entries and applies it; `none` closes the thread).
+- **Silent participants** (watchdog `threadsEnded`, every run session's turn
+  end): a participant that owes the current round a post and did not post in
+  that turn is nudged; the next such turn end drops it from the vote (noted in
+  the thread), then the vote is re-evaluated.
+- **Outcome routing** (no orchestrator step): env/placement/object/camera →
+  the environment builder (`run.env_session_id`) is sent the exact
+  `sbr_env_upsert` + `sbr_env_commit`; look → `sbr_look_upsert` +
+  `sbr_look_commit`. The next commit of that kind records ONE change
+  (`submitChange`, `env_touched` for env, `thread_id` + the thread's
+  `ledger_ids`, panes = proposal panes ∪ thread pane ∪ ledger panes) and the
+  thread becomes `applied` (no panes registered yet → applied, no change).
+  No environment builder → the orchestrator is told to spawn one with a fixed
+  prompt (`sbr_thread_get` → apply). Art, write mode → `redrawLedger` of the
+  open linked entries with `Decided in issue thread <id>: <text>` appended to
+  the notes verbatim; its change carries `thread_id` and marks the thread
+  applied. Art, review mode → queued/briefed fix desk asks of those entries
+  get the decided text as their `fix` (and `buildTickets` uses it later);
+  applied at once.
+- **Status:** open → decided | ruled | owner → applied (or closed: owner chose
+  no change). An open thread or a decided one not applied yet counts as
+  waiting for the orchestrator (`threadsBusy` in `orchestratorHasWork`).
+- **Prompts:** reviewers (not the cold reader) and the findings reviewer get
+  `THREAD_LINES`; the findings reviewer also how to rule; the orchestrator's
+  rules say it reads threads only.
+- **Store:** `threads/<run>` `{ids}`, `threads/<run>:<id>` `Thread`.
+- **Page:** tab "Threads": per thread question, linked entries, participants
+  (dropped marked), proposals as diffs, posts with stance and evidence,
+  status, and Choose / No change buttons when the owner decides.
+
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`
-(Look Timeline) and `run.looks_rev`, `run.inherited_from`.
+(Look Timeline) and `run.looks_rev`, `run.inherited_from`; `threads: Thread[]`
+(Issue Threads).
 
 `run.mode`, `run.source`, `run.artist_model`, `run.artist_session_id`,
 `run.drawn`, and `shot_plan: (ShotPane & { drawn: boolean; image: string |

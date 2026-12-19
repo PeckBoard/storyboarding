@@ -37,6 +37,7 @@ import {
 } from "./store";
 import { type EnvModel, type Review, type Role, type Run, LIMITS, emptyEnv } from "./types";
 import { argsOf, intArg, isObj, onlyKeys, optString, str } from "./validate";
+import { threadsAfterCommit } from "./threads";
 import { callerSessionId } from "./sessionTools";
 
 /// The draft revision number: always one past the last committed one.
@@ -96,7 +97,7 @@ function envCaller(
   return { run: requireRun(run.id), sid, entry, role: entry.role };
 }
 
-function paneCountOf(run: Run): number {
+export function paneCountOf(run: Run): number {
   const registered = Math.max(getPanes(run.id, run.sb_rev).length, Number(run.pane_count) || 0);
   // Write mode: panes are registered only once all are drawn, so the shot plan
   // bounds pane indexes before that.
@@ -351,6 +352,8 @@ export function toolEnvCommit(args: any, context: any): unknown {
     frozen = review;
     if (review.env_rev === rev) wrote += recordComputedFindings(requireRun(fresh.id), review).length;
   }
+  // A decided issue thread this commit applies: ONE change citing it (threads.ts).
+  const applied = threadsAfterCommit(fresh.id, "env");
 
   return {
     env_rev: rev,
@@ -362,6 +365,7 @@ export function toolEnvCommit(args: any, context: any): unknown {
       by_check: byCheck(geo.facts),
     },
     computed_findings: wrote,
+    ...(applied.length ? { threads_applied: applied } : {}),
     live_review:
       frozen && frozen.env_rev !== rev
         ? `${frozen.label} is running against environment r${frozen.env_rev} and keeps it; record a ` +

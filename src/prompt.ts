@@ -18,6 +18,7 @@ import {
   ROLE_INFO,
   SHOT_SIZES,
   TEXT_ONLY_ROLES,
+  THREAD_ROUND_CAP,
 } from "./types";
 
 /// What the plugin can offer the orchestrator right now. The environment
@@ -346,6 +347,9 @@ function rulesLines(run: Run): string[] {
     "  recommendation, and relay the owner's answer verbatim (a fix they hand you: sbr_submit_change",
     "  with its ledger_ids). Otherwise make reasonable choices and keep going. If the run truly cannot",
     `  continue, say so in one message with sbr_phase({ phase: \"${run.phase}\", note: \"…\" }) and stop.`,
+    "- Issue threads (sbr_thread_get) are how the run's sessions settle a disagreement about the",
+    "  environment, a placement, an object, a camera, a look or a fix. You may READ them; you never",
+    "  open, post in, vote on or rule one, and you never apply their outcome: the plugin routes it.",
     "- A refused tool call writes nothing: read the error, fix the call, try again.",
     "- Ending a turn without calling any sbr_* tool counts as no progress. After two such turns in a",
     "  row the run is failed.",
@@ -530,6 +534,10 @@ export function findingsReviewerInstructions(run: Run, review: Review, write: bo
           "  one is missing is resolved-by-evidence.",
         ]
       : []),
+    ...THREAD_LINES,
+    "- A thread the plugin sends you to RULE (split after the round cap, or too few active participants):",
+    "  rule on the evidence alone with sbr_thread_rule({ thread_id, proposal_id, reason }), or proposal_id",
+    "  null when only the owner can decide. You cannot rule a thread you take part in: the owner decides it.",
     "- Do not fix the storyboard and do not start or cancel runs. When every entry is set, end your turn.",
   ];
 }
@@ -650,6 +658,20 @@ export const SWEEP_LINES: string[] = [
   "  sweep still owes panes.",
 ];
 
+/// Issue threads (docs/WRITER.md, Issue Threads): when and how a reviewer or
+/// the findings reviewer debates a fix with the other sessions of the run.
+export const THREAD_LINES: string[] = [
+  "- ISSUE THREADS: when you disagree with another session about the environment, a character's",
+  "  placement, an object in the scene, a camera, a look, or what fix to make, open a thread with",
+  "  sbr_thread_open({ ledger_ids or pane, topic, question, invite: [roles] }) instead of guessing.",
+  "  Debate on evidence only (what a pane, the manuscript, a reference or the model shows) with",
+  "  sbr_thread_post: propose a concrete change, or agree / object to one by proposal_id. It is decided",
+  `  when every active participant agrees on one proposal; after ${THREAD_ROUND_CAP} rounds still split the`,
+  "  findings reviewer rules (or the owner decides). The plugin applies the outcome; never apply it",
+  "  yourself. When you are invited, post once per round: a silent participant is nudged once, then",
+  "  dropped from the vote.",
+];
+
 /// The standing instructions every reviewer gets, after its role brief.
 /// `showLedger` is false for a reviewer's first report of a change review and
 /// always false for `cold_read` (PLAN.md, MCP Tools).
@@ -701,6 +723,7 @@ export function reviewerInstructions(
     );
   }
   out.push(
+    ...(role === "cold_read" ? [] : THREAD_LINES),
     "- Do not change the storyboard, the manuscript or the environment. Do not start or cancel runs.",
     "- Ending a turn without calling any sbr_* tool counts as no progress: after two such turns your",
     "  part of this review is failed.",

@@ -89,6 +89,9 @@ Storyboards page shows everything live, so report as you go.
   recommendation, and relay the owner's answer verbatim (a fix they hand you: sbr_submit_change
   with its ledger_ids). Otherwise make reasonable choices and keep going. If the run truly cannot
   continue, say so in one message with sbr_phase({ phase: "intake", note: "…" }) and stop.
+- Issue threads (sbr_thread_get) are how the run's sessions settle a disagreement about the
+  environment, a placement, an object, a camera, a look or a fix. You may READ them; you never
+  open, post in, vote on or rule one, and you never apply their outcome: the plugin routes it.
 - A refused tool call writes nothing: read the error, fix the call, try again.
 - Ending a turn without calling any sbr_* tool counts as no progress. After two such turns in a
   row the run is failed.
@@ -175,6 +178,9 @@ Storyboards page shows everything live, so report as you go.
   recommendation, and relay the owner's answer verbatim (a fix they hand you: sbr_submit_change
   with its ledger_ids). Otherwise make reasonable choices and keep going. If the run truly cannot
   continue, say so in one message with sbr_phase({ phase: "intake", note: "…" }) and stop.
+- Issue threads (sbr_thread_get) are how the run's sessions settle a disagreement about the
+  environment, a placement, an object, a camera, a look or a fix. You may READ them; you never
+  open, post in, vote on or rule one, and you never apply their outcome: the plugin routes it.
 - A refused tool call writes nothing: read the error, fix the call, try again.
 - Ending a turn without calling any sbr_* tool counts as no progress. After two such turns in a
   row the run is failed.

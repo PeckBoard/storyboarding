@@ -237,7 +237,81 @@ export function airlockFixDesk() {
   };
 }
 
+/// Issue threads (docs/WRITER.md, Issue Threads) for the `threads` moment: one
+/// sent to the owner (split, the findings reviewer took part), one still
+/// debating with a dropped participant, one applied.
+export function airlockThreads() {
+  const t0 = "2026-12-12T10:06:00.000Z";
+  const part = (session_id, role, extra = {}) => ({ session_id, role, active: true, posts: 2, posts_at_end: 2, silent: 0, dropped: null, ...extra });
+  const post = (n, session_id, role, stance, proposal_id, round, text, evidence) => ({ n, session_id, role, stance, text, evidence, proposal_id, round, at: t0 });
+  const base = { run_id: "sb18", round_posted: [], ruling_requested: null, ruling: null, owner_reason: null, apply: null, notes: [], created_at: t0, updated_at: t0 };
+  return [
+    {
+      ...base,
+      id: "T-1",
+      topic: "object",
+      question: "Where does valve HV-03 stand relative to hatch D-2 in S4-02?",
+      ledger_ids: ["SB-F002"],
+      pane: 1,
+      opened_by: { session_id: "sess-geo", role: "geospatial" },
+      participants: [part("sess-geo", "geospatial"), part("sess-fr", "findings_reviewer"), part("sess-env", "environment_builder")],
+      proposals: [
+        { id: "P1", kind: "object", by_role: "geospatial", by_session: "sess-geo", patch: {}, lines: ["items HV-03: x 4.2 → 6.1, y 1.1 → 0.6"], panes: [1], items: ["HV-03"], set_states: [], at: t0 },
+        { id: "P2", kind: "env", by_role: "environment_builder", by_session: "sess-env", patch: {}, lines: ["doors D-2: x1 5 → 3.6, x2 6.2 → 4.8"], panes: [1], items: [], set_states: [], at: t0 },
+      ],
+      posts: [
+        post(1, "sess-geo", "geospatial", "propose", "P1", 1, "Move the valve north of the hatch; the manuscript puts it at Mara's right hand.", "Manuscript p.41: “the valve by her right hand”; S4-02 shows her right hand on the north side."),
+        post(2, "sess-env", "environment_builder", "propose", "P2", 1, "The hatch is drawn too far east; move the door instead.", "Reference sheet AIRLOCK-01 puts D-2 at 3.6–4.8 m."),
+        post(3, "sess-fr", "findings_reviewer", "agree", "P1", 1, "The valve is wrong, not the door.", "S4-03 and S4-05 draw D-2 where the model has it."),
+        post(4, "sess-env", "environment_builder", "object", "P1", 4, "Moving the valve breaks S4-09's sightline.", "S4-09 shows the valve between Ilo and the hatch."),
+      ],
+      round: 4,
+      status: "owner",
+      owner_reason: "still split after 4 rounds; the findings reviewer is a participant, so the owner decides",
+    },
+    {
+      ...base,
+      id: "T-2",
+      topic: "camera",
+      question: "Should the S4-05 camera move off Mara's axis?",
+      ledger_ids: ["SB-F005"],
+      pane: null,
+      opened_by: { session_id: "sess-fr3", role: "framing" },
+      participants: [part("sess-fr3", "framing", { posts: 1, posts_at_end: 1 }), part("sess-sg", "shot_grammar", { posts: 0, posts_at_end: 0 }), part("sess-an", "anatomy", { active: false, posts: 0, posts_at_end: 0, silent: 2, dropped: "silent after a nudge in round 1" })],
+      proposals: [
+        { id: "P1", kind: "camera", by_role: "framing", by_session: "sess-fr3", patch: {}, lines: ["pane 4 camera: x 2 → 3.4, yawDeg 180 → 140"], panes: [4], items: [], set_states: [], at: t0 },
+      ],
+      posts: [post(1, "sess-fr3", "framing", "propose", "P1", 1, "Swing the camera 40° off her facing, over Ilo's shoulder.", "Computed: lens_contact 8° off Mara's facing in S4-05.")],
+      round: 1,
+      round_posted: ["sess-fr3"],
+      status: "open",
+      notes: ["Anatomy dropped from the vote: silent after a nudge (round 1)"],
+    },
+    {
+      ...base,
+      id: "T-3",
+      topic: "placement",
+      question: "Which side of the bench is Ilo on in S4-07?",
+      ledger_ids: ["SB-F007"],
+      pane: 6,
+      opened_by: { session_id: "sess-sg", role: "shot_grammar" },
+      participants: [part("sess-sg", "shot_grammar"), part("sess-geo", "geospatial")],
+      proposals: [{ id: "P1", kind: "placement", by_role: "shot_grammar", by_session: "sess-sg", patch: {}, lines: ["pane 6 · ilo: x 5.1 → 3.2, facingDeg 0 → 90"], panes: [6], items: [], set_states: [], at: t0 }],
+      posts: [
+        post(1, "sess-sg", "shot_grammar", "propose", "P1", 1, "Ilo stays screen-left of the 180° line.", "S4-06 → S4-07 cut flips Ilo to screen right."),
+        post(2, "sess-geo", "geospatial", "agree", "P1", 1, "Agreed; the plan route allows it.", "Route bench → D-3 is clear on the west side."),
+      ],
+      round: 1,
+      status: "applied",
+      decided_proposal_id: "P1",
+      decided_by: "consensus",
+      apply: { kind: "env", to: "sess-env", sent_at: t0, change_id: "ch3", note: "change ch3 recorded" },
+    },
+  ].map((t) => ({ decided_proposal_id: null, decided_by: null, ...t }));
+}
+
 export function airlockRun(at = "change", pick = null) {
+  if (at === "threads") return { ...airlockRun("change", pick), threads: airlockThreads() };
   if (at === "fix") return { ...airlockRun("change", pick), fix_desk: airlockFixDesk() };
   if (String(at).startsWith("write-")) return writeRun(at, pick);
   const all = [...Array(N)].map((_, i) => i);

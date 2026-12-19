@@ -701,6 +701,8 @@ export interface ChangeInput {
   set_states: string[];
   /// The ledger entries the change addresses; recorded, never a status change.
   ledger_ids?: string[];
+  /// The issue thread whose decision the change applies (threads.ts).
+  thread_id?: string;
 }
 
 /// What the environment model contributes to the scope (PLAN.md, Scope when
@@ -755,6 +757,7 @@ export function submitChange(
     items: [...input.items],
     set_states: [...input.set_states],
     ...(input.ledger_ids?.length ? { ledger_ids: [...input.ledger_ids] } : {}),
+    ...(input.thread_id ? { thread_id: input.thread_id } : {}),
     sb_rev: run.sb_rev,
     env_rev: run.env_rev,
     submitted_by: by,

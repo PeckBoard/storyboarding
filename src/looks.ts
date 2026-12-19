@@ -13,6 +13,7 @@
 // committed copy the briefs read. Reviewers only read it.
 
 import { callerOf } from "./sessionTools";
+import { threadsAfterCommit } from "./threads";
 import { tick } from "./flow";
 import {
   appendActivity,
@@ -417,10 +418,13 @@ export function toolLookCommit(args: any, context: any): unknown {
   putRun(after);
   const states = Object.values(doc.draft).reduce((n, s) => n + s.length, 0);
   appendActivity(run.id, `Look timeline r${doc.rev} committed: ${Object.keys(doc.draft).length} characters, ${states} states`, "info");
+  // A decided look thread this commit applies: ONE change citing it (threads.ts).
+  const applied = threadsAfterCommit(run.id, "look");
   return {
     rev: doc.rev,
     characters: Object.keys(doc.draft).length,
     states,
+    ...(applied.length ? { threads_applied: applied } : {}),
     next: "Committed. Pane briefs and the character reviewer now carry the look in force per pane.",
   };
 }

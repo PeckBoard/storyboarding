@@ -171,6 +171,10 @@ const TOOLS = [
   "sbr_draw_start",
   "sbr_pane_drawn",
   "sbr_redraw",
+  "sbr_thread_open",
+  "sbr_thread_post",
+  "sbr_thread_rule",
+  "sbr_thread_get",
 ];
 
 const user = await openSession("sb-mcp-smoke");
@@ -719,7 +723,7 @@ async function writePart() {
   check("write page: one drawn with its image, still drawing", p4.run.drawn === 1 && p4.run.phase === "drawing" && p4.shot_plan[0].drawn === true && !!p4.shot_plan[0].image && p4.shot_plan[1].drawn === false && p4.drawing?.current === "S1-02", JSON.stringify({ drawn: p4.run.drawn, phase: p4.run.phase, sp: p4.shot_plan?.map((p) => [p.id, p.drawn, p.image]) }));
   const d2 = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-02", path: panePath("S1-02") });
   check("write: pane 2 accepted, S1-03 briefed next", d2.accepted === "S1-02" && d2.drawn === 2 && d2.next_pane === "S1-03", JSON.stringify(d2).slice(0, 300));
-  const earlyRedraw = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S1-01"], notes: "too soon" });
+  const earlyRedraw = await tool(orc, "sbr_redraw", { run_id: wid, ledger_ids: ["SB-F001"] });
   check("write: sbr_redraw before round 1 is refused", /a redraw comes after round 1/.test(earlyRedraw.error ?? ""), JSON.stringify(earlyRedraw).slice(0, 300));
   const d3 = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-03", path: panePath("S1-03") });
   check("write: the last pane registers storyboard r1 and starts round 1", d3.accepted === "S1-03" && d3.drawn === 3 && d3.next_pane === null && d3.sb_rev === 1 && !!d3.review_id, JSON.stringify(d3).slice(0, 300));
@@ -732,20 +736,33 @@ async function writePart() {
   check("write page: every shot-plan row is drawn and carries its image", p5.run.drawn === 3 && p5.shot_plan.every((p, i) => p.drawn === true && p.image === p5.panes[i].image), JSON.stringify(p5.shot_plan.map((p) => [p.id, p.drawn, p.image])));
   const img = await api("GET", `${API}/image?sha=${p5.shot_plan[1].image}&n=0`);
   check("write page: a drawn pane's image reads back as PNG", img.mime === "image/png" && img.data.startsWith("iVBORw0"), JSON.stringify({ ...img, data: img.data?.slice(0, 20) }));
-  const brief = await tool(await reviewerSession("dialogue-w", 1), "sbr_brief", { review_id: d3.review_id, role: "dialogue" });
+  const dlg = await reviewerSession("dialogue-w", 1);
+  const brief = await tool(dlg, "sbr_brief", { review_id: d3.review_id, role: "dialogue" });
   check("write review: the round 1 brief carries the drawn panes and the written manuscript", brief.panes?.length === 3 && brief.panes[0].image_path === panePath("S1-01") && brief.run?.manuscript === `${work}/manuscript.md`, JSON.stringify(brief.panes ?? brief).slice(0, 300));
 
+  // Two open findings to work on: a redraw cites ledger ids (1.4.0: never pane_ids or notes).
+  const fileOn = async (pane, message, fix) => {
+    await tool(dlg, "sbr_pane_start", { pane });
+    const f = await tool(dlg, "sbr_finding", { pane, severity: "MAJOR", message, fix });
+    return f.finding?.ledger_id;
+  };
+  const fid = await fileOn(1, "Ilo faces away from the hatch", "Ilo faces the hatch");
+  const fid2 = await fileOn(0, "Mara's glove has six fingers", "five fingers");
+  check("write review: two findings filed with ledger ids", !!fid && !!fid2 && fid !== fid2, JSON.stringify({ fid, fid2 }));
+
   // ── A redraw: one pane, one change ──
-  const badRedraw = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S9-99"], notes: "x" });
-  check("write: a redraw of a pane not in the plan is refused", /is not in the shot plan/.test(badRedraw.error ?? ""), JSON.stringify(badRedraw).slice(0, 300));
-  const artRedraw = await tool(art, "sbr_redraw", { run_id: wid, pane_ids: ["S1-02"], notes: "x" });
+  const oldShape = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S1-02"], notes: "x" });
+  check("write: the old pane_ids/notes shape is refused", /pane_ids is not accepted/.test(oldShape.error ?? ""), JSON.stringify(oldShape).slice(0, 300));
+  const badRedraw = await tool(orc, "sbr_redraw", { run_id: wid, ledger_ids: ["SB-F999"] });
+  check("write: a redraw of an unknown ledger id is refused", /'SB-F999' is not in run/.test(badRedraw.error ?? ""), JSON.stringify(badRedraw).slice(0, 300));
+  const artRedraw = await tool(art, "sbr_redraw", { run_id: wid, ledger_ids: [fid] });
   check("write: the artist cannot ask for a redraw", !!artRedraw.error && !artRedraw.redraw, JSON.stringify(artRedraw).slice(0, 300));
-  const redraw = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S1-02"], notes: "Ilo faces the hatch" });
+  const redraw = await tool(orc, "sbr_redraw", { run_id: wid, ledger_ids: [fid] });
   check("write: sbr_redraw sends one brief for S1-02", same(redraw.redraw, ["S1-02"]), JSON.stringify(redraw).slice(0, 300));
-  const twice = await tool(orc, "sbr_redraw", { run_id: wid, pane_ids: ["S1-01"], notes: "x" });
+  const twice = await tool(orc, "sbr_redraw", { run_id: wid, ledger_ids: [fid2] });
   check("write: a second redraw while one is under way is refused", /a redraw is already under way/.test(twice.error ?? ""), JSON.stringify(twice).slice(0, 300));
   const p6 = await api("GET", `${API}/run?id=${wid}`);
-  check("write page: the redraw is listed as under way", same(p6.drawing?.redraw?.pane_ids, ["S1-02"]) && p6.drawing.redraw.notes === "Ilo faces the hatch", JSON.stringify(p6.drawing).slice(0, 300));
+  check("write page: the redraw is listed as under way with the finding verbatim", same(p6.drawing?.redraw?.pane_ids, ["S1-02"]) && /Ilo faces the hatch/.test(p6.drawing.redraw.notes) && same(p6.drawing.redraw.ledger_ids, [fid]), JSON.stringify(p6.drawing).slice(0, 300));
   const notListed = await tool(art, "sbr_pane_drawn", { run_id: wid, pane_id: "S1-01", path: panePath("S1-01") });
   check("write: a pane outside the redraw is refused", /is not part of the redraw/.test(notListed.error ?? ""), JSON.stringify(notListed).slice(0, 300));
   putPane("S1-02", "S4-04.png", "-v2");
@@ -756,6 +773,23 @@ async function writePart() {
   check("write page: a change review covers the redrawn pane", !!changeRev && changeRev.kind === "change" && changeRev.scope.includes(1) && p7.changes.length === 1 && same(p7.changes[0].panes, [1]) && p7.run.sb_rev === 2, JSON.stringify({ review: changeRev && [changeRev.kind, changeRev.status, changeRev.scope], changes: p7.changes?.map((c) => [c.summary, c.panes]) }).slice(0, 400));
   check("write page: S1-02's image is the new one, the others unchanged", p7.shot_plan[1].image !== p5.shot_plan[1].image && p7.shot_plan[0].image === p5.shot_plan[0].image && p7.drawing?.redraw === null && p7.drawing?.drawn?.["S1-02"]?.path === panePath("S1-02", "-v2"), JSON.stringify({ sp: p7.shot_plan.map((p) => p.image), drawing: p7.drawing }).slice(0, 400));
   check("write page: the superseded round 1 is no longer running", p7.reviews.find((x) => x.id === d3.review_id)?.status !== "running", JSON.stringify(p7.reviews.map((x) => [x.kind, x.status])));
+
+  // ── Issue threads: an art fix debated and decided, then redrawn ──
+  const orcOpen = await tool(orc, "sbr_thread_open", { run_id: wid, ledger_ids: [fid2], topic: "art", question: "How is the glove fixed?", invite: ["artist"] });
+  check("threads: the orchestrator cannot open a thread", /orchestrates, it does not decide/.test(orcOpen.error ?? ""), JSON.stringify(orcOpen).slice(0, 300));
+  const th = await tool(dlg, "sbr_thread_open", { run_id: wid, ledger_ids: [fid2], topic: "art", question: "How is the glove fixed?", invite: ["artist"] });
+  check("threads: a reviewer opens a thread inviting the artist", th.thread_id === "T-1" && same(th.participants, ["dialogue", "artist"]), JSON.stringify(th).slice(0, 300));
+  const decidedText = "Five fingers on Mara's left glove, palm towards the hatch";
+  const pr = await tool(dlg, "sbr_thread_post", { thread_id: th.thread_id, stance: "propose", text: "Repaint the glove", evidence: "S1-01 shows six fingers", proposal: { kind: "art", ledger_ids: [fid2], text: decidedText } });
+  check("threads: a proposal is recorded", pr.proposal_id === "P1" && pr.status === "open", JSON.stringify(pr).slice(0, 300));
+  const orcPost = await tool(orc, "sbr_thread_post", { thread_id: th.thread_id, stance: "agree", text: "x", evidence: "y", proposal_id: "P1" });
+  check("threads: the orchestrator cannot post", /orchestrator cannot/.test(orcPost.error ?? ""), JSON.stringify(orcPost).slice(0, 300));
+  const ag = await tool(art, "sbr_thread_post", { thread_id: th.thread_id, stance: "agree", text: "Agreed", evidence: "The reference sheet shows five", proposal_id: "P1" });
+  check("threads: unanimous agreement decides it", ag.status === "decided" && ag.decided_proposal_id === "P1", JSON.stringify(ag).slice(0, 300));
+  const p8 = await api("GET", `${API}/run?id=${wid}`);
+  check("threads page: GET run carries the thread and the redraw carries the decided text verbatim", p8.threads?.[0]?.status === "decided" && (p8.drawing?.redraw?.notes ?? "").includes(`Decided in issue thread T-1: ${decidedText}`), JSON.stringify({ t: p8.threads?.[0]?.status, redraw: p8.drawing?.redraw }).slice(0, 400));
+  const orcGetT = await tool(orc, "sbr_thread_get", { run_id: wid, thread_id: th.thread_id });
+  check("threads: the orchestrator may read a thread", orcGetT.thread?.id === "T-1", JSON.stringify(orcGetT).slice(0, 200));
 
   // ── Cancel stops the artist too ──
   const cx = await tool(user.token, "sbr_cancel", { id: wid, reason: "smoke test write part done" });

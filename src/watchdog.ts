@@ -39,6 +39,7 @@ import { errMsg } from "./verdict";
 import { artistBusy, artistNextMessage, artistPending } from "./writeTools";
 import { fixDeskBusy, fixDeskEnded, maybeAutoFixDesk } from "./fixdesk";
 import { owedText, sweepsOwed } from "./sweep";
+import { threadsBusy, threadsEnded } from "./threads";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -80,6 +81,8 @@ export function orchestratorHasWork(run: Run, reviews: Review[]): boolean {
   if (artistBusy(run)) return false;
   // The fix desk is painting: its proposals are the next move.
   if (fixDeskBusy(run)) return false;
+  // An issue thread is debating or its decision is being applied.
+  if (threadsBusy(run)) return false;
   return true;
 }
 
@@ -97,6 +100,8 @@ export function onAgentEnded(payload: any): Record<string, unknown> {
   const fresh = getRun(run.id);
   if (!fresh) return { ok: true };
 
+  // A participant of an issue thread that owed a post: nudge once, then drop.
+  threadsEnded(fresh, sid);
   if (entry.role === "orchestrator") return orchestratorEnded(fresh, sid, payload);
   if (entry.role === "artist") return artistEnded(fresh, sid, payload);
   if (entry.role === "fix_desk") return fixDeskEnded(fresh, sid, entry.review_id, howEnded(payload));

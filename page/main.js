@@ -12,6 +12,7 @@
 
 import { CSS } from "./style.js";
 import { LOOKS_CSS } from "./looks.js";
+import { THREADS_CSS } from "./threads.js";
 import { h, icon } from "./dom.js";
 import { createThrottle, isLive, runCount } from "./util.js";
 import { runsList } from "./view.js";
@@ -111,7 +112,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -242,6 +243,13 @@ function runActions() {
     // The owner's decision on a fix desk proposal (fixdesk.ts).
     onFixDecide: async (ticketId, accept, note) => {
       const res = await api("POST", P + (accept ? "/fix/accept" : "/fix/reject"), accept ? { id, ticket_id: ticketId } : { id, ticket_id: ticketId, note: note || "" });
+      throttle.trigger();
+      return res;
+    },
+    // The owner's decision on an issue thread sent to them (threads.ts):
+    // a proposal id, or "none" for no change.
+    onThreadDecide: async (threadId, proposalId) => {
+      const res = await api("POST", P + "/thread/decide", { id, thread_id: threadId, proposal_id: proposalId });
       throttle.trigger();
       return res;
     },

@@ -27,6 +27,7 @@
 //   fixdesk/<run>:<review>   FixRound
 
 import { envScope, submitChange, tick } from "./flow";
+import { decidedArtFix } from "./threads";
 import { autoRedrawRestage } from "./writeTools";
 import { orchestrateCreateSession, orchestrateSend, readFileBase64 } from "./host";
 import { imageSize, contentId } from "./image";
@@ -279,7 +280,8 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
       role: f.role,
       severity: e.severity,
       message: f.message,
-      fix: f.fix,
+      // An issue thread's decided art text replaces the reviewer's fix (threads.ts).
+      fix: decidedArtFix(run.id, f.ledger_id) ?? f.fix,
       box: f.box,
     };
     byPane.set(label, [...(byPane.get(label) ?? []), ask]);

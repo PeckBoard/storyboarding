@@ -1,8 +1,8 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.4.0",
-  "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
+  "version": "1.5.0",
+  "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; sessions debate disputed fixes in issue threads (environment, placement, objects, camera, looks, art) until decided; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator orchestrates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
     "store",
@@ -1521,6 +1521,178 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "sbr_thread_open",
+      "description": "Open an issue thread (any run session except the orchestrator): a debate with other sessions of the run about the environment, a character's placement, an object, a camera, a look or an art fix, until it is decided what change should happen. Name at least one ledger id or a pane, and invite the roles present on the run that must settle it. Decided when every active participant agrees on one proposal; after 4 rounds the findings reviewer rules, or the owner decides. The plugin applies the outcome.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run session)."
+          },
+          "ledger_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ledger entries the thread is about."
+          },
+          "pane": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The pane index the thread is about (when no ledger id)."
+          },
+          "topic": {
+            "type": "string",
+            "enum": [
+              "environment",
+              "placement",
+              "object",
+              "camera",
+              "look",
+              "art"
+            ],
+            "description": "What it is about."
+          },
+          "question": {
+            "type": "string",
+            "description": "The question to settle (max 600 characters)."
+          },
+          "invite": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "environment_builder",
+                "findings_reviewer",
+                "fix_desk",
+                "artist",
+                "dialogue",
+                "anatomy",
+                "character",
+                "environment",
+                "shot_grammar",
+                "coverage",
+                "cold_read",
+                "timing_sound",
+                "geospatial",
+                "framing",
+                "inventory"
+              ]
+            },
+            "description": "Roles present on the run to invite (never the orchestrator)."
+          }
+        },
+        "required": [
+          "topic",
+          "question",
+          "invite"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_thread_post",
+      "description": "Post in an issue thread you take part in (never the orchestrator): propose a concrete change, or agree with / object to a proposal by proposal_id — always with evidence (what a pane, the manuscript, a reference or the model shows). Proposals: { kind: \"env\", patch } (sbr_env_upsert fields, existing ids only), { kind: \"placement\", pane, character, x, y, facingDeg }, { kind: \"object\", item, …item fields }, { kind: \"camera\", pane, x, y, z, yawDeg, pitchDeg, fovDeg, aspect }, { kind: \"look\", character, state } (state.cite required), { kind: \"art\", ledger_ids, text }.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run session)."
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "The thread id (T-1, …)."
+          },
+          "stance": {
+            "type": "string",
+            "enum": [
+              "propose",
+              "agree",
+              "object"
+            ],
+            "description": "propose a change, or agree / object to one."
+          },
+          "text": {
+            "type": "string",
+            "description": "Your argument (max 600 characters)."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "The evidence it rests on (max 1200 characters)."
+          },
+          "proposal": {
+            "type": "object",
+            "description": "propose only: the concrete change, with its kind."
+          },
+          "proposal_id": {
+            "type": "string",
+            "description": "agree / object only: the proposal (P1, …)."
+          }
+        },
+        "required": [
+          "thread_id",
+          "stance",
+          "text",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_thread_rule",
+      "description": "Findings reviewer only, and only for a thread sent to it (split after the round cap, or too few active participants) that it does not take part in: rule on the evidence for one proposal, or proposal_id null when only the owner can decide (its ledger entries become needs-decision).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run session)."
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "The thread id."
+          },
+          "proposal_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The proposal the evidence supports, or null for the owner."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, on the evidence (max 400 characters)."
+          }
+        },
+        "required": [
+          "thread_id",
+          "proposal_id",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_thread_get",
+      "description": "Read the run's issue threads (any run session, the orchestrator included — it reads only, it never posts, votes or rules): without thread_id a list, with it the whole thread with its posts, proposals (as readable diffs), status and, once decided, how it is applied.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run session)."
+          },
+          "thread_id": {
+            "type": "string",
+            "description": "One thread; omit for the list."
+          }
+        },
+        "additionalProperties": false
+      }
     }
   ],
   "routes": {
@@ -1582,6 +1754,10 @@
       {
         "method": "POST",
         "path": "/api/plugin-ui/storyboarding/fix/reject"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/thread/decide"
       },
       {
         "method": "POST",

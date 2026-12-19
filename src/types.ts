@@ -285,6 +285,21 @@ export const LIMITS = {
 
 export const DEFAULT_BATCH_WINDOW_SEC = 60;
 export const DEFAULT_ROUND_CAP = 3;
+// ── Issue threads (docs/WRITER.md, Issue Threads) ───────────────────────────
+
+/// What an issue thread can be about.
+export const THREAD_TOPICS = ["environment", "placement", "object", "camera", "look", "art"] as const;
+export type ThreadTopic = (typeof THREAD_TOPICS)[number];
+/// A post's stance: a new concrete change, or agreement / objection to one.
+export const THREAD_STANCES = ["propose", "agree", "object"] as const;
+export type ThreadStance = (typeof THREAD_STANCES)[number];
+/// The concrete changes a proposal can carry.
+export const PROPOSAL_KINDS = ["env", "placement", "object", "camera", "look", "art"] as const;
+export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
+/// Rounds a thread may debate before the findings reviewer rules.
+export const THREAD_ROUND_CAP = 4;
+/// Bounds of one thread and of a run's threads.
+export const THREAD_LIMITS = { perRun: 60, posts: 120, proposals: 12, question: 600 } as const;
 
 // ── Documents ───────────────────────────────────────────────────────────────
 
@@ -468,6 +483,8 @@ export interface DrawingDoc {
     notes: string;
     /// The ledger entries the redraw addresses.
     ledger_ids?: string[];
+    /// The issue thread whose decided text the redraw carries (threads.ts).
+    thread_id?: string;
     done: Record<string, DrawnPane>;
     started_at: string;
   } | null;
@@ -704,6 +721,8 @@ export interface Change {
   /// The ledger entries the change addresses (the orchestrator must cite them
   /// for panes with open entries). Recorded only: a change never sets a status.
   ledger_ids?: string[];
+  /// The issue thread whose decision this change applies (threads.ts).
+  thread_id?: string;
   /// `user:<id>` or `session:<id>`.
   submitted_by: string;
   /// The change review it joined.

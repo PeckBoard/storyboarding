@@ -27,6 +27,7 @@ import { allPanes } from "./rules";
 import { failRun, resumeFromPause, workDir } from "./runs";
 import { ingest, registerPanes, runOfSession } from "./sessionTools";
 import { isRestage } from "./fixdesk";
+import { markThreadApplied } from "./threads";
 import {
   appendActivity,
   clip,
@@ -570,6 +571,7 @@ function finishRedraw(run: Run, doc: DrawingDoc, by: string): { sb_rev: number; 
       items: [],
       set_states: [],
       ...(redraw.ledger_ids?.length ? { ledger_ids: redraw.ledger_ids } : {}),
+      ...(redraw.thread_id ? { thread_id: redraw.thread_id } : {}),
     },
     by,
   );
@@ -577,6 +579,7 @@ function finishRedraw(run: Run, doc: DrawingDoc, by: string): { sb_rev: number; 
   for (const [id, d] of Object.entries(redraw.done)) doc.drawn[id] = d;
   doc.redraw = null;
   putDrawing(doc);
+  if (redraw.thread_id) markThreadApplied(run.id, redraw.thread_id, out.change.id);
   return { sb_rev: reg.sb_rev, change_id: out.change.id, review_id: out.review.id };
 }
 
@@ -742,11 +745,14 @@ export function applyRestage(plan: ShotPane[], restage: Record<string, Restage>)
 /// Brief the artist to redraw the panes of open ledger entries. `restage`:
 /// true restages every RESTAGE entry's pane (refused when none is one),
 /// false never restages, undefined restages the RESTAGE entries there are.
+/// `decided` (an issue thread's outcome, threads.ts) is appended to the notes
+/// verbatim and recorded on the redraw and its change.
 export function redrawLedger(
   run: Run,
   ledgerIds: string[],
   restage: boolean | undefined,
   by: string,
+  decided?: { thread_id: string; text: string },
 ): { redraw: string[]; ledger_ids: string[]; restaged?: string[]; shot_plan_rev?: number } {
   if (!listReviews(run).some((r) => r.kind === "full")) {
     throw new Error("a redraw comes after round 1; the artist is still drawing the first pass");
@@ -800,7 +806,8 @@ export function redrawLedger(
         `${ids.join(", ")} does. Leave restage out to redraw them as the findings ask`,
     );
   }
-  const notes = clip(lines.join("\n"), LIMITS.redrawNotes);
+  const decidedLine = decided ? `\nDecided in issue thread ${decided.thread_id}: ${decided.text}` : "";
+  const notes = clip(lines.join("\n"), LIMITS.redrawNotes - decidedLine.length) + decidedLine;
   // A restage amends the RESTAGE entries' rows with their reviewers' own fix;
   // the amended plan must pass the framing rules like a new plan, or nothing
   // changes.
@@ -827,7 +834,14 @@ export function redrawLedger(
   const paneIds = [...new Set(ids.map((id) => paneOf.get(id)!))];
   const panes = placedPlan(run, plan).filter((p) => paneIds.includes(p.id));
 
-  doc.redraw = { pane_ids: panes.map((p) => p.id), notes, ledger_ids: ids, done: {}, started_at: nowIso() };
+  doc.redraw = {
+    pane_ids: panes.map((p) => p.id),
+    notes,
+    ledger_ids: ids,
+    ...(decided ? { thread_id: decided.thread_id } : {}),
+    done: {},
+    started_at: nowIso(),
+  };
   putDrawing(doc);
   try {
     orchestrateSend(

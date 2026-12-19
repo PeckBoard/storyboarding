@@ -7,8 +7,9 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|fix|write-plan|write-drawing|write-review`
-// (`fix`: the change moment with a fix desk proposal on S4-07)
+// Host page query: `at=change|running|noenv|empty|fix|threads|write-plan|write-drawing|write-review`
+// (`fix`: the change moment with a fix desk proposal on S4-07; `threads`: the
+// change moment with three issue threads, one waiting for the owner)
 // picks the fixture moment (write-* are writer-mode runs, docs/WRITER.md),
 // `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`), `h=` a frame
 // height in px (to capture a narrow page whole).
@@ -138,6 +139,7 @@ function answer(at, method, p, body) {
     if (route === "POST /panes") return { sb_rev: 14, pane_count: 12, adjusted: b.boxes.map((x) => x.index) };
     if (route === "POST /cancel") return { ok: true };
     if (route === "POST /fix/accept") return { ticket_id: b.ticket_id, status: "accepted", sb_rev: 14, change_id: "ch3", review_id: "rv3", joined: false };
+    if (route === "POST /thread/decide") return { thread_id: b.thread_id, status: b.proposal_id === "none" ? "closed" : "decided", decided_proposal_id: b.proposal_id === "none" ? null : b.proposal_id };
     if (route === "POST /fix/reject") return { ticket_id: b.ticket_id, status: "rejected", open: [] };
     if (route === "POST /export") return { name: b.name, path: `.storyboards/library/${b.name}/library.json`, json: "{}", cast: 2 };
   }

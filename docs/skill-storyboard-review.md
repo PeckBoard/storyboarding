@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v1.8.0, installed with `skill_update`). The skill body below and the
+> (v1.9.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -413,6 +413,26 @@ its report, for a finding filed later — so its review stays running until it
 answers them or the watchdog fails it; the watchdog's nudge names the owed
 panes.
 
+## Issue Threads
+
+When sessions of a run disagree about the environment, a character's
+placement, an object, a camera, a look or what fix to make, any of them except
+the orchestrator opens a thread with `sbr_thread_open({ ledger_ids or pane,
+topic, question, invite })`; the plugin wakes the invited roles (environment
+builder, the current review's reviewers, findings reviewer, fix desk, artist).
+Participants post with `sbr_thread_post`: `propose` a concrete change (env
+patch with existing ids only, placement, object, camera, look with a cite, or
+art text), or `agree` / `object` to a proposal id, always with evidence. It is
+decided when every active participant agrees on one proposal. After 4 rounds
+still split, or with fewer than two active participants, the findings reviewer
+rules (`sbr_thread_rule`); if it took part, or rules `null`, the linked entries
+become needs-decision and the owner picks a proposal (or no change) on the
+page's Threads tab. A participant that ends a turn owing a post is nudged
+once, then dropped from the vote. The plugin applies the outcome itself: env,
+placement, object, camera and look changes go to the environment builder, whose
+commit records ONE change citing the thread and its ledger ids; an art fix is
+redrawn with the decided text (write mode) or replaces the fix desk's ask
+(review mode). The orchestrator only reads threads (`sbr_thread_get`).
 ## The Fix Desk
 
 The plugin opens one fix desk session per review round once the findings

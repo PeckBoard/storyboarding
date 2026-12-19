@@ -20,6 +20,7 @@ import { type GeoFact } from "./geometry";
 import { geoForReview, geoForRevision } from "./geo";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
+import { type Thread, threadsView } from "./threads";
 import { countBySeverity, countByStatus, openCount } from "./rules";
 import {
   getActivity,
@@ -246,6 +247,8 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   drawing: Pick<DrawingDoc, "current" | "drawn" | "redraw" | "shot_plan_rev"> | null;
   /// The fix desk (fixdesk.ts): every round with its tickets and proposals.
   fix_desk: ReturnType<typeof fixDeskView>;
+  /// Issue threads (threads.ts): every thread with its posts and proposals.
+  threads: Thread[];
   /// The character look timeline (looks.ts): committed revision, the
   /// committed and draft timelines, and the library it was inherited from.
   looks: { rev: number; dirty: boolean; inherited_from: string | null; committed: LookTimeline | null; draft: LookTimeline } | null;
@@ -332,6 +335,7 @@ export function runDetail(id: unknown, reviewId?: unknown): {
     shot_plan: shotPlan,
     manuscript_excerpt: write ? (getManuscriptDoc(run.id)?.excerpt ?? null) : null,
     fix_desk: fixDeskView(run),
+    threads: threadsView(run),
     drawing: drawingDoc
       ? {
           shot_plan_rev: drawingDoc.shot_plan_rev,
