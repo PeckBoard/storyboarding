@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -306,7 +306,7 @@
           },
           "note": {
             "type": "string",
-            "description": "What you are doing now (max 400 characters)."
+            "description": "What you are doing now: progress text only (max 400 characters). While findings are open, a note that judges one (false positive, acceptable, intentional, waive, ignore, …) is refused."
           }
         },
         "required": [
@@ -317,7 +317,7 @@
     },
     {
       "name": "sbr_submit_change",
-      "description": "Record a change to the storyboard or the environment. The change is reviewed: it joins the change review that is still batching, or starts a new one whose window other changes can join. The scope is the panes you name ± 1, plus every later pane where an item or set state you name persists — so name what you touched or those panes are not re-checked. A change that touches panes a running review is still checking supersedes that review.",
+      "description": "Record a change to the storyboard or the environment. The change is reviewed: it joins the change review that is still batching, or starts a new one whose window other changes can join. The scope is the panes you name ± 1, plus every later pane where an item or set state you name persists — so name what you touched or those panes are not re-checked. A change that touches panes a running review is still checking supersedes that review. The summary is free text and never changes a ledger status.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -350,6 +350,13 @@
           "set_states": {
             "type": "array",
             "description": "Ids of set states you changed (a hatch, a light, a valve).",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ledger_ids": {
+            "type": "array",
+            "description": "The open (or needs-decision) ledger entries this change addresses, on the panes you name. Required from the orchestrator when those panes have such entries. Recorded only: a change never sets a status; the change review, the findings reviewer and the owner decide.",
             "items": {
               "type": "string"
             }
@@ -565,7 +572,7 @@
               "framing",
               "inventory"
             ],
-            "description": "Whose report this is. A reviewer may only send its own; the orchestrator and the findings reviewer may amend another role's (the cold-read comparison rows)."
+            "description": "Whose report this is. A reviewer may only send its own; the findings reviewer may amend another role's (the cold-read comparison rows). The orchestrator is refused."
           },
           "data": {
             "type": "object",
@@ -580,7 +587,7 @@
     },
     {
       "name": "sbr_ledger_update",
-      "description": "Set the status of one findings-ledger entry: open, fixed, resolved-by-evidence (the drawing proves the finding wrong) or needs-decision (only the owner can settle it). For the orchestrator and the findings reviewer. A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
+      "description": "Set the status of one findings-ledger entry: open, fixed, resolved-by-evidence (the drawing proves the finding wrong) or needs-decision (only the owner can settle it). For the findings reviewer only: the orchestrator is refused (it orchestrates, it does not decide). A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1226,7 +1233,7 @@
     },
     {
       "name": "sbr_redraw",
-      "description": "After round 1: ask the artist to redraw some panes, with notes on what to change. Each redrawn pane replaces the old image; when all of them are in, the plugin records ONE change covering them and a change review follows, so do not call sbr_submit_change for them. `restage` amends a pane's shot-plan row (shot size, motivation, image prompt, camera note) as a new shot-plan revision; the amended plan must pass the same framing rules as sbr_shot_plan_set, or nothing changes. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
+      "description": "After round 1: re-send OPEN ledger entries to the artist as a redraw. You name only the entries; the plugin derives the panes from them and gives the artist each finding's own message and fix, verbatim — you never choose what is redrawn or why. Open RESTAGE entries are already sent by the plugin itself once the findings reviewer has triaged a round, so this is for re-sending. Each redrawn pane replaces the old image; when all are in, the plugin records ONE change covering them and a change review follows, so do not call sbr_submit_change for them. A `RESTAGE:` entry restages its pane's shot-plan row from the reviewer's fix (camera note, shot size) as a new shot-plan revision, which must pass the framing rules of sbr_shot_plan_set, or nothing changes. `pane_ids` and `notes` are refused. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1234,72 +1241,21 @@
             "type": "string",
             "description": "The run id from your system prompt."
           },
-          "pane_ids": {
+          "ledger_ids": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Shot-plan ids of the panes to redraw."
-          },
-          "notes": {
-            "type": "string",
-            "description": "What to change (max 2000 characters)."
+            "description": "OPEN ledger entries on panes, e.g. [\"SB-F003\"]. Any other status is refused."
           },
           "restage": {
-            "type": "object",
-            "description": "Optional: pane id (one of pane_ids) → how to restage it. Use it when the fix is a new shot (wider size, camera 45° or more off the character's facing, over-the-shoulder, profile). Move the environment camera with the sbr_env_* tools as usual.",
-            "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "shot": {
-                  "type": "string",
-                  "enum": [
-                    "ECU",
-                    "CU",
-                    "MCU",
-                    "MS",
-                    "MLS",
-                    "LS",
-                    "ELS",
-                    "OTS",
-                    "POV",
-                    "INSERT"
-                  ],
-                  "description": "New shot size."
-                },
-                "motivation": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "enum": [
-                    "reaction",
-                    "insert",
-                    "reveal",
-                    "emotion_peak",
-                    "pov",
-                    "direct_address",
-                    null
-                  ],
-                  "description": "New motivation for a tight pane; null clears it."
-                },
-                "prompt": {
-                  "type": "string",
-                  "description": "New image prompt (max 1200 characters)."
-                },
-                "camera_note": {
-                  "type": "string",
-                  "description": "Where the camera goes, e.g. \"over Ilo's left shoulder, 60° off Mara's facing\" (max 600 characters)."
-                }
-              },
-              "additionalProperties": false
-            }
+            "type": "boolean",
+            "description": "Optional. Left out: RESTAGE entries restage their pane from their own fix. true: the same, refused when no entry starts `RESTAGE:`. false: redraw without changing the shot plan."
           }
         },
         "required": [
           "run_id",
-          "pane_ids",
-          "notes"
+          "ledger_ids"
         ],
         "additionalProperties": false
       }
@@ -1376,7 +1332,7 @@
     },
     {
       "name": "sbr_fix_accept",
-      "description": "Orchestrator: accept a proposed fix (the owner can also accept or reject on the page). The fixed pane becomes a new storyboard revision and is recorded as a change; fixes accepted while that change review still batches join the same change, so the change review re-checks them ± 1.",
+      "description": "Refused for every session: only the owner accepts or rejects a proposed fix, on the Storyboards page. The orchestrator orchestrates, it does not decide — it never accepts or rejects a fix. Kept so a call is answered with that reason.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1456,7 +1412,7 @@
     },
     {
       "name": "sbr_look_upsert",
-      "description": "Add or patch ONE look state of a character in the draft timeline, matched by from_pane (a state at a pane the character already has is patched field by field). A state after the character's first MUST carry a cite: the manuscript line/char span or quote that causes the change; without one it is refused. For the environment builder and the orchestrator.",
+      "description": "Add or patch ONE look state of a character in the draft timeline, matched by from_pane (a state at a pane the character already has is patched field by field). A state after the character's first MUST carry a cite: the manuscript line/char span or quote that causes the change; without one it is refused. For the environment builder only (the orchestrator orchestrates, it does not decide).",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1531,7 +1487,7 @@
     },
     {
       "name": "sbr_look_commit",
-      "description": "Freeze the draft look timeline as a new revision. Pane briefs, redraw briefs and the character reviewer's brief read the committed revision. Write mode: sbr_draw_start needs one when the shot plan has cast. For the environment builder and the orchestrator.",
+      "description": "Freeze the draft look timeline as a new revision. Pane briefs, redraw briefs and the character reviewer's brief read the committed revision. Write mode: sbr_draw_start needs one when the shot plan has cast. For the environment builder only (the orchestrator orchestrates, it does not decide).",
       "input_schema": {
         "type": "object",
         "properties": {

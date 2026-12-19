@@ -21,9 +21,9 @@ sbr_start(mode="write", source=...)            status intake, phase ingest
   artist: generate ONE image, end turn; next turn convert + sbr_pane_drawn
   sbr_pane_drawn (per pane)                    plugin sends next pane brief (with env summary) when that turn ends
   all panes drawn → plugin calls the set_panes path itself → phase review, round 1
-  review findings → owner/orchestrator sbr_submit_change as today;
-  in write mode the orchestrator asks the artist to redraw (sbr_redraw: ONE brief for all listed panes,
-  no per-pane briefs) → sbr_pane_drawn per pane → one change recorded automatically
+  review findings → owner's fixes recorded by the orchestrator with sbr_submit_change (citing ledger_ids);
+  in write mode, after triage, the plugin sends open RESTAGE entries to the artist itself (one redraw
+  brief, no per-pane briefs; sbr_redraw({ ledger_ids }) re-sends) → sbr_pane_drawn per pane → one change recorded automatically
 ```
 
 Review mode (`mode` absent or `"review"`) is the old behaviour, except the
@@ -73,7 +73,7 @@ The page shows them only when `run.mode === "write"`.
 | `sbr_shot_plan_set` | `{run_id, panes:[ShotPane]}` | strict validation, ≤ LIMITS.panes, plus the framing guard (Sequence Framing Checks); refused once the environment is committed (env_rev > 0); stores `shotplan/<run>:<rev>` (split per 250 KB); phase → environment |
 | `sbr_draw_start` | `{run_id, converter?}` | requires env_rev ≥ 1 and a shot plan; `converter` (optional, `magick`/`convert`/`ffmpeg`) is what the orchestrator's one-time probe found and is stored on the run; creates artist session (artist_model), indexes it role `artist`, sends first pane brief; phase → drawing |
 | `sbr_pane_drawn` (artist) | `{run_id, pane_id, path}` | path = folder-relative image under `<work>/panes/`, png/jpg/webp ≤ LIMITS.imageBytes; refuses another pane's current image (or the pane's own old one in a redraw); records it; the next pane brief goes out when the artist's turn ends; after the last one ingests all panes exactly as `sbr_set_panes` would (labels = pane ids, order = shot plan order) and starts round 1 |
-| `sbr_redraw` | `{run_id, pane_ids:[], notes, restage?}` | write mode, after round 1: sends redraw brief to the artist; each following `sbr_pane_drawn` replaces the pane image; when all listed are redrawn the plugin registers ONE new storyboard revision (same `registerPanes` path as `sbr_set_panes`) and submits one change covering them (same path as `sbr_submit_change`). `restage` (see Sequence Framing Checks) amends listed rows as a new shot-plan revision |
+| `sbr_redraw` | `{run_id, ledger_ids:[], restage?: boolean}` | write mode, after round 1: OPEN ledger ids only (`pane_ids`/`notes` refused); the plugin derives the panes and builds the notes from the findings verbatim, then sends ONE redraw brief to the artist; each following `sbr_pane_drawn` replaces the pane image; when all are redrawn the plugin registers ONE new storyboard revision (same `registerPanes` path as `sbr_set_panes`) and submits one change covering them, carrying the `ledger_ids` (same path as `sbr_submit_change`). A `RESTAGE:` entry restages its row from the reviewer's fix (see Sequence Framing Checks). The plugin calls the same path itself for RESTAGE entries after triage |
 
 `ShotPane`:
 ```ts
@@ -254,8 +254,8 @@ commit), `dirty`, `edited_by`, `inherited_from`. `run.looks_rev` mirrors `rev`.
 | Tool | Who | Effect |
 | --- | --- | --- |
 | `sbr_look_get({ run_id })` | any run session | draft + committed, `pane_count` |
-| `sbr_look_upsert({ run_id, character, state })` | environment builder, orchestrator | add a state, or patch the one with the same `from_pane` field by field; refused when any state after the character's first has no `cite`; `from_pane` bounded like envTools' panes (shot plan rows in a write run, else registered panes) |
-| `sbr_look_commit({ run_id })` | environment builder, orchestrator | draft → committed, `rev + 1`; refused with an empty draft |
+| `sbr_look_upsert({ run_id, character, state })` | environment builder only (the orchestrator is refused) | add a state, or patch the one with the same `from_pane` field by field; refused when any state after the character's first has no `cite`; `from_pane` bounded like envTools' panes (shot plan rows in a write run, else registered panes) |
+| `sbr_look_commit({ run_id })` | environment builder only (the orchestrator is refused) | draft → committed, `rev + 1`; refused with an empty draft |
 
 - The state in force at pane i is the last one with `from_pane ≤ i`.
 - Gates: write mode `sbr_draw_start` needs `rev ≥ 1` when any shot-plan row has
@@ -353,6 +353,48 @@ manuscript and references and its instructions (write mode adds: missing
 balloons, captions, labels or header bands are resolved-by-evidence).
 `sbr_ledger_update` still self-registers an unregistered caller.
 
+## The Orchestrator Does Not Decide (Both Modes)
+
+The owner's rule: the orchestrator orchestrates, it does not decide. It has no
+say over whether a finding is valid, how serious it is, whether it is fixed or
+whether a fix is acceptable. Enforced in code:
+
+- `sbr_ledger_update`: orchestrator refused ("the findings reviewer or the
+  owner decides"); the findings reviewer sets statuses, the owner settles
+  needs-decision on the page or via `ask_user`.
+- `sbr_report`: orchestrator refused, also as an amend; the findings reviewer
+  keeps the amend (cold-read comparison rows).
+- `sbr_fix_accept`: refused to every session; only the page's
+  `POST fix/accept` / `fix/reject`. Fix desk conflicts still go to
+  needs-decision.
+- Look timeline (`looks.ts` `WRITERS`): environment builder only.
+- `sbr_redraw({ run_id, ledger_ids, restage? })`: every id must be an OPEN
+  ledger entry on a pane; the panes are derived from them and the artist's
+  notes are built from each entry's latest finding, verbatim:
+  `<id> (<role>, <severity>, <label>): <message> Fix: <fix>`. `pane_ids` and
+  `notes` are refused. `restage` is a boolean: a `RESTAGE:` entry restages
+  its row from the reviewer's fix (`camera_note` = the fix verbatim, `shot` =
+  the first shot size token in it); `true` with no RESTAGE entry, or an
+  object, is refused.
+- Routing after triage (`maybeAutoFixDesk`): once the findings reviewer has
+  set every open entry, area fixes go to the fix desk and, in write mode,
+  open RESTAGE entries go to the artist as one redraw (`autoRedrawRestage`),
+  with no orchestrator step. Review mode leaves open entries for the owner
+  and the fix desk. `sbr_redraw` stays for re-sending.
+- `sbr_submit_change` from the orchestrator must cite `ledger_ids` (open or
+  needs-decision, on the named panes) when those panes have such entries.
+  The ids are stored on the change; neither they nor the summary change a
+  status.
+- `sbr_phase` notes are progress text: while a review runs/batches or an
+  entry is open or needs-decision, a note containing a term of
+  `ORCHESTRATOR_JUDGEMENT_TERMS` (whole words, case-insensitive, simple
+  inflections) is refused: "the orchestrator does not judge findings; the
+  findings reviewer or the owner decides".
+- Prompts: the orchestrator's rules open with "You orchestrate; you never
+  decide. …" (also in the kickoff); the findings reviewer's brief tells it to
+  decide on evidence alone and ignore orchestrator commentary; the
+  needs-decision relay quotes the entry verbatim with no opinion.
+
 ## Fix Desk (Both Modes)
 
 Reviewers (any model) file findings with a `box` and a `fix`; they do not
@@ -380,7 +422,7 @@ draw. The fix desk (`src/fixdesk.ts`) paints area-only fix images.
   resolved-by-evidence, needs-decision, waived or fixed), severity in
   `fix_severities`, a `box`, not computed, not
   `RESTAGE:` (also `SB-Fnnn: RESTAGE:` from a sweep) — RESTAGE goes to
-  `sbr_redraw`. Grouped by pane label into ONE ticket per pane with the
+  the artist (write mode: `autoRedrawRestage` right after the triage). Grouped by pane label into ONE ticket per pane with the
   merged asks `{ledger_id, role, severity, message, fix, box}` and the
   padded pixel rects (box ± 4 % of the pane, clipped). Panes cut from a page
   image or of unknown pixel size get no ticket. What was left out is in
@@ -410,8 +452,9 @@ draw. The fix desk (`src/fixdesk.ts`) paints area-only fix images.
   `LIMITS.artistIdleEnds`) stops the round (`stalled`) and tells the
   orchestrator. The run is not paused. While a round is `working` the
   orchestrator's silent turns count as waiting (`orchestratorHasWork`).
-- **Decide.** Owner: `POST fix/accept {id, ticket_id}`, `POST fix/reject
-  {id, ticket_id, note?}`; orchestrator: `sbr_fix_accept({ ticket_id })`.
+- **Decide.** Owner only: `POST fix/accept {id, ticket_id}`, `POST fix/reject
+  {id, ticket_id, note?}`. `sbr_fix_accept` is refused to every session (the
+  orchestrator orchestrates, it does not decide).
   Accept refuses a pane whose image changed since the proposal, registers a
   NEW storyboard revision with the fixed pane (`registerPanes`, all other
   panes as they were; write mode also updates `drawing.drawn`), and records
@@ -472,7 +515,7 @@ null })[] | null` (current rev; `image` is the stored image id for `GET
 image`, set by `sbr_pane_drawn`, the newest one during a redraw), plus
 `manuscript_excerpt: string | null` (first 4000 chars), plus
 `drawing: { shot_plan_rev, current, drawn: {pane_id: {path, sha, at}},
-redraw: {pane_ids, notes, done, started_at} | null } | null`. All three
+redraw: {pane_ids, notes, ledger_ids?, done, started_at} | null } | null`. All three
 are null in review mode. Roles list includes the artist (role `artist`,
 name "Artist", initials "AR").
 

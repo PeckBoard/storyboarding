@@ -460,10 +460,14 @@ export interface DrawingDoc {
   current: string | null;
   /// Pane id → its drawn image, for the current shot plan.
   drawn: Record<string, DrawnPane>;
-  /// A redraw the orchestrator asked for, until its change is recorded.
+  /// A redraw of open ledger entries (sbr_redraw, or the plugin's own after
+  /// triage), until its change is recorded. `notes` is the findings' own
+  /// message and fix, verbatim.
   redraw: {
     pane_ids: string[];
     notes: string;
+    /// The ledger entries the redraw addresses.
+    ledger_ids?: string[];
     done: Record<string, DrawnPane>;
     started_at: string;
   } | null;
@@ -697,6 +701,9 @@ export interface Change {
   /// Storyboard and environment revisions the change produced.
   sb_rev: number;
   env_rev: number;
+  /// The ledger entries the change addresses (the orchestrator must cite them
+  /// for panes with open entries). Recorded only: a change never sets a status.
+  ledger_ids?: string[];
   /// `user:<id>` or `session:<id>`.
   submitted_by: string;
   /// The change review it joined.

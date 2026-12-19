@@ -6,7 +6,8 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { tick } from "../src/flow";
-import { getDrawing, getPanes, getRun, getSessionIndex, listChanges, putDrawing, putEnv, putReview, putRun } from "../src/store";
+import { getDrawing, getLedger, getPanes, getRun, getSessionIndex, listChanges, putDrawing, putEnv, putLedger, putReview, putRun } from "../src/store";
+import { seedEntry } from "./ledgerSeed";
 import { LIMITS, emptyEnv } from "../src/types";
 import { PNG_1X1, runHost, setHandlers } from "./fakeHost";
 import { commitLooks } from "./looksSeed";
@@ -493,29 +494,33 @@ describe("the artist watchdog", () => {
 // ── sbr_redraw ──────────────────────────────────────────────────────────────
 
 describe("sbr_redraw", () => {
-  it("is refused before round 1 and validates its pane ids", () => {
+  it("is refused before round 1 and takes only OPEN ledger ids", () => {
     const { runId } = seedPlanned();
     ok("sbr_draw_start", { run_id: runId });
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: ["S1-01"], notes: "x" })).toContain("a redraw comes after round 1");
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: ["SB-F001"] })).toContain("a redraw comes after round 1");
     drawAll(runId, ["S1-01", "S1-02"]);
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: [], notes: "x" })).toContain("pane_ids is required");
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: ["S9-99"], notes: "x" })).toContain("'S9-99' is not in the shot plan");
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: ["S1-01"] })).toContain("notes is required");
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: ["S1-01"], notes: "x" }, ARTIST)).toContain(
-      "is the artist of run",
-    );
+    const open = seedEntry(runId, { pane: 0, message: "Mara faces right", fix: "Turn Mara to face left" });
+    const fixed = seedEntry(runId, { pane: 1, message: "Hatch open", status: "fixed" });
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: [] })).toContain("ledger_ids is required");
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: ["SB-F999"] })).toContain("'SB-F999' is not in run");
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: [fixed] })).toContain(`'${fixed}' is fixed, not open`);
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: [open] }, ARTIST)).toContain("is the artist of run");
   });
 
   it("briefs the artist and records ONE change when every listed pane is redrawn", () => {
     const { host, runId } = seedPlanned(["S1-01", "S1-02", "S1-03"]);
     ok("sbr_draw_start", { run_id: runId });
     drawAll(runId, ["S1-01", "S1-02", "S1-03"]);
-    const r = ok("sbr_redraw", { run_id: runId, pane_ids: ["S1-03", "S1-02"], notes: "Mara faces left" });
+    const a = seedEntry(runId, { pane: 2, message: "Mara faces right", fix: "Mara faces left" });
+    const b = seedEntry(runId, { pane: 1, message: "Mara faces right here too", fix: "Mara faces left" });
+    const other = seedEntry(runId, { pane: 0, message: "Hatch open" });
+    const r = ok("sbr_redraw", { run_id: runId, ledger_ids: [a, b] });
     expect(r.redraw).toEqual(["S1-03", "S1-02"]);
+    expect(r.ledger_ids).toEqual([a, b]);
     const brief = host.sent[host.sent.length - 1];
     expect(brief.session_id).toBe("s2");
     expect(brief.text).toContain("Mara faces left");
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: ["S1-01"], notes: "x" })).toContain("a redraw is already under way");
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: [other] })).toContain("a redraw is already under way");
     expect(err("sbr_pane_drawn", { run_id: runId, pane_id: "S1-01", path: `${work(runId)}/panes/S1-01.png` }, ARTIST)).toContain(
       "is not part of the redraw",
     );
@@ -546,7 +551,7 @@ describe("sbr_redraw", () => {
     expect(after.sb_rev).toBe(2);
     const changes = listChanges(after);
     expect(changes.length).toBe(1);
-    expect(changes[0]).toMatchObject({ panes: [1, 2], sb_rev: 2, submitted_by: "session:s2" });
+    expect(changes[0]).toMatchObject({ panes: [1, 2], sb_rev: 2, submitted_by: "session:s2", ledger_ids: [a, b] });
     expect(changes[0].summary).toContain("Mara faces left");
     const change = review(runId, two.review_id);
     expect(change).toMatchObject({ kind: "change", status: "batching" });
@@ -560,7 +565,7 @@ describe("sbr_redraw", () => {
     const { host, runId } = seedPlanned();
     ok("sbr_draw_start", { run_id: runId });
     drawAll(runId, ["S1-01", "S1-02"]);
-    ok("sbr_redraw", { run_id: runId, pane_ids: ["S1-02"], notes: "Mara faces left" });
+    ok("sbr_redraw", { run_id: runId, ledger_ids: [seedEntry(runId, { pane: 1, message: "Mara faces right", fix: "Mara faces left" })] });
     host.files[`${work(runId)}/panes/S1-02.png`] = png("S1-02 redrawn");
     const full = getRun(runId)!;
     full.change_ids = Array.from({ length: LIMITS.changes }, (_, i) => `ch-x${i}`);
@@ -583,15 +588,19 @@ describe("sbr_redraw", () => {
     const { runId } = seedPlanned();
     ok("sbr_draw_start", { run_id: runId });
     drawAll(runId, ["S1-01", "S1-02"]);
-    ok("sbr_redraw", { run_id: runId, pane_ids: ["S1-02"], notes: "Mara faces left" });
+    const id = seedEntry(runId, { pane: 1, message: "Mara faces right", fix: "Mara faces left" });
+    ok("sbr_redraw", { run_id: runId, ledger_ids: [id] });
     const round1 = reviews(runId)[0];
     putReview({ ...round1, status: "done" });
     tick(getRun(runId)!);
     expect(reviews(runId).some((r) => r.kind === "final")).toBe(false);
-    // Control: with nothing owed the same state starts the final review.
+    // Control: with nothing owed (and the entry settled) the same state starts the final review.
     const doc = getDrawing(runId)!;
     doc.redraw = null;
     putDrawing(doc);
+    const ledger = getLedger(runId);
+    ledger.entries[id].status = "fixed";
+    putLedger(ledger);
     tick(getRun(runId)!);
     expect(reviews(runId).some((r) => r.kind === "final")).toBe(true);
   });

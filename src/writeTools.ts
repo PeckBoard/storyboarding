@@ -1,14 +1,15 @@
 // Write mode's tools (docs/WRITER.md): the chapter text becomes a shot plan,
 // an artist session draws it pane by pane, and the drawn panes go through
 // the same registration path as `sbr_set_panes` before round 1 starts by
-// itself. From there the review flow is review mode's, unchanged; a redraw
-// the orchestrator asks for (`sbr_redraw`) comes back as one recorded change.
+// itself. From there the review flow is review mode's, unchanged; a redraw of
+// open ledger entries (`sbr_redraw`, or the plugin's own for RESTAGE entries
+// after triage) comes back as one recorded change.
 //
 //   sbr_manuscript_set  orchestrator   the extracted text      phase → shot_plan
 //   sbr_shot_plan_set   orchestrator   the shot plan           phase → environment
 //   sbr_draw_start      orchestrator   creates the artist      phase → drawing
 //   sbr_pane_drawn      artist         one drawn pane          … → review, round 1
-//   sbr_redraw          orchestrator   redraw some panes       … → one change
+//   sbr_redraw          orchestrator   redraw OPEN ledger ids  … → one change
 
 import { hostCall } from "peckboard-plugin-sdk";
 import { placeShotPlan } from "./env";
@@ -25,12 +26,15 @@ import {
 import { allPanes } from "./rules";
 import { failRun, resumeFromPause, workDir } from "./runs";
 import { ingest, registerPanes, runOfSession } from "./sessionTools";
+import { isRestage } from "./fixdesk";
 import {
   appendActivity,
   clip,
   getDrawing,
   getEnv,
   getManuscriptDoc,
+  getFindings,
+  getLedger,
   getPanes,
   getSessionIndex,
   getShotPlan,
@@ -47,6 +51,8 @@ import {
 import {
   type DrawingDoc,
   type DrawnPane,
+  type Finding,
+  type Review,
   type Role,
   type Run,
   type ShotPane,
@@ -563,6 +569,7 @@ function finishRedraw(run: Run, doc: DrawingDoc, by: string): { sb_rev: number; 
       env_touched: false,
       items: [],
       set_states: [],
+      ...(redraw.ledger_ids?.length ? { ledger_ids: redraw.ledger_ids } : {}),
     },
     by,
   );
@@ -678,8 +685,13 @@ export function toolPaneDrawn(args: any, context: any): unknown {
 }
 
 // ── sbr_redraw ──────────────────────────────────────────────────────────────
+// The orchestrator orchestrates, it does not decide: a redraw names OPEN
+// ledger entries, and the plugin derives the panes and gives the artist the
+// findings' own message and fix, verbatim. A restage is the reviewer's too:
+// only a `RESTAGE:` finding restages its pane, with the camera note and shot
+// size taken from that finding's fix.
 
-/// One pane's restage on `sbr_redraw`: what changes in its shot-plan row.
+/// One pane's restage: what changes in its shot-plan row.
 export interface Restage {
   shot?: ShotPane["shot"];
   /// null clears the row's motivation.
@@ -688,28 +700,28 @@ export interface Restage {
   camera_note?: string;
 }
 
-const RESTAGE_FIELDS = ["shot", "motivation", "prompt", "camera_note"];
-
-/// `restage` of `sbr_redraw`, strictly: keys are listed pane ids, each value
-/// names at least one field.
-export function parseRestage(raw: unknown, ids: string[]): Record<string, Restage> {
-  if (raw === undefined || raw === null) return {};
-  if (!isObj(raw)) throw new Error("restage must be an object of pane id → { shot, motivation, prompt, camera_note }");
-  const out: Record<string, Restage> = {};
-  for (const [id, v] of Object.entries(raw)) {
-    const where = `restage.${id}`;
-    if (!ids.includes(id)) throw new Error(`${where}: pane '${id}' is not in pane_ids; restage only panes you redraw`);
-    if (!isObj(v)) throw new Error(`${where} must be an object { shot?, motivation?, prompt?, camera_note? }`);
-    onlyKeys(v, RESTAGE_FIELDS, where);
-    const r: Restage = {};
-    if (v.shot !== undefined) r.shot = reqEnum(v, "shot", SHOT_SIZES, where);
-    if (v.motivation !== undefined) r.motivation = enumArg(v, "motivation", MOTIVATIONS, where);
-    if (v.prompt !== undefined) r.prompt = reqString(v, "prompt", LIMITS.evidence, where);
-    if (v.camera_note !== undefined) r.camera_note = reqString(v, "camera_note", LIMITS.message, where);
-    if (!Object.keys(r).length) throw new Error(`${where} names nothing to change: give shot, motivation, prompt or camera_note`);
-    out[id] = r;
+/// The newest finding filed under a ledger id: a ledger entry keeps only the
+/// message, the finding has the evidence and the fix.
+export function latestFinding(run: Run, ledgerId: string): Finding | null {
+  for (const r of [...listReviews(run)].reverse()) {
+    const items = getFindings(run.id, r.id).filter((f) => f.ledger_id === ledgerId);
+    if (items.length) return items[items.length - 1];
   }
-  return out;
+  return null;
+}
+
+const SHOT_TOKEN = new RegExp(`\\b(${[...SHOT_SIZES].sort((a, b) => b.length - a.length).join("|")})\\b`);
+const RESTAGE_PREFIX = /^\s*(SB-F\d+:\s*)?RESTAGE:\s*/i;
+
+/// The restage a RESTAGE finding asks for, in the reviewer's own words: the
+/// camera note is its fix verbatim (its message when it gave no fix), the
+/// shot size the first one the fix names.
+export function restageFromFinding(message: string, fix: string): Restage {
+  const text = (fix ?? "").trim() || (message ?? "").replace(RESTAGE_PREFIX, "").trim();
+  const r: Restage = { camera_note: clip(text, LIMITS.message) };
+  const m = SHOT_TOKEN.exec(fix ?? "");
+  if (m) r.shot = m[1] as ShotPane["shot"];
+  return r;
 }
 
 /// The plan with the restaged rows amended.
@@ -727,9 +739,15 @@ export function applyRestage(plan: ShotPane[], restage: Record<string, Restage>)
   });
 }
 
-export function toolRedraw(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "pane_ids", "notes", "restage"]);
-  const { run } = writeRun(context, a, ["orchestrator"], "ask for a redraw");
+/// Brief the artist to redraw the panes of open ledger entries. `restage`:
+/// true restages every RESTAGE entry's pane (refused when none is one),
+/// false never restages, undefined restages the RESTAGE entries there are.
+export function redrawLedger(
+  run: Run,
+  ledgerIds: string[],
+  restage: boolean | undefined,
+  by: string,
+): { redraw: string[]; ledger_ids: string[]; restaged?: string[]; shot_plan_rev?: number } {
   if (!listReviews(run).some((r) => r.kind === "full")) {
     throw new Error("a redraw comes after round 1; the artist is still drawing the first pass");
   }
@@ -739,32 +757,77 @@ export function toolRedraw(args: any, context: any): unknown {
   if (doc.redraw) {
     throw new Error(`a redraw is already under way; still to redraw: ${artistPending(doc).join(", ")}`);
   }
+  if (!ledgerIds.length) throw new Error("ledger_ids is required: the OPEN ledger entries the redraw addresses");
+  if (ledgerIds.length > LIMITS.findings) {
+    throw new Error(`ledger_ids has ${ledgerIds.length} entries, over the limit of ${LIMITS.findings}`);
+  }
   const oldPlan = currentShotPlan(run);
-  if (!Array.isArray(a.pane_ids) || !a.pane_ids.length) {
-    throw new Error("pane_ids is required: the shot-plan ids of the panes to redraw");
-  }
-  if (a.pane_ids.length > LIMITS.panes) {
-    throw new Error(`pane_ids has ${a.pane_ids.length} entries, over the limit of ${LIMITS.panes}`);
-  }
+  const ledger = getLedger(run.id).entries;
+  const current = getPanes(run.id, run.sb_rev);
   const ids: string[] = [];
-  (a.pane_ids as unknown[]).forEach((v, i) => {
-    const id = typeof v === "string" ? v.trim() : "";
-    if (!id) throw new Error(`pane_ids[${i}] must be a pane id`);
-    if (!oldPlan.some((p) => p.id === id)) throw new Error(`pane_ids[${i}] '${id}' is not in the shot plan`);
-    if (!ids.includes(id)) ids.push(id);
+  const lines: string[] = [];
+  const paneOf = new Map<string, string>();
+  const restageIds: string[] = [];
+  ledgerIds.forEach((id, i) => {
+    if (ids.includes(id)) return;
+    const e = ledger[id];
+    if (!e) {
+      throw new Error(
+        `ledger_ids[${i}] '${id}' is not in run ${run.id}'s ledger; ids: ${Object.keys(ledger).slice(0, 20).join(", ") || "none"}`,
+      );
+    }
+    if (e.status !== "open") {
+      throw new Error(
+        `ledger_ids[${i}] '${id}' is ${e.status}, not open: only an open entry is redrawn. Its status is the ` +
+          "findings reviewer's or the owner's to decide, never the orchestrator's",
+      );
+    }
+    const label = current[e.pane]?.label ?? oldPlan[e.pane]?.id;
+    if (!label || !oldPlan.some((p) => p.id === label)) {
+      throw new Error(`ledger_ids[${i}] '${id}' is on pane ${e.pane}, which is not in the shot plan`);
+    }
+    const f = latestFinding(run, id);
+    const message = f?.message || e.message;
+    const fix = f?.fix ?? "";
+    ids.push(id);
+    paneOf.set(id, label);
+    lines.push(`${id} (${e.role}, ${e.severity}, ${label}): ${message}` + (fix ? ` Fix: ${fix}` : ""));
+    if (isRestage(message) || isRestage(e.message)) restageIds.push(id);
   });
-  const notes = reqString(a, "notes", LIMITS.redrawNotes);
-  // A restage amends the listed rows; the amended plan must pass the framing
-  // rules like a new plan, or nothing changes.
-  const restage = parseRestage(a.restage, ids);
-  const restaged = Object.keys(restage).length > 0;
-  const plan = restaged ? applyRestage(oldPlan, restage) : oldPlan;
+  if (restage === true && !restageIds.length) {
+    throw new Error(
+      "restage applies only to entries whose message starts `RESTAGE:`; none of " +
+        `${ids.join(", ")} does. Leave restage out to redraw them as the findings ask`,
+    );
+  }
+  const notes = clip(lines.join("\n"), LIMITS.redrawNotes);
+  // A restage amends the RESTAGE entries' rows with their reviewers' own fix;
+  // the amended plan must pass the framing rules like a new plan, or nothing
+  // changes.
+  const restageMap: Record<string, Restage> = {};
+  if (restage !== false) {
+    for (const id of restageIds) {
+      const label = paneOf.get(id)!;
+      const f = latestFinding(run, id);
+      const r = restageFromFinding(f?.message || ledger[id].message, f?.fix ?? "");
+      const prev = restageMap[label];
+      restageMap[label] = prev
+        ? {
+            ...(prev.shot || r.shot ? { shot: prev.shot ?? r.shot } : {}),
+            camera_note: clip(`${prev.camera_note}; ${r.camera_note}`, LIMITS.message),
+          }
+        : r;
+    }
+  }
+  const restaged = Object.keys(restageMap).length > 0;
+  const plan = restaged ? applyRestage(oldPlan, restageMap) : oldPlan;
   if (restaged) assertShotPlanFraming(plan, "the restaged shot plan");
   const newRev = restaged ? (Number(run.shot_plan_rev) || 0) + 1 : Number(run.shot_plan_rev) || 0;
   if (restaged) putShotPlan(run.id, newRev, plan);
-  const panes = placedPlan(run, plan).filter((p) => ids.includes(p.id));
+  const paneIds = [...new Set(ids.map((id) => paneOf.get(id)!))];
+  const panes = placedPlan(run, plan).filter((p) => paneIds.includes(p.id));
 
-  doc.redraw = { pane_ids: panes.map((p) => p.id), notes, done: {}, started_at: nowIso() };
+  doc.redraw = { pane_ids: panes.map((p) => p.id), notes, ledger_ids: ids, done: {}, started_at: nowIso() };
   putDrawing(doc);
   try {
     orchestrateSend(
@@ -774,7 +837,7 @@ export function toolRedraw(args: any, context: any): unknown {
         panes,
         notes,
         (p) => firstDrawnByCast(plan, doc, p.id),
-        restaged ? { before: oldPlan, restage } : undefined,
+        restaged ? { before: oldPlan, restage: restageMap } : undefined,
         (p) => lookLine(run, plan.findIndex((x) => x.id === p.id), p.cast),
       ),
     );
@@ -792,21 +855,83 @@ export function toolRedraw(args: any, context: any): unknown {
   // A fresh job: the artist's silent-turn count starts again.
   const entry = getSessionIndex(sid);
   if (entry) putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: Number(entry.progress_seq) || 0 });
-  run.now = clip(`Redrawing ${panes.length} pane${panes.length === 1 ? "" : "s"}: ${ids.join(", ")}`, LIMITS.activityLine);
+  run.now = clip(`Redrawing ${panes.length} pane${panes.length === 1 ? "" : "s"}: ${paneIds.join(", ")}`, LIMITS.activityLine);
   bumpRunProgress(run);
   run.updated_at = nowIso();
   putRun(run);
   appendActivity(
     run.id,
-    `Redraw asked: ${ids.join(", ")}` + (restaged ? ` (restaged ${Object.keys(restage).join(", ")}; shot plan r${newRev})` : ""),
+    `Redraw asked (${by}): ${paneIds.join(", ")} for ${ids.join(", ")}` +
+      (restaged ? ` (restaged ${Object.keys(restageMap).join(", ")}; shot plan r${newRev})` : ""),
     "info",
   );
   return {
-    redraw: ids,
-    ...(restaged ? { restaged: Object.keys(restage), shot_plan_rev: newRev } : {}),
+    redraw: paneIds,
+    ledger_ids: ids,
+    ...(restaged ? { restaged: Object.keys(restageMap), shot_plan_rev: newRev } : {}),
+  };
+}
+
+/// After the findings reviewer has triaged a write-mode review: every open
+/// RESTAGE entry it found goes to the artist as one redraw, with no
+/// orchestrator step. Returns the entries sent, or null.
+export function autoRedrawRestage(run: Run, review: Review): string[] | null {
+  if (runMode(run) !== "write" || !run.artist_session_id) return null;
+  const ledger = getLedger(run.id).entries;
+  const ids = [...new Set(getFindings(run.id, review.id).map((f) => f.ledger_id))].filter((id) => {
+    const e = ledger[id];
+    return !!e && e.status === "open" && (isRestage(e.message) || isRestage(latestFinding(run, id)?.message ?? ""));
+  });
+  if (!ids.length) return null;
+  if (getDrawing(run.id)?.redraw) {
+    appendActivity(run.id, `RESTAGE entries ${ids.join(", ")} wait: a redraw is already under way`, "info");
+    return null;
+  }
+  try {
+    redrawLedger(run, ids, true, "the plugin, after triage");
+    return ids;
+  } catch (e) {
+    appendActivity(run.id, `The automatic redraw of ${ids.join(", ")} could not start: ${errMsg(e)}`, "failed");
+    return null;
+  }
+}
+
+const REDRAW_REFUSED_FIELDS = ["pane_ids", "notes"];
+
+export function toolRedraw(args: any, context: any): unknown {
+  if (isObj(args)) {
+    for (const k of REDRAW_REFUSED_FIELDS) {
+      if (k in args) {
+        throw new Error(
+          `${k} is not accepted: the orchestrator does not choose what is redrawn or why. Pass ledger_ids ` +
+            "(OPEN ledger entries): the plugin derives the panes and gives the artist the findings' own " +
+            "message and fix, verbatim",
+        );
+      }
+    }
+  }
+  const a = argsOf(args, ["run_id", "ledger_ids", "restage"]);
+  const { run } = writeRun(context, a, ["orchestrator"], "ask for a redraw");
+  if (a.restage !== undefined && typeof a.restage !== "boolean") {
+    throw new Error(
+      "restage is true or false: the restage itself (shot size, camera) comes from the reviewer's " +
+        "RESTAGE finding, never from the orchestrator",
+    );
+  }
+  if (!Array.isArray(a.ledger_ids) || !a.ledger_ids.length) {
+    throw new Error("ledger_ids is required: the OPEN ledger entries the redraw addresses");
+  }
+  const ids = (a.ledger_ids as unknown[]).map((v, i) => {
+    const id = typeof v === "string" ? v.trim() : "";
+    if (!id) throw new Error(`ledger_ids[${i}] must be a ledger id, e.g. "SB-F003"`);
+    return id;
+  });
+  const out = redrawLedger(run, ids, a.restage as boolean | undefined, "the orchestrator");
+  return {
+    ...out,
     next:
-      "The artist redraws them; when every one is handed in the plugin records one change and a change " +
-      "review follows. End your turn and wait.",
+      "The artist redraws them from the findings' own words; when every one is handed in the plugin " +
+      "records one change and a change review follows. End your turn and wait.",
   };
 }
 
@@ -993,44 +1118,32 @@ export const WRITE_TOOL_SCHEMAS = [
   {
     name: "sbr_redraw",
     description:
-      "After round 1: ask the artist to redraw some panes, with notes on what to change. Each redrawn pane " +
-      "replaces the old image; when all of them are in, the plugin records ONE change covering them and a " +
-      "change review follows, so do not call sbr_submit_change for them. `restage` amends a pane's " +
-      "shot-plan row (shot size, motivation, image prompt, camera note) as a new shot-plan revision; the " +
-      "amended plan must pass the same framing rules as sbr_shot_plan_set, or nothing changes." +
+      "After round 1: re-send OPEN ledger entries to the artist as a redraw. You name only the entries; the " +
+      "plugin derives the panes from them and gives the artist each finding's own message and fix, verbatim " +
+      "— you never choose what is redrawn or why. Open RESTAGE entries are already sent by the plugin itself " +
+      "once the findings reviewer has triaged a round, so this is for re-sending. Each redrawn pane replaces " +
+      "the old image; when all are in, the plugin records ONE change covering them and a change review " +
+      "follows, so do not call sbr_submit_change for them. A `RESTAGE:` entry restages its pane's shot-plan " +
+      "row from the reviewer's fix (camera note, shot size) as a new shot-plan revision, which must pass " +
+      "the framing rules of sbr_shot_plan_set, or nothing changes. `pane_ids` and `notes` are refused." +
       WRITE_ONLY,
     input_schema: {
       type: "object",
       properties: {
         run_id: RUN_ID,
-        pane_ids: { type: "array", items: { type: "string" }, description: "Shot-plan ids of the panes to redraw." },
-        notes: { type: "string", description: `What to change (max ${LIMITS.redrawNotes} characters).` },
+        ledger_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: 'OPEN ledger entries on panes, e.g. ["SB-F003"]. Any other status is refused.',
+        },
         restage: {
-          type: "object",
+          type: "boolean",
           description:
-            "Optional: pane id (one of pane_ids) → how to restage it. Use it when the fix is a new shot " +
-            "(wider size, camera 45° or more off the character's facing, over-the-shoulder, profile). Move " +
-            "the environment camera with the sbr_env_* tools as usual.",
-          additionalProperties: {
-            type: "object",
-            properties: {
-              shot: { type: "string", enum: [...SHOT_SIZES], description: "New shot size." },
-              motivation: {
-                type: ["string", "null"],
-                enum: [...MOTIVATIONS, null],
-                description: "New motivation for a tight pane; null clears it.",
-              },
-              prompt: { type: "string", description: `New image prompt (max ${LIMITS.evidence} characters).` },
-              camera_note: {
-                type: "string",
-                description: `Where the camera goes, e.g. "over Ilo's left shoulder, 60° off Mara's facing" (max ${LIMITS.message} characters).`,
-              },
-            },
-            additionalProperties: false,
-          },
+            "Optional. Left out: RESTAGE entries restage their pane from their own fix. true: the same, " +
+            "refused when no entry starts `RESTAGE:`. false: redraw without changing the shot plan.",
         },
       },
-      required: ["run_id", "pane_ids", "notes"],
+      required: ["run_id", "ledger_ids"],
       additionalProperties: false,
     },
   },

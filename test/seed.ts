@@ -5,7 +5,7 @@
 import { expect } from "vitest";
 import { PNG_1X1, runHost, setHandlers } from "./fakeHost";
 import { dispatch } from "../src/lib";
-import { getRun, getReview, listReviews, putReview } from "../src/store";
+import { getLedger, getRun, getReview, getSessionIndex, listReviews, putReview } from "../src/store";
 /// Session ids used by the tests. The orchestrator's is `s1`: the fake host
 /// numbers the sessions it creates.
 export const USER = { sessionId: "user-1" };
@@ -44,6 +44,17 @@ export function err(tool: string, args: any, context: any = ORC): string {
   const r = call(tool, args, context);
   expect(typeof r?.error, `${tool} was accepted: ${JSON.stringify(r).slice(0, 200)}`).toBe("string");
   return r.error as string;
+}
+/// The orchestrator records an owner's fix: `sbr_submit_change` citing every
+/// open (or needs-decision) ledger entry on the panes it names, as the tool
+/// requires of the orchestrator.
+export function recordFix(args: Record<string, any>, context: any = ORC): any {
+  const runId = (args.run_id as string) || getSessionIndex(context.sessionId)?.run_id || "";
+  const panes: number[] = Array.isArray(args.panes) ? args.panes : [];
+  const ledger_ids = Object.values(getLedger(runId).entries)
+    .filter((e) => (e.status === "open" || e.status === "needs-decision") && panes.includes(e.pane))
+    .map((e) => e.id);
+  return ok("sbr_submit_change", ledger_ids.length ? { ...args, ledger_ids } : args, context);
 }
 
 export interface Seeded {

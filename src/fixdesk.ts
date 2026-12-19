@@ -7,7 +7,8 @@
 //
 // Every OPEN finding with a box whose severity is in `settings.fix_severities`
 // (default FIX_SEVERITIES: BLOCKER, MAJOR and MINOR) gets a fix image; `RESTAGE:`
-// findings go to a full redraw (`sbr_redraw`), computed findings to the
+// findings go to a full redraw (in write mode the plugin sends them to the
+// artist itself after triage, `autoRedrawRestage`), computed findings to the
 // environment. The findings are grouped by pane into one TICKET per pane — the
 // coordination point when several reviewers flag the same pane. The desk
 // works one ticket per turn (like the artist): look at the pane, generate an
@@ -15,8 +16,8 @@
 // ORIGINAL pane with the run's converter, hand it in with `sbr_fix_proposed`.
 // Conflicting asks go to the owner with `sbr_fix_conflict` (needs-decision).
 //
-// The owner accepts or rejects per ticket on the page (or the orchestrator
-// with `sbr_fix_accept`). An accept registers a new storyboard revision with
+// The owner accepts or rejects per ticket on the page; no session can (the
+// orchestrator's `sbr_fix_accept` is refused: it orchestrates, it does not decide).
 // the fixed pane, and every accept while the change review it started is
 // still batching joins that ONE change, so the change review re-checks the
 // fixed panes ± 1 as normal. A reject closes the ticket; its findings stay
@@ -26,6 +27,7 @@
 //   fixdesk/<run>:<review>   FixRound
 
 import { envScope, submitChange, tick } from "./flow";
+import { autoRedrawRestage } from "./writeTools";
 import { orchestrateCreateSession, orchestrateSend, readFileBase64 } from "./host";
 import { imageSize, contentId } from "./image";
 import { computeScope, unionScope } from "./rules";
@@ -243,7 +245,12 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
   const reviewPanes = getPanes(run.id, review.sb_rev);
   const current = getPanes(run.id, run.sb_rev);
   const notes: string[] = [];
-  const left = { restage: [] as string[], nobox: [] as string[], minor: [] as string[], page: [] as string[], size: [] as string[] };
+  const left = { restage: [] as string[], nobox: [] as string[], minor: [] as string[], page: [] as string[], size: [] as string[], redrawn: [] as string[] };
+  // Write mode: a pane with an open RESTAGE entry is redrawn whole by the
+  // artist (autoRedrawRestage), which replaces the image; an area fix on it
+  // would be thrown away, so its area findings wait for the redraw's change
+  // review instead.
+  const restagePanes = new Set<string>();
   // The latest finding per ledger id.
   const latest = new Map<string, ReturnType<typeof getFindings>[number]>();
   for (const f of getFindings(run.id, review.id)) latest.set(f.ledger_id, f);
@@ -257,6 +264,8 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
     }
     if (isRestage(f.message) || isRestage(e.message)) {
       left.restage.push(f.ledger_id);
+      const rl = reviewPanes[f.pane]?.label ?? current[f.pane]?.label;
+      if (rl && run.mode === "write") restagePanes.add(rl);
       continue;
     }
     if (!f.box) {
@@ -277,6 +286,10 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
   }
   const tickets: FixTicket[] = [];
   for (const [label, asks] of byPane) {
+    if (restagePanes.has(label)) {
+      left.redrawn.push(label);
+      continue;
+    }
     const pane = current.find((p) => p.label === label);
     if (!pane || !pane.image || !pane.image_path) {
       left.page.push(label);
@@ -306,6 +319,7 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
   }
   tickets.sort((a, b) => a.pane - b.pane);
   if (left.restage.length) notes.push(`RESTAGE (full redraw via sbr_redraw): ${left.restage.join(", ")}`);
+  if (left.redrawn.length) notes.push(`panes being redrawn for RESTAGE (area fixes wait for the redraw's change review): ${left.redrawn.join(", ")}`);
   if (left.nobox.length) notes.push(`no box, so no area fix: ${left.nobox.join(", ")}`);
   if (left.minor.length) notes.push(`severity not in fix_severities (no fix image): ${left.minor.join(", ")}`);
   if (left.page.length) notes.push(`panes cut from a page image (no pane file to composite): ${left.page.join(", ")}`);
@@ -578,10 +592,13 @@ export function noteTriaged(run: Run, ledgerId: string): void {
   putReview(review);
 }
 
-/// The automatic start, after the findings reviewer's turn: the newest
+/// The automatic routing, after the findings reviewer's turn: the newest
 /// finished review with findings, when nothing else is batching or running
 /// and the findings reviewer has set every entry it still had open
-/// (`untriaged`). The orchestrator's sbr_fix_desk_start does not wait.
+/// (`untriaged`). Every entry left open is acted on without an orchestrator
+/// step: art fixes go to the fix desk, and in write mode the RESTAGE entries
+/// go to the artist as one redraw (`autoRedrawRestage`). The orchestrator
+/// orchestrates; it does not pick which findings are worked.
 export function maybeAutoFixDesk(run: Run): void {
   try {
     if (!isLive(run) && run.status !== "needs-owner") return;
@@ -601,13 +618,21 @@ export function maybeAutoFixDesk(run: Run): void {
       return;
     }
     const out = startFixDesk(run, done, false);
+    const redrawn = autoRedrawRestage(requireRun(run.id), done);
+    const parts: string[] = [];
     if (out.round?.status === "working") {
+      parts.push(
+        `the fix desk is painting area-only fixes for ${done.label} ` +
+          `(${out.round.tickets.length} ticket${out.round.tickets.length === 1 ? "" : "s"}); the owner accepts or ` +
+          "rejects each proposal on the page",
+      );
+    }
+    if (redrawn) parts.push(`the plugin sent the RESTAGE entries ${redrawn.join(", ")} to the artist as a redraw`);
+    if (parts.length) {
       tell(
         run,
-        `Storyboarding run ${run.id}: the fix desk is painting area-only fixes for ${done.label} ` +
-          `(${out.round.tickets.length} ticket${out.round.tickets.length === 1 ? "" : "s"}). The owner accepts or ` +
-          "rejects each proposal on the page (or you: sbr_fix_accept({ ticket_id })). Fix the rest yourself " +
-          "(RESTAGE findings: sbr_redraw) and wait for it.",
+        `Storyboarding run ${run.id}: ${parts.join("; ")}. You orchestrate; you never decide: do not judge, ` +
+          "excuse or re-route these findings. End your turn and wait for the plugin.",
       );
     }
   } catch (e) {
@@ -626,7 +651,7 @@ function advance(run: Run, round: FixRound): FixTicket | null {
     tell(
       run,
       `Storyboarding run ${run.id}: the fix desk finished ${round.review_label}: ${waiting} proposed fix` +
-        `${waiting === 1 ? "" : "es"} wait for the owner (or sbr_fix_accept({ ticket_id })).`,
+        `${waiting === 1 ? "" : "es"} wait for the owner's decision on the page. End your turn and wait.`,
     );
   }
   return next;
@@ -892,22 +917,25 @@ export function toolFixDeskStart(args: any, context: any): unknown {
     notes: r?.notes ?? [],
     next:
       r?.status === "working"
-        ? "The fix desk paints one ticket per turn. End your turn; the owner (or you, sbr_fix_accept) decides each proposal."
+        ? "The fix desk paints one ticket per turn. End your turn; the owner accepts or rejects each proposal on the page."
         : r?.status === "skipped"
-          ? "Skipped: review mode needs settings.fix_model. Fix the findings yourself and record them with sbr_submit_change."
-          : "No area fixes to paint. Fix what is open yourself and record it with sbr_submit_change.",
+          ? "Skipped: review mode needs settings.fix_model. The owner fixes the open findings; record each fix they " +
+            "hand you with sbr_submit_change, citing the ledger_ids it addresses."
+          : "No area fixes to paint. The owner fixes what is open; record each fix they hand you with " +
+            "sbr_submit_change, citing the ledger_ids it addresses.",
   };
 }
 
+/// Refused for every session: accepting a fix is the owner's alone, on the
+/// page (`fixAcceptRoute`). The orchestrator orchestrates, it does not decide.
 export function toolFixAccept(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "ticket_id"]);
-  const { sid } = callerOf(context);
-  const run = orchestratorRun(context, a, "accept a fix");
-  const out = acceptTicket(run.id, reqString(a, "ticket_id", 80), `session:${sid}`);
-  return {
-    ...out,
-    next: "Recorded. Fixes accepted while that change review still batches join the same change.",
-  };
+  argsOf(args, ["run_id", "ticket_id"]);
+  const { entry } = callerOf(context);
+  const who = entry?.role === "orchestrator" ? "the orchestrator" : `a ${entry?.role ?? "non-run"} session`;
+  throw new Error(
+    `${who} cannot accept a fix: the orchestrator orchestrates, it does not decide, and no session accepts ` +
+      "or rejects a proposed fix. Only the owner does, on the Storyboards page. End your turn and wait.",
+  );
 }
 
 /// The page's view of the fix desk: every round with its tickets.
@@ -951,7 +979,7 @@ export function fixDeskEnded(run: Run, sid: string, reviewId: string | null, how
     tell(
       run,
       `Storyboarding run ${run.id}: the fix desk stopped without handing in ${current.id} (it may be waiting for a ` +
-        "command approval). Restart it with sbr_fix_desk_start({ run_id }) or fix the panes yourself.",
+        "command approval). Restart it with sbr_fix_desk_start({ run_id }), or relay to the owner that the fix desk stopped.",
     );
     return { ok: true, stalled: true };
   }
@@ -1039,9 +1067,9 @@ export const FIXDESK_TOOL_SCHEMAS = [
   {
     name: "sbr_fix_accept",
     description:
-      "Orchestrator: accept a proposed fix (the owner can also accept or reject on the page). The fixed pane " +
-      "becomes a new storyboard revision and is recorded as a change; fixes accepted while that change review " +
-      "still batches join the same change, so the change review re-checks them ± 1.",
+      "Refused for every session: only the owner accepts or rejects a proposed fix, on the Storyboards page. " +
+      "The orchestrator orchestrates, it does not decide — it never accepts or rejects a fix. Kept so a call " +
+      "is answered with that reason.",
     input_schema: {
       type: "object",
       properties: {

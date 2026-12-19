@@ -11,6 +11,7 @@ import {
   err,
   expireBatchWindow,
   ok,
+  recordFix,
   reviewRole,
   reviewerSid,
   review,
@@ -35,7 +36,7 @@ describe("a reviewer that has already reported", () => {
     const seeded = seedReviewing({ roles: ["dialogue", "anatomy"] });
     reviewRole(seeded.reviewId, "dialogue", { findings: { 2: { message: "Line 218 has no pane" } } });
     reviewRole(seeded.reviewId, "anatomy");
-    const change = ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    const change = recordFix({ summary: "Redrew S4-03", panes: [2] });
     expireBatchWindow(seeded.runId, change.review.id);
     page("/state");
     return { seeded, reviewId: change.review.id as string };

@@ -5,8 +5,8 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { API } from "../src/http";
-import { changedOutside, compositeCommands, getRound, insideRects, paddedRect } from "../src/fixdesk";
-import { getActivity, getChange, getLedger, getPanes, listChanges } from "../src/store";
+import { buildTickets, changedOutside, compositeCommands, getRound, insideRects, paddedRect } from "../src/fixdesk";
+import { getActivity, getChange, getLedger, getPanes, getReview, listChanges } from "../src/store";
 import { onAgentEnded } from "../src/watchdog";
 import { runHost, setHandlers } from "./fakeHost";
 import { ORC, USER, clearSweep, err, ok, reviewerSid, run, reviews } from "./seed";
@@ -123,6 +123,25 @@ describe("tickets", () => {
     expect(ok("sbr_pane_image", { pane: 1 }, deskSid(s)).width).toBe(100);
     // A second start is refused.
     expect(err("sbr_fix_desk_start", { run_id: s.runId })).toMatch(/already has a fix desk round/);
+  });
+
+  it("write mode: a pane being redrawn for RESTAGE gets no area-fix ticket; review mode keeps it", () => {
+    const s = seed();
+    reviewWith(s.reviewId, "anatomy", {
+      4: [{ severity: "MAJOR", message: "Left glove has six fingers", box: [0.1, 0.1, 0.2, 0.2] }],
+      6: [{ severity: "MAJOR", message: "RESTAGE: frontal close-up again", box: [0.2, 0.2, 0.5, 0.5] }],
+    });
+    reviewWith(s.reviewId, "character", {
+      6: [{ severity: "MAJOR", message: "Chest patch blank", box: [0.5, 0.5, 0.2, 0.2] }],
+    });
+    const review = getReview(s.runId, s.reviewId)!;
+    const r = run(s.runId);
+    // Review mode: no automatic redraw, so pane 6's area finding keeps its ticket.
+    expect(buildTickets(r, review).tickets.map((t) => t.pane)).toEqual([4, 6]);
+    // Write mode: pane 6 is redrawn whole, so its area fix waits for the redraw.
+    const write = buildTickets({ ...r, mode: "write" } as any, review);
+    expect(write.tickets.map((t) => t.pane)).toEqual([4]);
+    expect(write.notes.join(" ")).toMatch(/being redrawn for RESTAGE.*S4-07/);
   });
 
   it("fix_severities [blocker, major] skips a MINOR-only pane", () => {
@@ -257,7 +276,9 @@ describe("accept and reject", () => {
     const batch = reviews(s.runId).find((r) => r.status === "batching")!;
     expect(batch.scope).toEqual([3, 4, 5]);
 
-    const b = ok("sbr_fix_accept", { ticket_id: t1 });
+    // The owner accepts on the page; the orchestrator's sbr_fix_accept is refused.
+    expect(err("sbr_fix_accept", { ticket_id: t1 })).toMatch(/the orchestrator cannot accept a fix/);
+    const b = post("/fix/accept", { id: s.runId, ticket_id: t1 }).json;
     expect(b.joined).toBe(true);
     expect(run(s.runId).sb_rev).toBe(3);
     changes = listChanges(run(s.runId));

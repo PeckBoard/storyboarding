@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { UI_ROUTES, API } from "../src/http";
-import { ok, reviewRole, review, reviews, run, seedReviewing, seedRun, setPanes } from "./seed";
+import { ok, recordFix, reviewRole, review, reviews, run, seedReviewing, seedRun, setPanes } from "./seed";
 
 function get(path: string, query = ""): { status: number; json: any } {
   const out = JSON.parse(dispatch("http.request.authed", { method: "GET", path: `${API}${path}`, query }));
@@ -137,7 +137,7 @@ describe("GET run", () => {
     const seeded = seedReviewing();
     reviewRole(seeded.reviewId, "dialogue");
     reviewRole(seeded.reviewId, "anatomy");
-    ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    recordFix({ summary: "Redrew S4-03", panes: [2] });
     const j = get("/run", `id=${seeded.runId}`).json;
     const change = j.reviews.find((r: any) => r.kind === "change");
     expect(change.status).toBe("batching");
@@ -293,7 +293,7 @@ describe("GET run with review=", () => {
       report: { headline: "round 1 lines" },
     });
     reviewRole(seeded.reviewId, "anatomy");
-    ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    recordFix({ summary: "Redrew S4-03", panes: [2] });
     const live = get("/run", `id=${seeded.runId}`).json;
     const change = live.reviews.find((r: any) => r.kind === "change");
     expect(live.review).toBe(change.id);

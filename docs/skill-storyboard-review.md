@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v1.7.0, installed with `skill_update`). The skill body below and the
+> (v1.8.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -138,16 +138,21 @@ against text in the image: a missing speech balloon is not a finding, and
 neither is a missing pane label or header band (the plugin renders those).
 
 From round 1 on, the review, ledger, round cap and closing rules are the same.
-The one difference: a pane whose art must change goes back to the artist with
-`sbr_redraw({ run_id, pane_ids, notes, restage? })` instead of to the owner,
-and the plugin records the change itself once every listed pane is redrawn —
-do not also call `sbr_submit_change` or `sbr_set_panes` for it. When the fix
-is a new shot, `restage` maps a pane id to `{ shot?, motivation?, prompt?,
-camera_note? }`: the plugin amends those shot-plan rows as a new shot-plan
-revision (refused, changing nothing, if the amended plan breaks the framing
-rules), the artist's brief carries the restage, and the change review's
-`shot_grammar` and `framing` reviewers judge the cuts into and out of each
-redrawn pane. Move the pane camera with the `sbr_env_*` tools as usual.
+The one difference: a pane whose art must change goes back to the artist
+instead of to the owner. After the findings reviewer's triage the plugin sends
+every open `RESTAGE:` entry to the artist itself; to re-send open entries, the
+orchestrator calls `sbr_redraw({ run_id, ledger_ids, restage? })` with OPEN
+ledger ids only (`pane_ids` and `notes` are refused). The plugin derives the
+panes from the entries, gives the artist each finding's message and fix
+verbatim, and records the change itself once every pane is redrawn — do not
+also call `sbr_submit_change` or `sbr_set_panes` for it. A `RESTAGE:` entry
+restages its pane from the reviewer's own fix (the camera note is the fix, the
+shot size the first one it names) as a new shot-plan revision (refused,
+changing nothing, if the amended plan breaks the framing rules); `restage:
+false` redraws without it. The artist's brief carries the restage, and the
+change review's `shot_grammar` and `framing` reviewers judge the cuts into and
+out of each redrawn pane. The environment builder moves the pane camera with
+the `sbr_env_*` tools as usual.
 
 ## Intake
 
@@ -219,8 +224,8 @@ cosmetics, damage — wounds, dirt, wetness, tears — accessories, held props,
 build notes), and a new state at every pane where the manuscript CHANGES the
 look. Every state after a character's first must carry a `cite`: the line,
 character span or quote that causes the change; the plugin refuses one
-without. Then `sbr_look_commit`. Only the environment builder and the
-orchestrator may write it; reviewers read it (`sbr_look_get`).
+without. Then `sbr_look_commit`. Only the environment builder may write it
+(the orchestrator is refused); reviewers read it (`sbr_look_get`).
 
 - Write mode: `sbr_draw_start` is refused until a timeline is committed when
   the shot plan has any cast. Every artist pane brief and redraw brief carries
@@ -313,7 +318,36 @@ fix. A close-up with a shot-plan `motivation` is intended and not a density
 finding; in write mode the brief gives each pane's planned shot and motivation.
 
 The `orchestrator` runs the flow and records changes; the `environment_builder`
-owns the model. Neither reviews the storyboard.
+owns the model and the look timeline. Neither reviews the storyboard.
+
+## The Orchestrator Does Not Decide
+
+The orchestrator orchestrates; it never decides. It has no say over whether a
+finding is valid, how serious it is, whether it is fixed or whether a fix is
+acceptable. It spawns sessions, registers inputs, relays the owner's decisions
+verbatim and records changes. It never argues with, excuses, downgrades,
+justifies or explains away a finding, and never tells a reviewer or the
+findings reviewer what to conclude. The plugin enforces it:
+
+- `sbr_ledger_update` is refused to the orchestrator: the findings reviewer
+  sets a status, the owner settles needs-decision and waives.
+- `sbr_report` is refused to the orchestrator: a reviewer reports its own role
+  and only the findings reviewer amends another's.
+- `sbr_fix_accept` is refused: the owner accepts or rejects a fix on the page.
+- `sbr_look_upsert` / `sbr_look_commit` are the environment builder's alone.
+- `sbr_redraw` takes only OPEN `ledger_ids`; the plugin derives the panes and
+  gives the artist the findings' own message and fix verbatim.
+- `sbr_submit_change` from the orchestrator must cite the `ledger_ids` it
+  addresses on panes with open entries; it never changes a status.
+- An `sbr_phase` note is progress text only: while reviews or findings are
+  open, a note with a judgement word (false positive, not a real issue,
+  acceptable, intentional, waive, ignore, dismiss, justified, by design) is
+  refused.
+- After the findings reviewer's triage the plugin routes every open entry by
+  itself, so none is left for the orchestrator to pick from.
+
+The findings reviewer decides on the evidence alone and ignores any
+orchestrator commentary about a finding.
 
 ## Finding Severity
 
@@ -359,7 +393,10 @@ reopened and its regression count goes up.
   note as the reason, instead of leaving it idle in `reviewing`.
 - **Only the user waives, and only a `MINOR`** — on the Storyboards page, with a
   note. A waived entry cannot be reopened by a session. Put every
-  `needs-decision` entry and every proposed waiver to the user with `ask_user`.
+  `needs-decision` entry and every proposed waiver to the user with
+  `ask_user`, quoting the ledger entry verbatim (id, role, pane, message,
+  evidence, fix) with no opinion or recommendation, and relay the answer
+  verbatim.
 
 ## Issue Sweep
 
@@ -381,30 +418,35 @@ panes.
 The plugin opens one fix desk session per review round once the findings
 reviewer's turn ends with EVERY open entry that review found set with
 `sbr_ledger_update` (open, needs-decision, resolved-by-evidence or fixed);
-you can start it earlier with `sbr_fix_desk_start({ run_id })`. It runs
+the orchestrator can start it earlier with `sbr_fix_desk_start({ run_id })`. It runs
 on `settings.fix_model` (a codex: or grok: model) or, in write mode, the
 artist model; review mode without `fix_model` skips it with an activity note.
 Every finding whose entry is still `open`, with a box and a severity in
 `settings.fix_severities` (default all three), becomes part of ONE ticket per
 pane — never a resolved-by-evidence, needs-decision, waived or fixed one;
-`RESTAGE:` findings
-are left to `sbr_redraw`. The desk paints an edited pane, composites only the
+`RESTAGE:` findings go to the artist instead (write mode: the plugin sends
+them itself after the triage). The desk paints an edited pane, composites only the
 padded boxes onto the original and proposes it (`sbr_fix_proposed`), or sends
-contradicting asks to the owner (`sbr_fix_conflict` → needs-decision). The
-owner accepts or rejects each proposal on the page; you may accept with
-`sbr_fix_accept({ ticket_id })`. Accepted fixes become one storyboard
+contradicting asks to the owner (`sbr_fix_conflict` → needs-decision). Only
+the owner accepts or rejects each proposal, on the page: `sbr_fix_accept` is
+refused to every session, the orchestrator included. Accepted fixes become one storyboard
 revision and one change per batch window, re-reviewed ± 1 like any change. A
-rejected fix leaves its findings open: fix them yourself.
+rejected fix leaves its findings open for the owner.
 
 ## Changes and Re-Review
 
-Every fix — yours, the owner's or one made by a session you spawned — is
-recorded as it happens:
+Every fix the owner makes — or one made by a session spawned for it at the
+owner's request — is recorded as it happens:
 
 ```text
-sbr_submit_change({ summary, panes, env_touched, items, set_states })
+sbr_submit_change({ summary, panes, env_touched, items, set_states, ledger_ids })
 ```
 
+- From the orchestrator, a change on panes with open or needs-decision
+  entries must cite the `ledger_ids` it addresses, or it is refused. The
+  citation is recorded only, and the summary is free text: neither changes a
+  ledger status — the change review, the findings reviewer and the owner
+  decide.
 - A change that names neither panes nor items nor set states is refused: nothing
   would be re-reviewed. Name the items and set states you touched, or the later
   panes they appear in are not re-checked.

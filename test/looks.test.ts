@@ -90,7 +90,7 @@ describe("sbr_look_upsert", () => {
     const review = ok("sbr_phase", { phase: "review" }).review.id;
     const rev = { sessionId: "rev-character-1" };
     ok("sbr_brief", { review_id: review, role: "character" }, rev);
-    expect(err("sbr_look_upsert", { character: "mara", state: FIRST }, rev)).toContain("only the environment builder and the orchestrator");
+    expect(err("sbr_look_upsert", { character: "mara", state: FIRST }, rev)).toContain("only the environment builder can");
     expect(ok("sbr_look_get", {}, rev).committed.mara).toHaveLength(1);
     expect(err("sbr_look_get", { run_id: runId }, { sessionId: "stranger" })).toContain("not one of them");
   });
@@ -190,22 +190,25 @@ describe("write mode", () => {
     const { runId } = writeRun();
     expect(err("sbr_draw_start", { run_id: runId })).toContain("commit the character look timeline first");
     // A draft is not enough.
-    ok("sbr_look_upsert", { run_id: runId, character: "mara", state: FIRST });
+    registerBuilder(runId);
+    ok("sbr_look_upsert", { run_id: runId, character: "mara", state: FIRST }, EB);
     expect(err("sbr_draw_start", { run_id: runId })).toContain("commit the character look timeline first");
-    ok("sbr_look_commit", { run_id: runId });
+    ok("sbr_look_commit", { run_id: runId }, EB);
     ok("sbr_draw_start", { run_id: runId });
   });
 
   it("bounds from_pane by the shot plan before any pane is drawn", () => {
     const { runId } = writeRun();
-    expect(err("sbr_look_upsert", { run_id: runId, character: "mara", state: { from_pane: 3 } })).toContain("from 0 to 2");
+    registerBuilder(runId);
+    expect(err("sbr_look_upsert", { run_id: runId, character: "mara", state: { from_pane: 3 } }, EB)).toContain("from 0 to 2");
   });
 
   it("each artist brief carries the look in force: before and after the cited change", () => {
     const { host, runId } = writeRun();
-    ok("sbr_look_upsert", { run_id: runId, character: "mara", state: FIRST });
-    ok("sbr_look_upsert", { run_id: runId, character: "mara", state: { ...TORN, from_pane: 1 } });
-    ok("sbr_look_commit", { run_id: runId });
+    registerBuilder(runId);
+    ok("sbr_look_upsert", { run_id: runId, character: "mara", state: FIRST }, EB);
+    ok("sbr_look_upsert", { run_id: runId, character: "mara", state: { ...TORN, from_pane: 1 } }, EB);
+    ok("sbr_look_commit", { run_id: runId }, EB);
     ok("sbr_draw_start", { run_id: runId });
     const first = host.sent[host.sent.length - 1].text;
     expect(first).toContain("- Look (draw EXACTLY this");

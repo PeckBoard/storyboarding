@@ -430,8 +430,9 @@ export function recordComputedFindings(run: Run, review: Review): Finding[] {
 }
 
 
-/// Set a ledger entry's status (the orchestrator and the findings reviewer;
-/// `waived` is the user's alone, through the page).
+/// Set a ledger entry's status (the findings reviewer and the plugin itself —
+/// never the orchestrator, which orchestrates and does not decide; `waived` is
+/// the user's alone, through the page).
 export function setLedgerStatus(
   run: Run,
   id: string,
@@ -698,6 +699,8 @@ export interface ChangeInput {
   env_touched: boolean;
   items: string[];
   set_states: string[];
+  /// The ledger entries the change addresses; recorded, never a status change.
+  ledger_ids?: string[];
 }
 
 /// What the environment model contributes to the scope (PLAN.md, Scope when
@@ -751,6 +754,7 @@ export function submitChange(
     env_touched: input.env_touched,
     items: [...input.items],
     set_states: [...input.set_states],
+    ...(input.ledger_ids?.length ? { ledger_ids: [...input.ledger_ids] } : {}),
     sb_rev: run.sb_rev,
     env_rev: run.env_rev,
     submitted_by: by,

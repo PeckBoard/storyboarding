@@ -16,6 +16,7 @@ import { type EnvCamera, type EnvModel, emptyEnv } from "../src/types";
 import { PNG_1X1, runHost, setHandlers } from "./fakeHost";
 import { commitLooks } from "./looksSeed";
 import { USER, err, expireBatchWindow, ok, review, reviews, run, seedReviewing } from "./seed";
+import { seedEntry } from "./ledgerSeed";
 
 const ARTIST = { sessionId: "s2" };
 const CODEX = "codex:gpt-5.5";
@@ -288,15 +289,13 @@ describe("lens_contact, frontal_run and camera_inside", () => {
 
 const FIVE: Shot[] = [["S1-01", "LS"], ["S1-02", "MS"], ["S1-03", "MS"], ["S1-04", "MS"], ["S1-05", "LS"]];
 
+const CAMERA = "CU, over Ilo's shoulder, 60° off Mara's facing";
+
 describe("sbr_redraw with restage", () => {
-  it("amends the rows as a new shot-plan revision and briefs the artist and the reviewers", () => {
+  it("restages a RESTAGE entry's row from the reviewer's own fix and briefs the artist and the reviewers", () => {
     const { host, runId } = drawnWrite(FIVE);
-    const r = ok("sbr_redraw", {
-      run_id: runId,
-      pane_ids: ["S1-03"],
-      notes: "RESTAGE: Mara stares into the lens",
-      restage: { "S1-03": { shot: "CU", motivation: "reaction", camera_note: "over Ilo's shoulder, 60° off Mara's facing" } },
-    });
+    const id = seedEntry(runId, { pane: 2, role: "framing", message: "RESTAGE: Mara stares into the lens", fix: CAMERA });
+    const r = ok("sbr_redraw", { run_id: runId, ledger_ids: [id] });
     expect(r).toMatchObject({ restaged: ["S1-03"], shot_plan_rev: 2 });
     // Round 1 is over by the time the redraw comes back (it is not superseded, so the change review
     // keeps its own ±1 scope); the final review is held while the redraw is owed.
@@ -305,12 +304,14 @@ describe("sbr_redraw with restage", () => {
     expect(run(runId).shot_plan_rev).toBe(2);
     expect(getDrawing(runId)!.shot_plan_rev).toBe(2);
     const plan = getShotPlan(runId, 2)!;
-    expect(plan[2]).toMatchObject({ id: "S1-03", shot: "CU", motivation: "reaction", camera_note: "over Ilo's shoulder, 60° off Mara's facing" });
+    // The shot size and the camera note are the reviewer's words, verbatim.
+    expect(plan[2]).toMatchObject({ id: "S1-03", shot: "CU", camera_note: CAMERA });
     expect(getShotPlan(runId, 1)![2].shot).toBe("MS");
 
     const brief = host.sent[host.sent.length - 1];
     expect(brief.session_id).toBe("s2");
-    expect(brief.text).toContain("- RESTAGE: shot MS → CU · motivation reaction · camera: over Ilo's shoulder, 60° off Mara's facing");
+    expect(brief.text).toContain(`- RESTAGE: shot MS → CU · camera: ${CAMERA}`);
+    expect(brief.text).toContain(`${id} (framing, MAJOR, S1-03): RESTAGE: Mara stares into the lens Fix: ${CAMERA}`);
     expect(brief.text).toContain("- Shot: CU");
 
     host.files[`${work(runId)}/panes/S1-03.png`] = png("S1-03 restaged");
@@ -326,30 +327,27 @@ describe("sbr_redraw with restage", () => {
       const b = ok("sbr_brief", { review_id: change.id, role }, { sessionId: `rev-${role}-2` });
       expect(b.instructions).toContain("follows a redraw of S1-03");
       expect(b.instructions).toContain("the cut INTO it (from the pane before) and the cut OUT OF it");
-      expect(b.panes.find((p: any) => p.label === "S1-03").shot_plan).toEqual({ shot: "CU", motivation: "reaction" });
+      expect(b.panes.find((p: any) => p.label === "S1-03").shot_plan).toEqual({ shot: "CU", motivation: null });
     }
   });
 
-  it("refuses a restage that breaks the guard and changes nothing", () => {
+  it("refuses a restage that breaks the guard, and any restage the orchestrator makes up", () => {
     const { host, runId } = drawnWrite(FIVE);
     const sent = host.sent.length;
-    const e = err("sbr_redraw", {
-      run_id: runId,
-      pane_ids: ["S1-01"],
-      notes: "tighter",
-      restage: { "S1-01": { shot: "CU" } },
-    });
+    const tight = seedEntry(runId, { pane: 0, message: "RESTAGE: too far away", fix: "CU on Mara" });
+    const e = err("sbr_redraw", { run_id: runId, ledger_ids: [tight] });
     expect(e).toContain("the restaged shot plan is refused by the framing rules");
     expect(e).toContain("(S1-01)");
     expect(run(runId).shot_plan_rev).toBe(1);
     expect(getShotPlan(runId, 2)).toBeNull();
     expect(getDrawing(runId)!.redraw).toBeNull();
     expect(host.sent.length).toBe(sent);
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: ["S1-01"], notes: "x", restage: { "S1-02": { shot: "MS" } } })).toContain(
-      "restage only panes you redraw",
+    const plain = seedEntry(runId, { pane: 1, message: "Hatch drawn open", fix: "Close the hatch" });
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: [plain], restage: true })).toContain(
+      "restage applies only to entries whose message starts `RESTAGE:`",
     );
-    expect(err("sbr_redraw", { run_id: runId, pane_ids: ["S1-01"], notes: "x", restage: { "S1-01": {} } })).toContain(
-      "names nothing to change",
+    expect(err("sbr_redraw", { run_id: runId, ledger_ids: [tight], restage: { "S1-01": { shot: "MS" } } })).toContain(
+      "restage is true or false",
     );
   });
 });

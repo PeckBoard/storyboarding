@@ -14,6 +14,7 @@ import {
   expireBatchWindow,
   lastSent,
   ok,
+  recordFix,
   review,
   reviewRole,
   reviewerSid,
@@ -287,13 +288,13 @@ describe("change batching", () => {
 
   it("puts the first change in a batching review and lets a second join and widen it", () => {
     const seeded = reviewed();
-    const first = ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    const first = recordFix({ summary: "Redrew S4-03", panes: [2] });
     expect(first.joined).toBe(false);
     expect(first.review).toMatchObject({ status: "batching", scope: [1, 2, 3], label: "Change review 1" });
     expect(first.review.seconds_left).toBeGreaterThan(50);
     expect(review(seeded.runId, first.review.id).sb_rev).toBe(0);
 
-    const second = ok("sbr_submit_change", { summary: "Fixed the hand in S4-05", panes: [4] });
+    const second = recordFix({ summary: "Fixed the hand in S4-05", panes: [4] });
     expect(second.joined).toBe(true);
     expect(second.review.id).toBe(first.review.id);
     expect(second.review.scope).toEqual([1, 2, 3, 4]);
@@ -318,7 +319,7 @@ describe("change batching", () => {
 
   it("starts the review when the window has passed, freezing the revisions", () => {
     const seeded = reviewed();
-    const r = ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    const r = recordFix({ summary: "Redrew S4-03", panes: [2] });
     expireBatchWindow(seeded.runId, r.review.id);
     // Any tool call, page poll or turn end acts on the deadline: here the
     // page's own poll does it.
@@ -333,9 +334,9 @@ describe("change batching", () => {
 
   it("does not let a late change join a window that has closed", () => {
     const seeded = reviewed();
-    const first = ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    const first = recordFix({ summary: "Redrew S4-03", panes: [2] });
     expireBatchWindow(seeded.runId, first.review.id);
-    const late = ok("sbr_submit_change", { summary: "Redrew S4-01", panes: [0] });
+    const late = recordFix({ summary: "Redrew S4-01", panes: [0] });
     expect(late.joined).toBe(false);
     expect(late.review.id).not.toBe(first.review.id);
     // The closed window's review is running now; the late change waits in its
@@ -346,10 +347,10 @@ describe("change batching", () => {
 
   it("runs one review at a time: a window that closes while one runs waits", () => {
     const seeded = reviewed();
-    const first = ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    const first = recordFix({ summary: "Redrew S4-03", panes: [2] });
     expireBatchWindow(seeded.runId, first.review.id);
     page("/state");
-    const late = ok("sbr_submit_change", { summary: "Redrew S4-01", panes: [0] });
+    const late = recordFix({ summary: "Redrew S4-01", panes: [0] });
     expireBatchWindow(seeded.runId, late.review.id);
     page("/state");
     expect(review(seeded.runId, late.review.id).status).toBe("batching");
@@ -363,13 +364,13 @@ describe("change batching", () => {
 
   it("supersedes a running review the new change touches, and stops its sessions", () => {
     const seeded = reviewed();
-    const first = ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+    const first = recordFix({ summary: "Redrew S4-03", panes: [2] });
     expireBatchWindow(seeded.runId, first.review.id);
     page("/state");
     const sid = reviewerSid("anatomy", 2);
     ok("sbr_brief", { review_id: first.review.id, role: "anatomy" }, sid);
 
-    const second = ok("sbr_submit_change", { summary: "Redrew S4-03 again", panes: [2] });
+    const second = recordFix({ summary: "Redrew S4-03 again", panes: [2] });
     expect(second.superseded).toBe(first.review.id);
     const old = review(seeded.runId, first.review.id);
     expect(old.status).toBe("superseded");
@@ -413,7 +414,7 @@ describe("a change review against the ledger", () => {
   }
 
   function startChange(seeded: ReturnType<typeof roundOne>, panes: number[]) {
-    const r = ok("sbr_submit_change", { summary: "Redrew the pane", panes });
+    const r = recordFix({ summary: "Redrew the pane", panes });
     expireBatchWindow(seeded.runId, r.review.id);
     page("/state");
     return r.review.id as string;
@@ -514,7 +515,7 @@ describe("the round cap", () => {
     reviewRole(seeded.reviewId, "dialogue", { findings: { 2: { message: "Line 218 has no pane" } } });
     reviewRole(seeded.reviewId, "anatomy");
 
-    const change = ok("sbr_submit_change", { summary: "Tried a fix", panes: [2] });
+    const change = recordFix({ summary: "Tried a fix", panes: [2] });
     expireBatchWindow(seeded.runId, change.review.id);
     page("/state");
     reviewRole(change.review.id, "dialogue", {
@@ -535,14 +536,14 @@ describe("the round cap", () => {
     const seeded = seedReviewing({ roundCap: 1 });
     reviewRole(seeded.reviewId, "dialogue", { findings: { 2: { message: "Line 218 has no pane" } } });
     reviewRole(seeded.reviewId, "anatomy");
-    const change = ok("sbr_submit_change", { summary: "Tried a fix", panes: [2] });
+    const change = recordFix({ summary: "Tried a fix", panes: [2] });
     expireBatchWindow(seeded.runId, change.review.id);
     page("/state");
     reviewRole(change.review.id, "dialogue", { round: 2, findings: { 2: { message: "Line 218 has no pane" } } });
     reviewRole(change.review.id, "anatomy", { round: 2 });
     expect(run(seeded.runId).status).toBe("needs-owner");
 
-    ok("sbr_submit_change", { summary: "Added the missing pane", panes: [2] });
+    recordFix({ summary: "Added the missing pane", panes: [2] });
     const after = run(seeded.runId);
     expect(after.status).toBe("reviewing");
     expect(after.owner_reason).toBe(null);
@@ -578,7 +579,8 @@ describe("waivers", () => {
     const seeded = withMinor();
     expect(Object.keys(JSON.parse(dispatch("manifest", {})) ?? {})).toBeTruthy();
     post("/waive", { id: seeded.runId, ledger_id: "SB-F001", note: "stylised hand" });
-    expect(err("sbr_ledger_update", { ledger_id: "SB-F001", status: "open" })).toContain(
+    const fr = { sessionId: "findings-w" };
+    expect(err("sbr_ledger_update", { run_id: seeded.runId, ledger_id: "SB-F001", status: "open" }, fr)).toContain(
       "was waived by the owner; only the owner can change that",
     );
     const refused = call("sbr_waive", { id: seeded.runId });
@@ -589,7 +591,7 @@ describe("waivers", () => {
     const seeded = withMinor();
     post("/waive", { id: seeded.runId, ledger_id: "SB-F001", note: "stylised hand" });
 
-    const change = ok("sbr_submit_change", { summary: "Redrew the hand", panes: [2] });
+    const change = recordFix({ summary: "Redrew the hand", panes: [2] });
     expireBatchWindow(seeded.runId, change.review.id);
     page("/state");
     reviewRole(change.review.id, "anatomy", {
@@ -610,9 +612,8 @@ describe("the final review and closing", () => {
     const seeded = seedReviewing();
     reviewRole(seeded.reviewId, "anatomy", { findings: { 2: { message: "Six fingers on the right hand" } } });
     reviewRole(seeded.reviewId, "dialogue");
-    // The findings reviewer settles the ledger; the orchestrator's own
-    // session may do it too.
-    ok("sbr_ledger_update", { ledger_id: "SB-F001", status: "fixed", note: "redrawn" });
+    // The findings reviewer settles the ledger; the orchestrator never does.
+    ok("sbr_ledger_update", { run_id: seeded.runId, ledger_id: "SB-F001", status: "fixed", note: "redrawn" }, { sessionId: "findings-s" });
     return seeded;
   }
 
@@ -656,10 +657,11 @@ describe("the final review and closing", () => {
     const seeded = seedReviewing();
     reviewRole(seeded.reviewId, "anatomy", { findings: { 2: { message: "Six fingers" } } });
     reviewRole(seeded.reviewId, "dialogue");
-    expect(err("sbr_ledger_update", { ledger_id: "SB-F001", status: "waived" })).toContain(
+    const fr = { sessionId: "findings-o" };
+    expect(err("sbr_ledger_update", { run_id: seeded.runId, ledger_id: "SB-F001", status: "waived" }, fr)).toContain(
       "status must be one of open, fixed, resolved-by-evidence, needs-decision",
     );
-    expect(err("sbr_ledger_update", { ledger_id: "SB-F999", status: "fixed" })).toContain(
+    expect(err("sbr_ledger_update", { run_id: seeded.runId, ledger_id: "SB-F999", status: "fixed" }, fr)).toContain(
       "is not in run",
     );
   });

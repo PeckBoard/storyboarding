@@ -73,10 +73,16 @@ describe("write-mode orchestrator", () => {
       "sbr_env_commit",
       "sbr_draw_start",
       "sbr_redraw",
-      "sbr_ledger_update",
     ]) {
       expect(p).toContain(tool);
     }
+    // The orchestrator orchestrates: the prompt never hands it the ledger,
+    // a fix accept, a report amend or a free-form redraw.
+    for (const power of ["sbr_ledger_update", "sbr_fix_accept", "pane_ids, notes"]) {
+      expect(p).not.toContain(power);
+    }
+    expect(p).toContain("sbr_redraw({ run_id, ledger_ids })");
+    expect(p).toContain("You orchestrate; you never decide.");
     expect(p).toContain(".storyboards/run-w/manuscript.md");
     expect(p).toContain("pdftotext -layout book/ch1.pdf");
     expect(p).toContain("180° rule");

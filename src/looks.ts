@@ -6,8 +6,8 @@
 // between panes unless the story says so.
 //
 //   sbr_look_get     any run session                 the timeline (draft + committed)
-//   sbr_look_upsert  environment builder, orchestrator   patch one state, by from_pane
-//   sbr_look_commit  environment builder, orchestrator   freeze the draft → revision
+//   sbr_look_upsert  environment builder only           patch one state, by from_pane
+//   sbr_look_commit  environment builder only           freeze the draft → revision
 //
 // One document, `looks/<run>`: the draft the writers edit and the last
 // committed copy the briefs read. Reviewers only read it.
@@ -235,7 +235,9 @@ export function assertLooksForReview(run: Run): void {
 
 // ── The tools ───────────────────────────────────────────────────────────────
 
-const WRITERS = ["environment_builder", "orchestrator"];
+/// Who may write the look timeline: the environment builder only. The
+/// orchestrator orchestrates, it does not decide what a character looks like.
+const WRITERS = ["environment_builder"];
 
 /// The calling run session and its run; `run_id`, when given, must be its run.
 function looksCaller(a: Record<string, any>, context: any, action: string) {
@@ -343,7 +345,7 @@ export function toolLookUpsert(args: any, context: any): unknown {
   const a = argsOf(args, ["run_id", "character", "state"]);
   const { run, sid, role } = looksCaller(a, context, "edit the look timeline");
   if (!WRITERS.includes(role)) {
-    throw new Error(`a ${role} session cannot edit the look timeline; only the environment builder and the orchestrator can`);
+    throw new Error(`a ${role} session cannot edit the look timeline; only the environment builder can${role === "orchestrator" ? " (the orchestrator orchestrates, it does not decide)" : ""}`);
   }
   if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
     throw new Error(`run ${run.id} is ${run.status}; the look timeline cannot be edited`);
@@ -387,7 +389,7 @@ export function toolLookCommit(args: any, context: any): unknown {
   const a = argsOf(args, ["run_id"]);
   const { run, sid, role } = looksCaller(a, context, "commit the look timeline");
   if (!WRITERS.includes(role)) {
-    throw new Error(`a ${role} session cannot commit the look timeline; only the environment builder and the orchestrator can`);
+    throw new Error(`a ${role} session cannot commit the look timeline; only the environment builder can${role === "orchestrator" ? " (the orchestrator orchestrates, it does not decide)" : ""}`);
   }
   const doc = getLooks(run.id) ?? emptyLooks(run.id);
   if (!Object.keys(doc.draft).length) {
@@ -452,7 +454,7 @@ export const LOOK_TOOL_SCHEMAS = [
       "Add or patch ONE look state of a character in the draft timeline, matched by from_pane (a state at a " +
       "pane the character already has is patched field by field). A state after the character's first MUST " +
       "carry a cite: the manuscript line/char span or quote that causes the change; without one it is " +
-      "refused. For the environment builder and the orchestrator.",
+      "refused. For the environment builder only (the orchestrator orchestrates, it does not decide).",
     input_schema: {
       type: "object",
       properties: {
@@ -488,7 +490,7 @@ export const LOOK_TOOL_SCHEMAS = [
     description:
       "Freeze the draft look timeline as a new revision. Pane briefs, redraw briefs and the character " +
       "reviewer's brief read the committed revision. Write mode: sbr_draw_start needs one when the shot plan " +
-      "has cast. For the environment builder and the orchestrator.",
+      "has cast. For the environment builder only (the orchestrator orchestrates, it does not decide).",
     input_schema: {
       type: "object",
       properties: { run_id: RUN_ID },

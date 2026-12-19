@@ -8,7 +8,7 @@
 //   sbr_pane_done      reviewers             that pane's result
 //   sbr_finding        reviewers             one problem
 //   sbr_report         reviewers             the role's view data
-//   sbr_ledger_update  orchestrator, findings reviewer
+//   sbr_ledger_update  findings reviewer (never the orchestrator)
 //
 // The calling session is resolved through `session_index`, which core's
 // verified tool context gives us, so a role cannot claim to be another. Every
@@ -417,6 +417,43 @@ export function registerPanes(
 
 // ── sbr_phase ───────────────────────────────────────────────────────────────
 
+/// Words that judge a finding. The orchestrator's notes are progress text
+/// only: while a review or a ledger entry is open, a note with one of these
+/// is refused (case-insensitive, whole words; inflections like "waived",
+/// "ignoring" count).
+export const ORCHESTRATOR_JUDGEMENT_TERMS = [
+  "false positive",
+  "not a real issue",
+  "acceptable",
+  "intentional",
+  "waive",
+  "ignore",
+  "dismiss",
+  "justified",
+  "by design",
+] as const;
+
+const JUDGEMENT_RE = new RegExp(
+  `\\b(?:${ORCHESTRATOR_JUDGEMENT_TERMS.map((t) => {
+    const base = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const stem = /e$/.test(t) && !/\s/.test(t) ? `|${base.slice(0, -1)}ing` : "";
+    return `${base}(?:s|d|ed|ing|ly)?${stem}`;
+  }).join("|")})\\b`,
+  "i",
+);
+
+/// The judgement term in `note`, or null.
+export function judgementIn(note: string): string | null {
+  const m = JUDGEMENT_RE.exec(note ?? "");
+  return m ? m[0] : null;
+}
+
+/// A review still at work, or a ledger entry still open or waiting on the owner.
+function findingsOpen(run: Run): boolean {
+  if (listReviews(run).some((r) => r.status === "running" || r.status === "batching")) return true;
+  return Object.values(getLedger(run.id).entries).some((e) => unsettled(e.status));
+}
+
 export function toolPhase(args: any, context: any): unknown {
   const { run } = runOfSession(context, ["orchestrator"], "report the phase");
   const a = argsOf(args, ["phase", "note"]);
@@ -424,6 +461,13 @@ export function toolPhase(args: any, context: any): unknown {
   const note = optString(a, "note", LIMITS.summary);
   if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
     throw new Error(`run ${run.id} is ${run.status}; there is no phase to report`);
+  }
+  const judged = note ? judgementIn(note) : null;
+  if (judged && findingsOpen(run)) {
+    throw new Error(
+      `the orchestrator does not judge findings; the findings reviewer or the owner decides. The note says ` +
+        `"${judged}": an sbr_phase note is progress text only (what you are doing), never a view on a finding`,
+    );
   }
   if ((WRITE_PHASES as readonly string[]).includes(phase)) {
     if (runMode(run) !== "write") {
@@ -510,8 +554,13 @@ export function toolPhase(args: any, context: any): unknown {
 
 // ── sbr_submit_change ───────────────────────────────────────────────────────
 
+/// Ledger statuses still waiting on work or on a decision.
+function unsettled(status: string): boolean {
+  return status === "open" || status === "needs-decision";
+}
+
 export function toolSubmitChange(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "summary", "panes", "env_touched", "items", "set_states"]);
+  const a = argsOf(args, ["run_id", "summary", "panes", "env_touched", "items", "set_states", "ledger_ids"]);
   const { sid, entry } = callerOf(context);
   const runId = str(a.run_id) || entry?.run_id || "";
   if (!runId) {
@@ -527,12 +576,38 @@ export function toolSubmitChange(args: any, context: any): unknown {
     env_touched: optBool(a, "env_touched", false),
     items: idList(a, "items", 200),
     set_states: idList(a, "set_states", 200),
+    ledger_ids: idList(a, "ledger_ids", LIMITS.findings),
   };
   if (!input.panes.length && !input.env_touched && !input.items.length && !input.set_states.length) {
     throw new Error(
       "a change must say what it touched: panes (the pane indexes you redrew), env_touched, or the " +
         "items / set_states you moved. Nothing named means nothing would be re-reviewed.",
     );
+  }
+  // The orchestrator records the owner's fixes; it never decides what they
+  // settle. A change on panes with unsettled entries must cite the ones it
+  // addresses, and a citation is recorded only: the change review decides.
+  const ledger = getLedger(run.id).entries;
+  input.ledger_ids!.forEach((id, i) => {
+    const e = ledger[id];
+    if (!e) throw new Error(`ledger_ids[${i}] '${id}' is not in run ${run.id}'s ledger`);
+    if (!unsettled(e.status)) {
+      throw new Error(`ledger_ids[${i}] '${id}' is ${e.status}; a change can only address an open or needs-decision entry`);
+    }
+    if (input.panes.length && !input.panes.includes(e.pane)) {
+      throw new Error(`ledger_ids[${i}] '${id}' is on pane ${e.pane}, which this change does not name in panes`);
+    }
+  });
+  if (entry?.role === "orchestrator" && !input.ledger_ids!.length) {
+    const onPanes = Object.values(ledger).filter((e) => unsettled(e.status) && input.panes.includes(e.pane));
+    if (onPanes.length) {
+      throw new Error(
+        "ledger_ids is required: the panes you name have open ledger entries " +
+          `(${onPanes.slice(0, 12).map((e) => `${e.id} on pane ${e.pane}`).join(", ")}). Cite the ones the owner's ` +
+          "fix addresses; the summary is free text and never changes a status — the change review and the " +
+          "findings reviewer or the owner decide",
+      );
+    }
   }
   const out = submitChange(run, input, sid ? `session:${sid}` : "session");
   const after = requireRun(run.id);
@@ -924,9 +999,16 @@ export function toolReport(args: any, context: any): unknown {
   const { sid, entry } = callerOf(context);
   const wantRole = optString(a, "role", 40);
 
-  // A reviewer reports its own role; the orchestrator and the findings
-  // reviewer may amend another role's report (the cold-read comparison rows).
-  const amending = !!entry && (entry.role === "orchestrator" || entry.role === "findings_reviewer");
+  // A reviewer reports its own role; the findings reviewer may amend another
+  // role's report (the cold-read comparison rows). The orchestrator may not:
+  // it orchestrates, it does not decide.
+  if (entry?.role === "orchestrator") {
+    throw new Error(
+      "the orchestrator cannot send or amend a role report: it orchestrates, it does not decide. " +
+        "Each reviewer reports its own role, and the findings reviewer or the owner decides the rest",
+    );
+  }
+  const amending = !!entry && entry.role === "findings_reviewer";
   if (!entry) {
     throw new Error(
       "only a run's own sessions can report; call sbr_brief({ review_id, role }) first if you are " +
@@ -1018,7 +1100,13 @@ export function toolReport(args: any, context: any): unknown {
 export function toolLedgerUpdate(args: any, context: any): unknown {
   const a = argsOf(args, ["run_id", "ledger_id", "status", "note"]);
   const { sid, entry } = callerOf(context);
-  if (entry && entry.role !== "orchestrator" && entry.role !== "findings_reviewer") {
+  if (entry?.role === "orchestrator") {
+    throw new Error(
+      "the orchestrator cannot change the ledger: it orchestrates, it does not decide. The findings " +
+        "reviewer or the owner decides a finding's status; relay the entry to them verbatim",
+    );
+  }
+  if (entry && entry.role !== "findings_reviewer") {
     throw new Error(
       `a ${entry.role} session cannot change the ledger; report what you see with sbr_finding and ` +
         "the findings reviewer decides",
@@ -1255,7 +1343,12 @@ export const SESSION_TOOL_SCHEMAS = [
       type: "object",
       properties: {
         phase: { type: "string", enum: [...PHASES], description: "The phase you are in." },
-        note: { type: "string", description: `What you are doing now (max ${LIMITS.summary} characters).` },
+        note: {
+          type: "string",
+          description:
+            `What you are doing now: progress text only (max ${LIMITS.summary} characters). While findings are ` +
+            "open, a note that judges one (false positive, acceptable, intentional, waive, ignore, …) is refused.",
+        },
       },
       required: ["phase"],
       additionalProperties: false,
@@ -1268,7 +1361,8 @@ export const SESSION_TOOL_SCHEMAS = [
       "change review that is still batching, or starts a new one whose window other changes can join. " +
       "The scope is the panes you name ± 1, plus every later pane where an item or set state you name " +
       "persists — so name what you touched or those panes are not re-checked. A change that touches " +
-      "panes a running review is still checking supersedes that review.",
+      "panes a running review is still checking supersedes that review. The summary is free text and " +
+      "never changes a ledger status.",
     input_schema: {
       type: "object",
       properties: {
@@ -1292,6 +1386,14 @@ export const SESSION_TOOL_SCHEMAS = [
         set_states: {
           type: "array",
           description: "Ids of set states you changed (a hatch, a light, a valve).",
+          items: { type: "string" },
+        },
+        ledger_ids: {
+          type: "array",
+          description:
+            "The open (or needs-decision) ledger entries this change addresses, on the panes you name. " +
+            "Required from the orchestrator when those panes have such entries. Recorded only: a change " +
+            "never sets a status; the change review, the findings reviewer and the owner decide.",
           items: { type: "string" },
         },
       },
@@ -1439,8 +1541,8 @@ export const SESSION_TOOL_SCHEMAS = [
           type: "string",
           enum: [...REVIEWER_ROLES],
           description:
-            "Whose report this is. A reviewer may only send its own; the orchestrator and the findings " +
-            "reviewer may amend another role's (the cold-read comparison rows).",
+            "Whose report this is. A reviewer may only send its own; the findings reviewer may amend " +
+            "another role's (the cold-read comparison rows). The orchestrator is refused.",
         },
         data: { type: "object", description: "The role's view data, in the shape your brief gave you." },
       },
@@ -1453,7 +1555,7 @@ export const SESSION_TOOL_SCHEMAS = [
     description:
       "Set the status of one findings-ledger entry: open, fixed, resolved-by-evidence (the drawing " +
       "proves the finding wrong) or needs-decision (only the owner can settle it). For the " +
-      "orchestrator and the findings reviewer. A waiver is the owner's alone, on the Storyboards " +
+      "findings reviewer only: the orchestrator is refused (it orchestrates, it does not decide). A waiver is the owner's alone, on the Storyboards " +
       "page, and only for a MINOR.",
     input_schema: {
       type: "object",

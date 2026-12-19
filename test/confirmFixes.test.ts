@@ -16,7 +16,7 @@ import {
 } from "../src/prompt";
 import { getLedger, getSessionIndex } from "../src/store";
 import { type EnvModel, type Run, type ShotPane, emptyEnv } from "../src/types";
-import { ORC, err, lastSent, ok, reviewRole, run, seedReviewing } from "./seed";
+import { ORC, err, lastSent, ok, recordFix, reviewRole, run, seedReviewing } from "./seed";
 
 const CAPS = capsOf(["sbr_env_get", "sbr_geo_checks"]);
 
@@ -237,9 +237,9 @@ describe("the orchestrator's give-up", () => {
     expect(r.status).toBe("needs-owner");
     expect(r.owner_reason).toContain("the orchestrator stopped with the run waiting on it: Still stuck.");
     expect(r.owner_pause).toMatchObject({ kind: "orchestrator_stopped", session_id: "s1", resume_status: "reviewing" });
-    // Real progress picks the run back up.
-    const ledgerId = firstLedgerId(runId);
-    ok("sbr_ledger_update", { ledger_id: ledgerId, status: "needs-decision" });
+    // Real progress picks the run back up (the orchestrator records the
+    // owner's fix; it may not set the ledger).
+    recordFix({ summary: "Owner added MARA's line", panes: [1] });
     ended("s1");
     expect(run(runId).status).toBe("reviewing");
   });
@@ -247,8 +247,7 @@ describe("the orchestrator's give-up", () => {
   it("real progress between notes is not a give-up", () => {
     const { runId } = seedFindings();
     ended("s1");
-    const ledgerId = firstLedgerId(runId);
-    ok("sbr_ledger_update", { ledger_id: ledgerId, status: "needs-decision" });
+    recordFix({ summary: "Owner added MARA's line", panes: [1] });
     expect(ended("s1")).toMatchObject({ progress: true });
     expect(run(runId).stall_ends).toBe(0);
   });

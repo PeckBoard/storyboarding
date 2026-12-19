@@ -15,6 +15,7 @@ import {
   expireBatchWindow,
   lastSent,
   ok,
+  recordFix,
   review,
   reviewRole,
   reviewerSid,
@@ -49,7 +50,7 @@ function changeReview() {
   reviewRole(seeded.reviewId, "anatomy", {
     findings: { 2: { message: "Six fingers on the right hand" }, 3: { message: "Elbow bends backwards" } },
   });
-  const change = ok("sbr_submit_change", { summary: "Redrew S4-03", panes: [2] });
+  const change = recordFix({ summary: "Redrew S4-03", panes: [2] });
   expireBatchWindow(seeded.runId, change.review.id);
   page("/state");
   const reviewId = change.review.id as string;
