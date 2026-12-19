@@ -433,6 +433,7 @@ placement, object, camera and look changes go to the environment builder, whose
 commit records ONE change citing the thread and its ledger ids; an art fix is
 redrawn with the decided text (write mode) or replaces the fix desk's ask
 (review mode). The orchestrator only reads threads (`sbr_thread_get`).
+
 ## The Fix Desk
 
 The plugin opens one fix desk session per review round once the findings
