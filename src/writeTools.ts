@@ -53,11 +53,13 @@ import {
   LIMITS,
   CONVERTERS,
   SHOT_SIZES,
+  MOTIVATIONS,
   runMode,
 } from "./types";
 import {
   argsOf,
   assertRelPath,
+  enumArg,
   idArg,
   isObj,
   onlyKeys,
@@ -68,6 +70,7 @@ import {
   str,
 } from "./validate";
 import { errMsg } from "./verdict";
+import { MAX_UNMOTIVATED_TIGHT_RUN, MAX_UNMOTIVATED_TIGHT_SHARE, assertShotPlanFraming } from "./framing";
 
 /// The artist's output folder (`<work>/panes`).
 export function panesDir(runId: string): string {
@@ -285,6 +288,7 @@ const SHOT_FIELDS = [
   "dialogue",
   "action",
   "prompt",
+  "motivation",
 ];
 
 function optId(raw: Record<string, any>, name: string, where: string): string | null {
@@ -338,6 +342,7 @@ export function parseShotPane(raw: unknown, where: string, chars: number): ShotP
       dialogue.push({ speaker: reqString(d, "speaker", LIMITS.speaker, w), line: reqString(d, "line", LIMITS.dialogueLine, w) });
     });
   }
+  const motivation = enumArg(raw, "motivation", MOTIVATIONS, where);
   return {
     id,
     beat: reqString(raw, "beat", LIMITS.summary, where),
@@ -350,6 +355,7 @@ export function parseShotPane(raw: unknown, where: string, chars: number): ShotP
     dialogue,
     action: reqString(raw, "action", LIMITS.message, where),
     prompt: reqString(raw, "prompt", LIMITS.evidence, where),
+    ...(motivation ? { motivation } : {}),
   };
 }
 
@@ -381,6 +387,7 @@ export function toolShotPlanSet(args: any, context: any): unknown {
     ids.add(p.id);
     return p;
   });
+  assertShotPlanFraming(items);
 
   const rev = (Number(run.shot_plan_rev) || 0) + 1;
   const header = putShotPlan(run.id, rev, items);
@@ -669,8 +676,56 @@ export function toolPaneDrawn(args: any, context: any): unknown {
 
 // ── sbr_redraw ──────────────────────────────────────────────────────────────
 
+/// One pane's restage on `sbr_redraw`: what changes in its shot-plan row.
+export interface Restage {
+  shot?: ShotPane["shot"];
+  /// null clears the row's motivation.
+  motivation?: ShotPane["motivation"] | null;
+  prompt?: string;
+  camera_note?: string;
+}
+
+const RESTAGE_FIELDS = ["shot", "motivation", "prompt", "camera_note"];
+
+/// `restage` of `sbr_redraw`, strictly: keys are listed pane ids, each value
+/// names at least one field.
+export function parseRestage(raw: unknown, ids: string[]): Record<string, Restage> {
+  if (raw === undefined || raw === null) return {};
+  if (!isObj(raw)) throw new Error("restage must be an object of pane id → { shot, motivation, prompt, camera_note }");
+  const out: Record<string, Restage> = {};
+  for (const [id, v] of Object.entries(raw)) {
+    const where = `restage.${id}`;
+    if (!ids.includes(id)) throw new Error(`${where}: pane '${id}' is not in pane_ids; restage only panes you redraw`);
+    if (!isObj(v)) throw new Error(`${where} must be an object { shot?, motivation?, prompt?, camera_note? }`);
+    onlyKeys(v, RESTAGE_FIELDS, where);
+    const r: Restage = {};
+    if (v.shot !== undefined) r.shot = reqEnum(v, "shot", SHOT_SIZES, where);
+    if (v.motivation !== undefined) r.motivation = enumArg(v, "motivation", MOTIVATIONS, where);
+    if (v.prompt !== undefined) r.prompt = reqString(v, "prompt", LIMITS.evidence, where);
+    if (v.camera_note !== undefined) r.camera_note = reqString(v, "camera_note", LIMITS.message, where);
+    if (!Object.keys(r).length) throw new Error(`${where} names nothing to change: give shot, motivation, prompt or camera_note`);
+    out[id] = r;
+  }
+  return out;
+}
+
+/// The plan with the restaged rows amended.
+export function applyRestage(plan: ShotPane[], restage: Record<string, Restage>): ShotPane[] {
+  return plan.map((p) => {
+    const r = restage[p.id];
+    if (!r) return p;
+    const next: ShotPane = { ...p };
+    if (r.shot) next.shot = r.shot;
+    if (r.prompt) next.prompt = r.prompt;
+    if (r.camera_note) next.camera_note = r.camera_note;
+    if (r.motivation === null) delete next.motivation;
+    else if (r.motivation) next.motivation = r.motivation;
+    return next;
+  });
+}
+
 export function toolRedraw(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "pane_ids", "notes"]);
+  const a = argsOf(args, ["run_id", "pane_ids", "notes", "restage"]);
   const { run } = writeRun(context, a, ["orchestrator"], "ask for a redraw");
   if (!listReviews(run).some((r) => r.kind === "full")) {
     throw new Error("a redraw comes after round 1; the artist is still drawing the first pass");
@@ -681,7 +736,7 @@ export function toolRedraw(args: any, context: any): unknown {
   if (doc.redraw) {
     throw new Error(`a redraw is already under way; still to redraw: ${artistPending(doc).join(", ")}`);
   }
-  const plan = currentShotPlan(run);
+  const oldPlan = currentShotPlan(run);
   if (!Array.isArray(a.pane_ids) || !a.pane_ids.length) {
     throw new Error("pane_ids is required: the shot-plan ids of the panes to redraw");
   }
@@ -692,20 +747,37 @@ export function toolRedraw(args: any, context: any): unknown {
   (a.pane_ids as unknown[]).forEach((v, i) => {
     const id = typeof v === "string" ? v.trim() : "";
     if (!id) throw new Error(`pane_ids[${i}] must be a pane id`);
-    if (!plan.some((p) => p.id === id)) throw new Error(`pane_ids[${i}] '${id}' is not in the shot plan`);
+    if (!oldPlan.some((p) => p.id === id)) throw new Error(`pane_ids[${i}] '${id}' is not in the shot plan`);
     if (!ids.includes(id)) ids.push(id);
   });
   const notes = reqString(a, "notes", LIMITS.redrawNotes);
+  // A restage amends the listed rows; the amended plan must pass the framing
+  // rules like a new plan, or nothing changes.
+  const restage = parseRestage(a.restage, ids);
+  const restaged = Object.keys(restage).length > 0;
+  const plan = restaged ? applyRestage(oldPlan, restage) : oldPlan;
+  if (restaged) assertShotPlanFraming(plan, "the restaged shot plan");
+  const newRev = restaged ? (Number(run.shot_plan_rev) || 0) + 1 : Number(run.shot_plan_rev) || 0;
+  if (restaged) putShotPlan(run.id, newRev, plan);
   const panes = placedPlan(run, plan).filter((p) => ids.includes(p.id));
 
   doc.redraw = { pane_ids: panes.map((p) => p.id), notes, done: {}, started_at: nowIso() };
   putDrawing(doc);
   try {
-    orchestrateSend(sid, artistRedrawBrief(run, panes, notes, (p) => firstDrawnByCast(plan, doc, p.id)));
+    orchestrateSend(
+      sid,
+      artistRedrawBrief(run, panes, notes, (p) => firstDrawnByCast(plan, doc, p.id), restaged ? { before: oldPlan, restage } : undefined),
+    );
   } catch (e) {
     doc.redraw = null;
     putDrawing(doc);
     throw new Error(`the artist session could not be briefed: ${errMsg(e)}`);
+  }
+  // The run moves to the restaged plan only once the artist has it.
+  if (restaged) {
+    run.shot_plan_rev = newRev;
+    doc.shot_plan_rev = newRev;
+    putDrawing(doc);
   }
   // A fresh job: the artist's silent-turn count starts again.
   const entry = getSessionIndex(sid);
@@ -714,9 +786,14 @@ export function toolRedraw(args: any, context: any): unknown {
   bumpRunProgress(run);
   run.updated_at = nowIso();
   putRun(run);
-  appendActivity(run.id, `Redraw asked: ${ids.join(", ")}`, "info");
+  appendActivity(
+    run.id,
+    `Redraw asked: ${ids.join(", ")}` + (restaged ? ` (restaged ${Object.keys(restage).join(", ")}; shot plan r${newRev})` : ""),
+    "info",
+  );
   return {
     redraw: ids,
+    ...(restaged ? { restaged: Object.keys(restage), shot_plan_rev: newRev } : {}),
     next:
       "The artist redraws them; when every one is handed in the plugin records one change and a change " +
       "review follows. End your turn and wait.",
@@ -843,6 +920,14 @@ export const WRITE_TOOL_SCHEMAS = [
               },
               action: { type: "string", description: `What happens (max ${LIMITS.message} characters).` },
               prompt: { type: "string", description: `The image prompt for the artist (max ${LIMITS.evidence} characters).` },
+              motivation: {
+                type: "string",
+                enum: [...MOTIVATIONS],
+                description:
+                  `Why a tight pane (ECU, CU, MCU) is tight on purpose. Unmotivated close-ups are limited: at ` +
+                  `most ${Math.round(MAX_UNMOTIVATED_TIGHT_SHARE * 100)}% of the panes, at most ${MAX_UNMOTIVATED_TIGHT_RUN} in a row within a scene, and none before the scene's first ` +
+                  "MS or wider shot. pov and direct_address also allow the character to look into the lens.",
+              },
             },
             required: ["id", "beat", "manuscript_span", "shot", "action", "prompt"],
             additionalProperties: false,
@@ -900,7 +985,9 @@ export const WRITE_TOOL_SCHEMAS = [
     description:
       "After round 1: ask the artist to redraw some panes, with notes on what to change. Each redrawn pane " +
       "replaces the old image; when all of them are in, the plugin records ONE change covering them and a " +
-      "change review follows, so do not call sbr_submit_change for them." +
+      "change review follows, so do not call sbr_submit_change for them. `restage` amends a pane's " +
+      "shot-plan row (shot size, motivation, image prompt, camera note) as a new shot-plan revision; the " +
+      "amended plan must pass the same framing rules as sbr_shot_plan_set, or nothing changes." +
       WRITE_ONLY,
     input_schema: {
       type: "object",
@@ -908,6 +995,30 @@ export const WRITE_TOOL_SCHEMAS = [
         run_id: RUN_ID,
         pane_ids: { type: "array", items: { type: "string" }, description: "Shot-plan ids of the panes to redraw." },
         notes: { type: "string", description: `What to change (max ${LIMITS.redrawNotes} characters).` },
+        restage: {
+          type: "object",
+          description:
+            "Optional: pane id (one of pane_ids) → how to restage it. Use it when the fix is a new shot " +
+            "(wider size, camera 45° or more off the character's facing, over-the-shoulder, profile). Move " +
+            "the environment camera with the sbr_env_* tools as usual.",
+          additionalProperties: {
+            type: "object",
+            properties: {
+              shot: { type: "string", enum: [...SHOT_SIZES], description: "New shot size." },
+              motivation: {
+                type: ["string", "null"],
+                enum: [...MOTIVATIONS, null],
+                description: "New motivation for a tight pane; null clears it.",
+              },
+              prompt: { type: "string", description: `New image prompt (max ${LIMITS.evidence} characters).` },
+              camera_note: {
+                type: "string",
+                description: `Where the camera goes, e.g. "over Ilo's left shoulder, 60° off Mara's facing" (max ${LIMITS.message} characters).`,
+              },
+            },
+            additionalProperties: false,
+          },
+        },
       },
       required: ["run_id", "pane_ids", "notes"],
       additionalProperties: false,

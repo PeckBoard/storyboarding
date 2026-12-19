@@ -123,6 +123,23 @@ export function runMode(run: Pick<Run, "mode">): RunMode {
 export const SHOT_SIZES = ["ECU", "CU", "MCU", "MS", "MLS", "LS", "ELS", "OTS", "POV", "INSERT"] as const;
 export type ShotSize = (typeof SHOT_SIZES)[number];
 
+/// Tight shot sizes (Sequence Framing Checks): the shot-plan guard and the
+/// geometry engine's frontality checks treat these as close-ups.
+export const TIGHT_SHOTS = ["ECU", "CU", "MCU"] as const;
+/// "MS or wider": what establishes a scene before a tight shot may come.
+export const WIDE_SHOTS = ["MS", "MLS", "LS", "ELS"] as const;
+
+export function isTightShot(shot: unknown): boolean {
+  return typeof shot === "string" && (TIGHT_SHOTS as readonly string[]).includes(shot);
+}
+
+/// Why a shot-plan pane is tight on purpose. A motivated close-up is not a
+/// density finding; `pov` and `direct_address` also allow eyes into the lens.
+export const MOTIVATIONS = ["reaction", "insert", "reveal", "emotion_peak", "pov", "direct_address"] as const;
+export type Motivation = (typeof MOTIVATIONS)[number];
+/// Motivations under which a character may look into the lens.
+export const LENS_MOTIVATIONS: readonly Motivation[] = ["pov", "direct_address"];
+
 /// Source document types write mode accepts as a folder file.
 export const SOURCE_EXTENSIONS = ["pdf", "docx", "odt", "md", "txt", "html", "epub"] as const;
 
@@ -385,6 +402,10 @@ export interface ShotPane {
   dialogue: { speaker: string; line: string }[];
   action: string;
   prompt: string;
+  /// Why the pane is tight on purpose (absent = unmotivated).
+  motivation?: Motivation;
+  /// A restage's note on where the camera goes (set by `sbr_redraw` restage).
+  camera_note?: string;
 }
 
 /// `manuscript/<run>`: the extracted chapter text's metadata (write mode).

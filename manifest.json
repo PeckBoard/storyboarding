@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size); changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -1123,6 +1123,18 @@
                 "prompt": {
                   "type": "string",
                   "description": "The image prompt for the artist (max 1200 characters)."
+                },
+                "motivation": {
+                  "type": "string",
+                  "enum": [
+                    "reaction",
+                    "insert",
+                    "reveal",
+                    "emotion_peak",
+                    "pov",
+                    "direct_address"
+                  ],
+                  "description": "Why a tight pane (ECU, CU, MCU) is tight on purpose. Unmotivated close-ups are limited: at most 35% of the panes, at most 2 in a row within a scene, and none before the scene's first MS or wider shot. pov and direct_address also allow the character to look into the lens."
                 }
               },
               "required": [
@@ -1199,7 +1211,7 @@
     },
     {
       "name": "sbr_redraw",
-      "description": "After round 1: ask the artist to redraw some panes, with notes on what to change. Each redrawn pane replaces the old image; when all of them are in, the plugin records ONE change covering them and a change review follows, so do not call sbr_submit_change for them. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
+      "description": "After round 1: ask the artist to redraw some panes, with notes on what to change. Each redrawn pane replaces the old image; when all of them are in, the plugin records ONE change covering them and a change review follows, so do not call sbr_submit_change for them. `restage` amends a pane's shot-plan row (shot size, motivation, image prompt, camera note) as a new shot-plan revision; the amended plan must pass the same framing rules as sbr_shot_plan_set, or nothing changes. Write-mode runs only; the plugin resolves which run and role you are from the session you call it in.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1217,6 +1229,56 @@
           "notes": {
             "type": "string",
             "description": "What to change (max 2000 characters)."
+          },
+          "restage": {
+            "type": "object",
+            "description": "Optional: pane id (one of pane_ids) → how to restage it. Use it when the fix is a new shot (wider size, camera 45° or more off the character's facing, over-the-shoulder, profile). Move the environment camera with the sbr_env_* tools as usual.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "shot": {
+                  "type": "string",
+                  "enum": [
+                    "ECU",
+                    "CU",
+                    "MCU",
+                    "MS",
+                    "MLS",
+                    "LS",
+                    "ELS",
+                    "OTS",
+                    "POV",
+                    "INSERT"
+                  ],
+                  "description": "New shot size."
+                },
+                "motivation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "reaction",
+                    "insert",
+                    "reveal",
+                    "emotion_peak",
+                    "pov",
+                    "direct_address",
+                    null
+                  ],
+                  "description": "New motivation for a tight pane; null clears it."
+                },
+                "prompt": {
+                  "type": "string",
+                  "description": "New image prompt (max 1200 characters)."
+                },
+                "camera_note": {
+                  "type": "string",
+                  "description": "Where the camera goes, e.g. \"over Ilo's left shoulder, 60° off Mara's facing\" (max 600 characters)."
+                }
+              },
+              "additionalProperties": false
+            }
           }
         },
         "required": [

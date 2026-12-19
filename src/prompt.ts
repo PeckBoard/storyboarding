@@ -4,6 +4,7 @@
 // `sbr_brief` returns (PLAN.md, Sessions and MCP Tools). Pure: no host calls
 // and no store access, so each string is testable on its own.
 
+import { MAX_UNMOTIVATED_TIGHT_RUN, MAX_UNMOTIVATED_TIGHT_SHARE } from "./framing";
 import { describeSchema } from "./schemas";
 import {
   type Change,
@@ -165,7 +166,15 @@ function writeSystemPrompt(run: Run, caps: Caps): string {
     "   - Keep the 180° rule within a scene: characters hold their screen sides unless a pane shows",
     "     the camera crossing the line.",
     "   - Vary shot sizes; move closer as tension rises; cut on reactions as well as actions.",
-    "   - One beat per pane: one action or one reaction, never a sequence of events.",
+    "   - Vary shot sizes; move closer as tension rises; cut on reactions as well as actions.",
+    "   - Framing rules (the plugin refuses a plan that breaks them, naming the panes). A tight pane is",
+    "     an ECU, CU or MCU. Give a tight pane that is tight ON PURPOSE a `motivation`: reaction,",
+    "     insert, reveal, emotion_peak, pov (we see what the character sees) or direct_address (the",
+    "     character speaks to the lens). Unmotivated tight panes may be at most",
+    `     ${Math.round(MAX_UNMOTIVATED_TIGHT_SHARE * 100)}% of all panes, at most ${MAX_UNMOTIVATED_TIGHT_RUN} in a row within one scene, and none before the scene's`,
+    "     first MS or wider shot (MS, MLS, LS, ELS). Do not stage a close-up straight into the face:",
+    "     put the camera 45° or more off the character's facing (three-quarter, profile, over the",
+    "     shoulder); only pov and direct_address look into the lens.",
     `   - At most ${LIMITS.panes} panes.`,
     ...env,
     "4. DRAW AND REVIEW. Call sbr_draw_start({ run_id, converter }). The plugin creates the artist session and",
@@ -476,6 +485,24 @@ export function changeMessage(run: Run, review: Review, change: Change, joined: 
   );
 }
 
+/// The sequence checklist `shot_grammar` and `framing` share (Sequence
+/// Framing Checks): a board of frontal close-ups reads as portraits, not a
+/// film, and a pane judged on its own never shows it.
+export const SEQUENCE_CHECKLIST: string[] = [
+  "Judge every pane IN SEQUENCE: open it together with its previous and its next pane",
+  "(sbr_pane_image for each of the three) and check, across the cuts:",
+  "  1. repeated tight frontal framing (close-up after close-up with the camera on the face's axis);",
+  "  2. unintended lens contact (the character's eyes look straight into the lens);",
+  "  3. an unclear gaze target (who or what the character is looking at cannot be told);",
+  "  4. hidden or cropped action (the beat's action is out of frame or cut off by the framing);",
+  "  5. broken continuity across the cut (screen side, eyeline, props or pose do not carry over).",
+  "Each such finding names its pane, and its `fix` is a concrete restage: the new shot size AND the",
+  "camera position or angle (e.g. `MS, camera 60° off Mara's facing, over Ilo's shoulder`). Start the",
+  "message with `RESTAGE:` when restaging the pane is the fix. A close-up with a shot-plan",
+  "`motivation` (reaction, insert, reveal, emotion_peak, pov, direct_address) is intended: it is not",
+  "a density finding, and pov / direct_address may look into the lens.",
+];
+
 // ── Reviewer briefs ─────────────────────────────────────────────────────────
 
 /// What each role checks, in the words of PLAN.md's Roles table, plus what it
@@ -506,6 +533,7 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "Check the 180° line, the 30° rule, eyelines and the shot-size progression across consecutive",
     "panes of the same scene. Say what the DRAWING shows (shot size, which side of frame each",
     "character is on, where the eyeline goes); the model's expectation is computed for you.",
+    ...SEQUENCE_CHECKLIST,
   ],
   coverage: [
     "Check that every beat of the manuscript is covered by a pane, and run the board format",
@@ -533,6 +561,7 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "Compare the DRAWN pane with the pane camera in the 3D model. Say what the drawing shows (shot",
     "size and camera angle); the expected shot size and the expected character boxes are computed",
     "from the camera. A drawn close-up where the camera is four metres away is a finding.",
+    ...SEQUENCE_CHECKLIST,
   ],
   inventory: [
     "Derive the list of items each room must hold from the manuscript and the references YOURSELF,",
@@ -597,6 +626,9 @@ export function reviewerInstructions(
   );
   return out;
 }
+/// The roles that get each pane's planned shot and motivation in a write
+/// run's brief (Sequence Framing Checks).
+export const FRAMING_PLAN_ROLES: readonly ReviewerRole[] = ["shot_grammar", "framing"];
 /// The roles that get each pane's shot-plan row (beat, action, dialogue) in a
 /// write run's brief: the words live there, not in the drawing.
 export const SHOT_PLAN_ROLES: readonly ReviewerRole[] = ["dialogue", "coverage", "timing_sound"];
@@ -604,7 +636,7 @@ export const SHOT_PLAN_ROLES: readonly ReviewerRole[] = ["dialogue", "coverage",
 /// Extra instructions for a reviewer of a WRITE-mode run: the artist is told
 /// not to draw speech or captions, so the dialogue is checked against the
 /// shot plan (given per pane in `panes[].shot_plan`), never against the image.
-export function writeModeReviewerLines(role: ReviewerRole): string[] {
+export function writeModeReviewerLines(role: ReviewerRole, redrawn: string[] = []): string[] {
   const out = [
     "",
     "This storyboard was DRAWN FROM A SHOT PLAN (write mode). Speech balloons and captions are not",
@@ -621,6 +653,19 @@ export function writeModeReviewerLines(role: ReviewerRole): string[] {
       "no pane, a wrong speaker, a beat no pane carries, or a shot too short for its lines is a",
       "finding; text absent from the image is not.",
     );
+  }
+  if ((FRAMING_PLAN_ROLES as ReviewerRole[]).includes(role)) {
+    out.push(
+      "Each pane in `panes` carries its planned shot and motivation (`shot_plan`: shot, motivation;",
+      "motivation null = none). A tight pane with a motivation is intended: not a density finding.",
+    );
+    if (redrawn.length) {
+      out.push(
+        `This change review follows a redraw of ${redrawn.join(", ")}. For EACH redrawn pane judge, and`,
+        "say in your report, the cut INTO it (from the pane before) and the cut OUT OF it (to the pane",
+        "after): shot-size jump, screen side, eyeline and frontality across both cuts.",
+      );
+    }
   }
   return out;
 }
@@ -740,6 +785,8 @@ function paneRowLines(pane: ShotPaneLike): string[] {
     `- Action: ${pane.action}`,
     `- Dialogue (for the acting; do NOT draw the words): ${dialogue}`,
     `- Image prompt: ${pane.prompt}`,
+    ...(pane.motivation ? [`- Motivation: ${pane.motivation}`] : []),
+    ...(pane.camera_note ? [`- Camera: ${pane.camera_note}`] : []),
   ];
 }
 
@@ -796,13 +843,37 @@ export function artistPaneBrief(
   ].join("\n");
 }
 
+/// What a restage changes in one pane's row (writeTools' `Restage`).
+export interface RestageLike {
+  shot?: string;
+  motivation?: string | null;
+  prompt?: string;
+  camera_note?: string;
+}
+
+/// The restage block of one pane in a redraw brief: the new staging against
+/// the row it replaces.
+function restageLines(before: ShotPaneLike | undefined, r: RestageLike): string[] {
+  const bits: string[] = [];
+  if (r.shot) bits.push(`shot ${before && before.shot !== r.shot ? `${before.shot} → ` : ""}${r.shot}`);
+  if (r.motivation !== undefined) bits.push(`motivation ${r.motivation ?? "none"}`);
+  if (r.camera_note) bits.push(`camera: ${r.camera_note}`);
+  if (r.prompt) bits.push("new image prompt (below)");
+  return [
+    `- RESTAGE: ${bits.join(" · ")}. This is a NEW SHOT, not a touch-up: redraw it from the new camera`,
+    "  position and shot size; keep the characters on model and the set geography.",
+  ];
+}
+
 /// A redraw request after a review (`sbr_redraw`). The panes are redrawn in the
-/// listed order, one image per turn, each over its existing file.
+/// listed order, one image per turn, each over its existing file. `restaged`
+/// carries the plan before the restage and each restaged pane's changes.
 export function artistRedrawBrief(
   run: Run,
   panes: ShotPaneLike[],
   notes: string,
   firstDrawn?: (pane: ShotPaneLike) => Record<string, CastRef>,
+  restaged?: { before: ShotPaneLike[]; restage: Record<string, RestageLike> },
 ): string {
   return [
     `Redraw ${panes.length} pane${panes.length === 1 ? "" : "s"}: ${panes.map((p) => p.id).join(", ")}.`,
@@ -814,7 +885,16 @@ export function artistRedrawBrief(
     "pane's image and end your turn.",
     ...panes.flatMap((p) => {
       const onModel = onModelLine(run, p.cast, firstDrawn?.(p));
-      return ["", `### ${p.id}`, ...paneRowLines(p), ...(onModel ? [onModel] : []), ...convertLines(run, p.id)];
+      const r = restaged?.restage[p.id];
+      const restage = r ? restageLines(restaged!.before.find((b) => b.id === p.id), r) : [];
+      return [
+        "",
+        `### ${p.id}`,
+        ...restage,
+        ...paneRowLines(p),
+        ...(onModel ? [onModel] : []),
+        ...convertLines(run, p.id),
+      ];
     }),
   ].join("\n");
 }

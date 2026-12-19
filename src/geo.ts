@@ -58,17 +58,31 @@ export function geoPanes(runId: string, sbRev: number): GeoPane[] {
   return getPanes(runId, sbRev).map((p) => ({ index: p.index, label: p.label, scene: p.scene }));
 }
 
+/// Write mode: each pane's planned shot size and motivation from the current
+/// shot plan (matched by label = pane id), for the framing checks. Review
+/// mode has no plan: only a drawn shot is known there.
+export function withPlan(run: Run, panes: GeoPane[]): GeoPane[] {
+  if (run.mode !== "write" || !(Number(run.shot_plan_rev) > 0)) return panes;
+  const rows = new Map((getShotPlan(run.id, Number(run.shot_plan_rev)) ?? []).map((p) => [p.id, p]));
+  return panes.map((p) => {
+    const row = rows.get(p.label);
+    return row ? { ...p, shot: row.shot, motivation: row.motivation ?? null } : p;
+  });
+}
+
 /// The registered panes or, in a write run before they are drawn, the shot
 /// plan's rows as panes (index = plan order, label = pane id, the same as
 /// they will be registered), so the environment builder's geometry checks
 /// cover the planned panes.
 export function plannedPanes(run: Run): GeoPane[] {
   const registered = geoPanes(run.id, run.sb_rev);
-  if (registered.length || run.mode !== "write" || !(Number(run.shot_plan_rev) > 0)) return registered;
+  if (registered.length || run.mode !== "write" || !(Number(run.shot_plan_rev) > 0)) return withPlan(run, registered);
   return (getShotPlan(run.id, Number(run.shot_plan_rev)) ?? []).map((p, index) => ({
     index,
     label: p.id,
     scene: sceneOf(p.id),
+    shot: p.shot,
+    motivation: p.motivation ?? null,
   }));
 }
 
@@ -117,7 +131,7 @@ export function drawnOf(runId: string, reviewId: string): Record<string, GeoDraw
 export function geoForReview(run: Run, review: Review): GeoOutput {
   return runGeometry({
     env: envOf(run.id, review.env_rev, review.created_at),
-    panes: geoPanes(run.id, review.sb_rev > 0 ? review.sb_rev : run.sb_rev),
+    panes: withPlan(run, geoPanes(run.id, review.sb_rev > 0 ? review.sb_rev : run.sb_rev)),
     drawn: drawnOf(run.id, review.id),
     scope: review.scope,
   });
@@ -163,7 +177,12 @@ export function computedFindings(out: GeoOutput, roles: string[]): ComputedFindi
 const ROLE_FACTS: Record<string, (f: GeoFact) => boolean> = {
   geospatial: (f) => f.role === "geospatial",
   framing: (f) => f.role === "framing",
-  shot_grammar: (f) => f.check === "line_180" || f.check === "expected_shot" || f.check === "drawn_side",
+  shot_grammar: (f) =>
+    f.check === "line_180" ||
+    f.check === "expected_shot" ||
+    f.check === "drawn_side" ||
+    f.check === "lens_contact" ||
+    f.check === "frontal_run",
 };
 
 export function rolesWithGeo(): string[] {
@@ -190,7 +209,9 @@ export function geoBlock(
     checks: facts,
     note: opts.advisory
       ? "These results are computed from the environment model for your information: the findings " +
-        "they imply are filed under the geospatial and framing reviewers, not under you."
+        "they imply are filed under the geospatial and framing reviewers, not under you — except " +
+        "frontal_run (a run of tight frontal panes), which is ALREADY recorded as your computed " +
+        "finding: confirm it against the drawings."
       : problems.length
         ? "Each problem below is ALREADY recorded as a computed finding of this review. Confirm it " +
           "against the drawing: say so in your report, and report a finding of your own only for " +

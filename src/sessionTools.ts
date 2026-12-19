@@ -41,6 +41,7 @@ import {
   ROLE_BRIEFS,
   findingsReviewerInstructions,
   SHOT_PLAN_ROLES,
+  FRAMING_PLAN_ROLES,
   reportShape,
   reviewerInstructions,
   spawnMessage,
@@ -58,6 +59,7 @@ import {
   getReport,
   getReview,
   getShotPlan,
+  getChange,
   listReviews,
   listRuns,
   nowIso,
@@ -633,8 +635,10 @@ export function toolBrief(args: any, context: any): unknown {
   // Write mode: the words live in the shot plan, not in the drawings, so the
   // roles that check them get each pane's row (matched by label = pane id).
   const write = runMode(fresh) === "write";
+  const wordsRole = (SHOT_PLAN_ROLES as string[]).includes(role);
+  const framingRole = (FRAMING_PLAN_ROLES as string[]).includes(role);
   const planRows =
-    write && (SHOT_PLAN_ROLES as string[]).includes(role)
+    write && (wordsRole || framingRole)
       ? new Map((getShotPlan(fresh.id, Number(fresh.shot_plan_rev) || 0) ?? []).map((p) => [p.id, p]))
       : null;
   const inScope = review.scope.map((i) => {
@@ -649,9 +653,23 @@ export function toolBrief(args: any, context: any): unknown {
       image_path: p?.image_path ?? null,
       page_image_path: p?.page_image_path ?? null,
       status: state.panes[String(i)] ?? "pending",
-      ...(row ? { shot_plan: { beat: row.beat, action: row.action, dialogue: row.dialogue } } : {}),
+      ...(row && wordsRole ? { shot_plan: { beat: row.beat, action: row.action, dialogue: row.dialogue } } : {}),
+      ...(row && framingRole ? { shot_plan: { shot: row.shot, motivation: row.motivation ?? null } } : {}),
     };
   });
+  // A change review after a redraw: the panes the changes touched, so the
+  // framing roles judge the cuts into and out of each one.
+  const redrawn =
+    write && framingRole && review.kind === "change"
+      ? [
+          ...new Set(
+            review.change_ids
+              .flatMap((id) => getChange(fresh.id, id)?.panes ?? [])
+              .map((i) => panes[i]?.label)
+              .filter((l): l is string => !!l),
+          ),
+        ]
+      : [];
 
   // The cold read never sees the manuscript, the references or the ledger —
   // that is the whole point of the role (PLAN.md, Roles).
@@ -687,7 +705,7 @@ export function toolBrief(args: any, context: any): unknown {
       ...ROLE_BRIEFS[role],
       "",
       ...reviewerInstructions(review, role, paneLabels(fresh, review, review.scope), showLedger),
-      ...(write ? writeModeReviewerLines(role) : []),
+      ...(write ? writeModeReviewerLines(role, redrawn) : []),
     ].join("\n"),
     panes: inScope,
     geo: geoBrief(fresh, review, role),

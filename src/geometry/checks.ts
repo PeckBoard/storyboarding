@@ -18,8 +18,12 @@
 // | `in_frame`       | whether each character's projected box is in frame     |
 // | `drawn_shot`     | the drawn shot size against the expected one           |
 // | `drawn_angle`    | the drawn camera angle against the camera              |
-// | `drawn_side`     | the drawn screen side against the projection           |
 // | `drawn_in_frame` | the characters the drawing shows against the frame     |
+// | `lens_contact`   | a tight pane whose subject faces the lens (within      |
+// |                  | FRONTAL_DEG of the bearing to the camera)              |
+// | `frontal_run`    | FRONTAL_RUN_MIN or more tight frontal panes in a row   |
+// | `camera_inside`  | the camera stands within CAMERA_INSIDE_M of a character |
+//
 //
 // A pair check is reported on the LATER pane, which is the pane a reviewer is
 // looking at when it is told about it.
@@ -62,6 +66,9 @@ export const GEO_CHECKS = [
   "drawn_angle",
   "drawn_side",
   "drawn_in_frame",
+  "lens_contact",
+  "frontal_run",
+  "camera_inside",
 ] as const;
 export type GeoCheck = (typeof GEO_CHECKS)[number];
 
@@ -69,7 +76,9 @@ export type GeoCheck = (typeof GEO_CHECKS)[number];
 /// are attributed to `geospatial` or `framing`). Everything decided on the
 /// 2D plan is the geospatial reviewer's; everything decided by projecting
 /// through the pane camera is the framing reviewer's.
-export const CHECK_ROLE: Record<GeoCheck, "geospatial" | "framing"> = {
+export type GeoRole = "geospatial" | "framing" | "shot_grammar";
+
+export const CHECK_ROLE: Record<GeoCheck, GeoRole> = {
   line_180: "geospatial",
   route_wall: "geospatial",
   sightline: "geospatial",
@@ -81,6 +90,9 @@ export const CHECK_ROLE: Record<GeoCheck, "geospatial" | "framing"> = {
   drawn_angle: "framing",
   drawn_side: "framing",
   drawn_in_frame: "framing",
+  lens_contact: "framing",
+  frontal_run: "shot_grammar",
+  camera_inside: "framing",
 };
 
 /// Severity of a check that fails. A route through a wall cannot be drawn at
@@ -97,6 +109,9 @@ export const CHECK_SEVERITY: Record<GeoCheck, Severity> = {
   drawn_angle: "MAJOR",
   drawn_side: "MAJOR",
   drawn_in_frame: "MAJOR",
+  lens_contact: "MAJOR",
+  frontal_run: "MAJOR",
+  camera_inside: "MAJOR",
 };
 
 export interface GeoFact {
@@ -105,7 +120,7 @@ export interface GeoFact {
   /// recorded once and only once (`Finding.computed_id`).
   id: string;
   check: GeoCheck;
-  role: "geospatial" | "framing";
+  role: GeoRole;
   pane: number;
   /// False when this is a problem: those become computed findings.
   ok: boolean;
@@ -126,6 +141,10 @@ export interface GeoPane {
   index: number;
   label: string;
   scene: string;
+  /// Write mode: the shot-plan row's shot size and motivation (absent in
+  /// review mode, where only a drawn shot is known).
+  shot?: string | null;
+  motivation?: string | null;
 }
 
 /// What the drawing shows, from the `framing` and `shot_grammar` reports. The
@@ -802,6 +821,177 @@ export function compareDrawn(input: GeoInput, out: GeoFact[]): void {
   }
 }
 
+// ── Sequence framing ────────────────────────────────────────────────────────────
+
+/// A character faces the lens when the bearing from them to the camera is
+/// within this many degrees of their facing.
+export const FRONTAL_DEG = 25;
+/// Tight frontal panes in a row (one scene) that make a frontal run.
+export const FRONTAL_RUN_MIN = 3;
+/// A camera nearer than this (horizontally) to a character is inside them.
+export const CAMERA_INSIDE_M = 0.3;
+
+const TIGHT: readonly string[] = ["ECU", "CU", "MCU"];
+/// Shot-plan motivations under which looking into the lens is intended.
+const LENS_OK: readonly string[] = ["pov", "direct_address"];
+
+/// The smallest angle between two directions, in degrees (0–180).
+export function angleBetween(a: number, b: number): number {
+  const d = (((a - b) % 360) + 360) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+/// The pane's shot as far as it is known: what the drawing was reported as
+/// (framing first), else the shot plan's; null when neither says.
+function knownShot(input: GeoInput, p: GeoPane): { shot: string; from: "drawn" | "planned" } | null {
+  const d = input.drawn?.[key(p.index)];
+  const drawn = d?.shot_framing ?? d?.shot_grammar ?? null;
+  if (drawn) return { shot: drawn, from: "drawn" };
+  if (p.shot) return { shot: p.shot, from: "planned" };
+  return null;
+}
+
+interface Frontality {
+  character: string;
+  name: string;
+  /// Degrees between the character's facing and the bearing to the camera.
+  off: number;
+  metres: number;
+  shot: string;
+  from: "drawn" | "planned";
+}
+
+/// For a tight pane with a camera: the subject (the character nearest the
+/// camera) and how far off its facing the camera stands. Null when the pane
+/// is not known to be tight, or the camera is inside the subject.
+function frontality(input: GeoInput, p: GeoPane): Frontality | null {
+  const shot = knownShot(input, p);
+  if (!shot || !TIGHT.includes(shot.shot)) return null;
+  const cam = cameraOf(input.env, p.index);
+  if (!cam) return null;
+  let best: Frontality | null = null;
+  for (const c of castOf(input.env, p.index)) {
+    const pos = positionsOf(input.env, p.index)[c.id];
+    const metres = dist2([cam.x, cam.y], [pos.x, pos.y]);
+    if (best && metres >= best.metres) continue;
+    const bearing = (Math.atan2(cam.y - pos.y, cam.x - pos.x) * 180) / Math.PI;
+    best = { character: c.id, name: c.name, off: angleBetween(pos.facingDeg, bearing), metres, ...shot };
+  }
+  if (!best || best.metres < CAMERA_INSIDE_M) return null;
+  return best;
+}
+
+const RESTAGE_FIX =
+  "Restage: a wider size (MS or wider), and/or move the camera 45° or more off the character's " +
+  "facing (three-quarter, profile, or over the shoulder of whoever they are looking at). Only a " +
+  "pov or direct_address pane looks into the lens.";
+
+export function checkFraming(input: GeoInput, out: GeoFact[]): void {
+  const { env, panes } = input;
+
+  // Camera inside a character.
+  for (const p of panes) {
+    const cam = cameraOf(env, p.index);
+    if (!cam) continue;
+    for (const c of castOf(env, p.index)) {
+      const pos = posOf(env, p.index, c.id)!;
+      const metres = dist2([cam.x, cam.y], pos);
+      if (metres >= CAMERA_INSIDE_M) continue;
+      out.push({
+        id: `camera_inside:${p.index}:${c.id}`,
+        check: "camera_inside",
+        role: CHECK_ROLE.camera_inside,
+        pane: p.index,
+        ok: false,
+        severity: CHECK_SEVERITY.camera_inside,
+        message: `The ${p.label} camera is ${round(metres)} m from ${c.name}: it stands inside the character`,
+        evidence:
+          `Camera at (${round(cam.x)}, ${round(cam.y)}), ${c.name} at (${round(pos[0])}, ${round(pos[1])}); ` +
+          `anything under ${CAMERA_INSIDE_M} m is inside the body.`,
+        fix:
+          "Move the pane camera back to where the planned shot size frames the character (at least a " +
+          "metre for a close-up), 45° or more off their facing, in the environment model.",
+        map_pin: [cam.x, cam.y],
+        object_id: null,
+        wall_id: null,
+        characters: [c.id],
+        data: { metres: round(metres), limit_m: CAMERA_INSIDE_M },
+      });
+    }
+  }
+
+  // Lens contact on tight panes, then runs of frontal tight panes.
+  const frontal = new Map<number, Frontality>();
+  for (const p of panes) {
+    const f = frontality(input, p);
+    if (!f) continue;
+    const exempt = !!p.motivation && LENS_OK.includes(p.motivation);
+    const facing = f.off <= FRONTAL_DEG;
+    if (facing && !exempt) frontal.set(p.index, f);
+    out.push({
+      id: `lens_contact:${p.index}`,
+      check: "lens_contact",
+      role: CHECK_ROLE.lens_contact,
+      pane: p.index,
+      ok: !facing || exempt,
+      severity: CHECK_SEVERITY.lens_contact,
+      message: facing
+        ? exempt
+          ? `${f.name} looks into the lens in ${p.label}, as its ${p.motivation} motivation intends`
+          : `${p.label} (${f.shot}) has ${f.name} looking straight into the lens: the camera is only ` +
+            `${round(f.off)}° off their facing`
+        : `${p.label} (${f.shot}) frames ${f.name} ${round(f.off)}° off their facing`,
+      evidence:
+        `${f.from === "drawn" ? "Drawn" : "Planned"} ${f.shot}; camera ${round(f.metres)} m from ${f.name}, ` +
+        `${round(f.off)}° between their facing and the bearing to the camera (frontal within ${FRONTAL_DEG}°).`,
+      fix: facing && !exempt ? RESTAGE_FIX : "",
+      map_pin: posOf(env, p.index, f.character),
+      object_id: null,
+      wall_id: null,
+      characters: [f.character],
+      data: { off_deg: round(f.off), metres: round(f.metres), shot: f.shot, shot_from: f.from, motivation: p.motivation ?? null },
+    });
+  }
+
+  for (const group of scenes(panes)) {
+    let run: number[] = [];
+    const flush = () => {
+      if (run.length >= FRONTAL_RUN_MIN) {
+        const labels = run.map((i) => labelOf(panes, i));
+        for (const i of run) {
+          const f = frontal.get(i)!;
+          out.push({
+            id: `frontal_run:${i}`,
+            check: "frontal_run",
+            role: CHECK_ROLE.frontal_run,
+            pane: i,
+            ok: false,
+            severity: CHECK_SEVERITY.frontal_run,
+            message:
+              `${labelOf(panes, i)} is one of ${run.length} tight frontal panes in a row ` +
+              `(${labels.join(", ")}): the sequence reads as portraits, not a scene`,
+            evidence:
+              `In each the camera is within ${FRONTAL_DEG}° of the subject's facing on a tight shot; here ` +
+              `${f.name} at ${round(f.off)}° on a ${f.shot}.`,
+            fix: `${RESTAGE_FIX} Break the run: restage at least every other pane of ${labels.join(", ")}.`,
+            map_pin: posOf(env, i, f.character),
+            object_id: null,
+            wall_id: null,
+            characters: [f.character],
+            data: { run: labels, length: run.length },
+          });
+        }
+      }
+      run = [];
+    };
+    for (const i of group) {
+      if (frontal.has(i)) run.push(i);
+      else flush();
+    }
+    flush();
+  }
+}
+
 // ── The engine ──────────────────────────────────────────────────────────────
 
 /// Run every check. Facts are returned for the panes in scope (a pair check
@@ -821,6 +1011,7 @@ export function runGeometry(input: GeoInput): GeoOutput {
   checkShots(all, facts, expected);
   checkInFrame(all, facts);
   compareDrawn(all, facts);
+  checkFraming(all, facts);
 
   const scope = Array.isArray(input.scope) && input.scope.length ? new Set(input.scope) : null;
   const kept = (scope ? facts.filter((f) => scope.has(f.pane)) : facts).slice(0, LIMITS.geoChecks);

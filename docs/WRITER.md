@@ -70,10 +70,10 @@ The page shows them only when `run.mode === "write"`.
 | Tool | Args | Effect |
 | --- | --- | --- |
 | `sbr_manuscript_set` | `{run_id, path, chars, title?}` | path = folder-relative .md the orchestrator wrote; plugin reads it (files-read, host `peckboard_read_file`) to check it exists, is non-empty and ≤ 1 MiB (core's read cap; was 2 MB); stores rev; phase → shot_plan |
-| `sbr_shot_plan_set` | `{run_id, panes:[ShotPane]}` | strict validation, ≤ LIMITS.panes; refused once the environment is committed (env_rev > 0); stores `shotplan/<run>:<rev>` (split per 250 KB); phase → environment |
+| `sbr_shot_plan_set` | `{run_id, panes:[ShotPane]}` | strict validation, ≤ LIMITS.panes, plus the framing guard (Sequence Framing Checks); refused once the environment is committed (env_rev > 0); stores `shotplan/<run>:<rev>` (split per 250 KB); phase → environment |
 | `sbr_draw_start` | `{run_id, converter?}` | requires env_rev ≥ 1 and a shot plan; `converter` (optional, `magick`/`convert`/`ffmpeg`) is what the orchestrator's one-time probe found and is stored on the run; creates artist session (artist_model), indexes it role `artist`, sends first pane brief; phase → drawing |
 | `sbr_pane_drawn` (artist) | `{run_id, pane_id, path}` | path = folder-relative image under `<work>/panes/`, png/jpg/webp ≤ LIMITS.imageBytes; refuses another pane's current image (or the pane's own old one in a redraw); records it; the next pane brief goes out when the artist's turn ends; after the last one ingests all panes exactly as `sbr_set_panes` would (labels = pane ids, order = shot plan order) and starts round 1 |
-| `sbr_redraw` | `{run_id, pane_ids:[], notes}` | write mode, after round 1: sends redraw brief to the artist; each following `sbr_pane_drawn` replaces the pane image; when all listed are redrawn the plugin registers ONE new storyboard revision (same `registerPanes` path as `sbr_set_panes`) and submits one change covering them (same path as `sbr_submit_change`) |
+| `sbr_redraw` | `{run_id, pane_ids:[], notes, restage?}` | write mode, after round 1: sends redraw brief to the artist; each following `sbr_pane_drawn` replaces the pane image; when all listed are redrawn the plugin registers ONE new storyboard revision (same `registerPanes` path as `sbr_set_panes`) and submits one change covering them (same path as `sbr_submit_change`). `restage` (see Sequence Framing Checks) amends listed rows as a new shot-plan revision |
 
 `ShotPane`:
 ```ts
@@ -87,7 +87,9 @@ The page shows them only when `run.mode === "write"`.
   props: string[];            // env item ids
   dialogue: { speaker: string; line: string }[];
   action: string;             // ≤ message
-  prompt: string }            // image prompt, ≤ evidence
+  prompt: string;             // image prompt, ≤ evidence
+  motivation?: "reaction" | "insert" | "reveal" | "emotion_peak" | "pov" | "direct_address";
+  camera_note?: string }      // set only by a restage (sbr_redraw), ≤ message
 ```
 
 Room and camera are DERIVED, not re-planned: the shot plan is frozen once
@@ -190,6 +192,50 @@ only lifted by a recorded change, as before.
 A helper (environment builder, findings reviewer) that is given up on (its
 second silent turn) now also messages the orchestrator, which otherwise
 waits for it for ever: spawn a fresh one, or give up (→ the pause above).
+
+## Sequence Framing Checks
+
+A real run drew 54 of 116 panes as CU/ECU/MCU, 12 of the 14 opening tight
+shots with the camera ~15° off the main character's facing (portraits, not a
+film), and some cameras 0–0.14 m from a character. So:
+
+- **Shot-plan guard** (`src/framing.ts`, run by `sbr_shot_plan_set` and by a
+  restage). Tight = ECU, CU, MCU; a tight row with a `motivation` is exempt.
+  Refused, naming the rule and the pane ids, when unmotivated tight panes are
+  over `MAX_UNMOTIVATED_TIGHT_SHARE` (0.35) of all panes, more than
+  `MAX_UNMOTIVATED_TIGHT_RUN` (2) in a row within one scene (scene = id prefix,
+  `sceneOf`), or come before the scene's first MS or wider shot (MS, MLS, LS,
+  ELS). The planner prompt states the rules and `motivation`.
+- **Geometry** (`geometry/checks.ts` `checkFraming`). The pane's shot is the
+  drawn one (framing, else shot_grammar report), else the shot plan's (write
+  mode, via `geo.ts` `withPlan`); motivation comes from the plan row. The
+  subject is the character nearest the camera; facing and camera yaw share
+  the map's east-towards-south sense.
+  - `lens_contact` (MAJOR, `framing`): tight pane, bearing subject → camera
+    within `FRONTAL_DEG` (25°) of the facing, motivation not `pov` /
+    `direct_address`. An ok fact is emitted for every other tight pane.
+  - `frontal_run` (MAJOR, `shot_grammar`): `FRONTAL_RUN_MIN` (3) or more such
+    panes in a row in one scene, one finding per pane listing the run.
+  - `camera_inside` (MAJOR, `framing`): camera under `CAMERA_INSIDE_M` (0.3 m)
+    horizontally from any character (no frontality is computed then).
+  Fixes propose a restage. Review mode with no drawn shot: only
+  `camera_inside`.
+- **Reviewer briefs.** `shot_grammar` and `framing` (both modes) carry the
+  sequence checklist: open each pane with its previous and next, check
+  repeated tight frontal framing, unintended lens contact, unclear gaze
+  target, hidden/cropped action, broken continuity across the cut; the `fix`
+  is a concrete restage, the message starts with `RESTAGE:` when restaging is
+  the fix; motivated close-ups are not density findings. In write mode their
+  `panes[].shot_plan` is `{shot, motivation}` (null = none), and in a change
+  review they are told to judge the cuts INTO and OUT OF each changed pane.
+- **Restage on redraw.** `restage` maps a listed pane id to `{ shot?,
+  motivation? (null clears), prompt?, camera_note? }`. The amended plan is
+  checked by the guard (refused → nothing changes, no brief sent); otherwise it
+  is stored as shot plan rev + 1, `run.shot_plan_rev` and `drawing.shot_plan_rev`
+  move to it once the brief is sent, and the brief opens each restaged pane
+  with a `- RESTAGE:` line (old → new shot, motivation, camera note). Pane ids
+  and order never change, so the environment's pane indexes stay valid; move
+  cameras with the env tools as before. The change review keeps scope ±1.
 
 ## Environment Builder in Write Mode
 

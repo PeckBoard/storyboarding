@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v1.5.0, installed with `skill_update`). The skill body below and the
+> (v1.6.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -106,7 +106,12 @@ The orchestrator then works through extra phases before the review:
    out the in-world text the story or style notes need ("chest patch reads
    'M'") — and calls `sbr_shot_plan_set`. Room and camera are left null: the
    plugin derives them per pane from the committed environment model (the
-   camera's room, else the cast's).
+   camera's room, else the cast's). A tight pane (ECU, CU, MCU) that is
+   tight on purpose carries a `motivation` (`reaction`, `insert`, `reveal`,
+   `emotion_peak`, `pov`, `direct_address`). The plugin refuses a plan whose
+   UNMOTIVATED tight panes are over 35% of the panes, more than 2 in a row
+   within one scene, or come before a scene's first MS or wider shot; the
+   error names the rule and the panes.
 3. **Environment**: a builder session builds the model with the `sbr_env_*`
    tools from the manuscript and the shot plan, one camera per pane;
    `sbr_env_get` lists the shot plan's rows as its panes until they are drawn.
@@ -134,9 +139,15 @@ neither is a missing pane label or header band (the plugin renders those).
 
 From round 1 on, the review, ledger, round cap and closing rules are the same.
 The one difference: a pane whose art must change goes back to the artist with
-`sbr_redraw({ run_id, pane_ids, notes })` instead of to the owner, and the
-plugin records the change itself once every listed pane is redrawn — do not
-also call `sbr_submit_change` or `sbr_set_panes` for it.
+`sbr_redraw({ run_id, pane_ids, notes, restage? })` instead of to the owner,
+and the plugin records the change itself once every listed pane is redrawn —
+do not also call `sbr_submit_change` or `sbr_set_panes` for it. When the fix
+is a new shot, `restage` maps a pane id to `{ shot?, motivation?, prompt?,
+camera_note? }`: the plugin amends those shot-plan rows as a new shot-plan
+revision (refused, changing nothing, if the amended plan breaks the framing
+rules), the artist's brief carries the restage, and the change review's
+`shot_grammar` and `framing` reviewers judge the cuts into and out of each
+redrawn pane. Move the pane camera with the `sbr_env_*` tools as usual.
 
 ## Intake
 
@@ -179,9 +190,16 @@ and edits it with `sbr_env_get`, `sbr_env_upsert` and `sbr_env_commit`:
 The engine computes, per pane: the 180° line, a route that crosses a wall, a
 sightline through a wall, a camera outside every room, an object that jumps with
 no set-state change, the expected shot size by projecting each character through
-the pane camera, and whether a character is in frame. Those are **computed**
-findings of the `geospatial` (2D) and `framing` (3D) reviewers; `shot_grammar`
-is shown the same facts as advice. The reviewers confirm each fact against the
+the pane camera, and whether a character is in frame. It also checks sequence
+framing: `lens_contact` (a tight pane whose subject faces the lens — the camera
+within 25° of their facing — unless the shot plan's motivation is `pov` or
+`direct_address`), `frontal_run` (3 or more such panes in a row in one scene,
+filed under `shot_grammar`) and `camera_inside` (a camera under 0.3 m from a
+character). The shot is the drawn one a reviewer reported, else the shot plan's;
+in review mode with no drawn shot only `camera_inside` runs. Those are
+**computed** findings of the `geospatial` (2D) and `framing` (3D) reviewers
+(`frontal_run`: `shot_grammar`); `shot_grammar` is shown the other facts as
+advice. The reviewers confirm each fact against the
 drawing and supply what only vision can tell (the drawn shot size, the drawn
 angle, which side of frame a character is on) with `sbr_report`, and the engine
 then compares drawn against expected.
@@ -226,13 +244,23 @@ enforces it; do not try to save a session by reusing the builder.
 | `anatomy` | Proportions, hands, left and right, joints, posture, motion, contact, garment fit, suit seals. Trace the visible boundary where a hatch, suit or room is meant to be airtight: open seams, holes, disconnected edges. Report limits of visibility as uncertainty |
 | `character` | Each character against the approved reference sheet AND its previous appearance: face, hair, build, age, costume layers and fastenings, accessories, wounds, dirt, wetness, damage, which hand holds which prop. States change only when the story causes them and persist afterwards. Drawing style against the style guide |
 | `environment` | Set geography, scale, props, doors, vents, fixtures, damage, materials, lighting, time of day and interface state against the previous pane in the same room, allowing for action and camera. Cite the established reference and propose the smallest fix |
-| `shot_grammar` | The axis of action and the 180° line across cuts, the 30° rule, eyeline matches, match on action, shot-size variety and progression, one clear focal point, readable silhouettes, panel reading order, a story reason for every move, angle and lens, and that a deliberate line cross is motivated on screen |
+| `shot_grammar` | The axis of action and the 180° line across cuts, the 30° rule, eyeline matches, match on action, shot-size variety and progression, one clear focal point, readable silhouettes, panel reading order, a story reason for every move, angle and lens, and that a deliberate line cross is motivated on screen. Plus the sequence checklist (below) |
 | `coverage` | Every beat of the assigned scope covered or clearly motivated — action, cause, reaction, reveal, transition — plus the board format checklist: unique sequential pane numbers, scene and sequence headers, transition marks, camera-move and action arrows, aspect ratio and safe areas, index matching the panes |
 | `cold_read` | The boards and their on-board text ONLY. A beat-by-beat reading of what happens, who wants what and where things are, and a finding for every pane it could not follow. It is never given the manuscript, the references, the beats or the ledger, in any round, and must not go looking for them |
 | `timing_sound` | Each shot's duration against its dialogue at a natural reading pace, its action and its camera move; total running time against the target; each sound effect, music cue and line on the correct shot and frame range; sync in the animatic. Cite timecodes. Enabled only when the run has timings or audio |
 | `geospatial` | The computed 2D checks (routes, sightlines, object jumps, camera positions) confirmed against the drawing, plus what only the drawing shows: an object on the wrong side, a route the plan allows but the pane contradicts, an unexplained flip in screen direction |
-| `framing` | The drawn pane against the pane camera in the 3D model: the drawn shot size and angle, and which characters the drawing shows, against the expected projection. A drawn close-up on a camera four metres away is a finding |
+| `framing` | The drawn pane against the pane camera in the 3D model: the drawn shot size and angle, and which characters the drawing shows, against the expected projection. A drawn close-up on a camera four metres away is a finding. Plus the sequence checklist (below) |
 | `inventory` | Its own room-by-room required list, derived from the manuscript, the approved boards and the references without reading the builder's inventory, audited against the model and the panes: presence, identity, room, position, orientation, dimensions, set state. Absent, duplicate, misplaced, rotated, mis-scaled, proxy-only or unresolved items, each with measured evidence |
+### The Sequence Checklist
+
+`shot_grammar` and `framing` judge every pane together with its previous and
+next pane (opening all three with `sbr_pane_image`) and check: repeated tight
+frontal framing, unintended lens contact (eyes into the lens), an unclear gaze
+target, hidden or cropped action, and continuity broken across the cut. Each
+finding names its pane; its `fix` is a concrete restage (shot size plus camera
+position or angle), and its message starts with `RESTAGE:` when restaging is the
+fix. A close-up with a shot-plan `motivation` is intended and not a density
+finding; in write mode the brief gives each pane's planned shot and motivation.
 
 The `orchestrator` runs the flow and records changes; the `environment_builder`
 owns the model. Neither reviews the storyboard.
