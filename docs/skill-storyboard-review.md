@@ -109,7 +109,7 @@ The orchestrator then works through extra phases before the review:
    camera's room, else the cast's). A tight pane (ECU, CU, MCU) that is
    tight on purpose carries a `motivation` (`reaction`, `insert`, `reveal`,
    `emotion_peak`, `pov`, `direct_address`). The plugin refuses a plan whose
-   UNMOTIVATED tight panes are over 35% of the panes, more than 2 in a row
+   UNMOTIVATED tight panes are over 35% of the panes (plans of 8+ panes), more than 2 in a row
    within one scene, or come before a scene's first MS or wider shot; the
    error names the rule and the panes.
 3. **Environment**: a builder session builds the model with the `sbr_env_*`
@@ -300,6 +300,7 @@ seeded. The library is checked strictly; an unknown name is refused.
 | `geospatial` | The computed 2D checks (routes, sightlines, object jumps, camera positions) confirmed against the drawing, plus what only the drawing shows: an object on the wrong side, a route the plan allows but the pane contradicts, an unexplained flip in screen direction |
 | `framing` | The drawn pane against the pane camera in the 3D model: the drawn shot size and angle, and which characters the drawing shows, against the expected projection. A drawn close-up on a camera four metres away is a finding. Plus the sequence checklist (below) |
 | `inventory` | Its own room-by-room required list, derived from the manuscript, the approved boards and the references without reading the builder's inventory, audited against the model and the panes: presence, identity, room, position, orientation, dimensions, set state. Absent, duplicate, misplaced, rotated, mis-scaled, proxy-only or unresolved items, each with measured evidence |
+
 ### The Sequence Checklist
 
 `shot_grammar` and `framing` judge every pane together with its previous and
