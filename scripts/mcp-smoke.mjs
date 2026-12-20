@@ -433,7 +433,12 @@ await doReview(changeId, "geospatial", 2);
 
 const afterChange = await api("GET", `${API}/run?id=${rid}`);
 const doneChange = afterChange.reviews.find((r) => r.id === changeId);
-check("change review: done, and the ledger entry nobody found again is fixed", doneChange.status === "done" && same(doneChange.tally, { fixed: 1, still: 0, new: 0 }) && afterChange.ledger[0].status === "fixed" && afterChange.counts.open_findings === 0, JSON.stringify({ tally: doneChange.tally, ledger: afterChange.ledger }).slice(0, 400));
+const pendingFix = afterChange.ledger[0]?.pending_resolution;
+check("change review: done, and the ledger entry nobody found again gets a PENDING fixed from the change review (still open)", doneChange.status === "done" && same(doneChange.tally, { fixed: 1, still: 0, new: 0 }) && afterChange.ledger[0].status === "open" && pendingFix?.status === "fixed" && pendingFix?.proposer?.role === "change_review", JSON.stringify({ tally: doneChange.tally, ledger: afterChange.ledger }).slice(0, 400));
+// Only the originating reviewer (round 1's dialogue session) agreeing applies it.
+const agreed = await tool(r1dialogue.token, "sbr_room_post", { run_id: rid, channel: "SB-F001", kind: "agree", proposal: pendingFix?.id, text: "Line 218 has its pane now." });
+const afterAgree = await api("GET", `${API}/run?id=${rid}`);
+check("change review: the originator agrees and SB-F001 is fixed", agreed.applied === true && afterAgree.ledger[0].status === "fixed" && afterAgree.counts.open_findings === 0, JSON.stringify({ agreed, ledger: afterAgree.ledger }).slice(0, 400));
 
 // ── The final review starts by itself, and closes the run ──
 await api("GET", `${API}/state`);

@@ -2,8 +2,8 @@
 // the channels — `general` and one per finding — with the owner's unread
 // badges; right, the selected channel: for a finding its header (id, role,
 // pane, severity, status, originator, pending resolution, settled rationale),
-// the history, and the OWNER's actions (the page user is the owner): agree
-// with the pending resolution, decide a status directly, post a note. There
+// the history, and the OWNER's actions (the page user is the owner): decide
+// as the pending resolution proposes, decide a status directly, post a note. There
 // are no session controls here: a session agrees or disagrees through its own
 // sbr_room_post. All agent text goes in with textContent.
 
@@ -76,7 +76,7 @@ export function roomView(room, { info, labelOf, sel, posts, onSelect, onPost, on
         h("span", { class: "rmchn", text: c.id === "general" ? "# general" : c.id }),
         hd ? h("small", { class: "rmchs", text: `${info(hd.role).name} · ${labelOf(hd.pane)} · ${(STATUS[hd.status] || [hd.status])[0]}` }) : h("small", { class: "rmchs", text: "Run-wide" }),
         c.unread ? h("span", { class: "rmbadge", testid: "sb-room-unread", text: String(c.unread), "aria-label": `${c.unread} unread` }) : null,
-        pend ? h("span", { class: "rmdot", title: pend.escalated ? "Escalated to you" : pend.disputed ? "Disputed" : "Pending agreement", "aria-hidden": "true" }) : null,
+        pend ? h("span", { class: "rmdot", title: pend.disputed ? (pend.escalated ? "Disputed — escalated to you" : "Disputed") : pend.escalated ? "Escalated to you" : "Pending agreement", "aria-hidden": "true" }) : null,
       );
       return b;
     }),
@@ -86,7 +86,7 @@ export function roomView(room, { info, labelOf, sel, posts, onSelect, onPost, on
   if (!cur) {
     pane.append(h("p", { class: "rmnote", text: "No channel." }));
   } else {
-    if (cur.header) pane.append(header(cur.header, { info, labelOf }));
+    if (cur.header) pane.append(header(cur.header, { info, labelOf, posts }));
     else pane.append(h("div", { class: "rmhead" }, h("b", { class: "rmid", text: "# general" }), h("span", { class: "rmsub", text: "Run-wide notes, questions and summaries. The orchestrator mediates here; it never decides." })));
     pane.append(history(posts, { info }));
     pane.append(ownerActions(cur, { onPost, onDecide, drafts: drafts || {} }));
@@ -94,7 +94,38 @@ export function roomView(room, { info, labelOf, sel, posts, onSelect, onPost, on
   return h("div", { class: "room", "data-keep": "room", testid: "sb-room" }, list, pane);
 }
 
-function header(hd, { info, labelOf }) {
+function pendingPill(p) {
+  if (p.disputed) {
+    return p.escalated
+      ? h("span", { class: "pill warn", testid: "sb-room-disputed", text: "Disputed — escalated to you" })
+      : h("span", { class: "pill bad", testid: "sb-room-disputed", text: "Disputed — waiting for the proposer" });
+  }
+  return p.escalated ? h("span", { class: "pill warn", text: "Escalated to you" }) : h("span", { class: "pill live", text: "Waiting for the originator" });
+}
+
+/// A disputed proposal: the last post from each side, proposer and originator.
+function disputeSides(p, o, posts, info) {
+  const list = posts || [];
+  const last = (pred) => list.filter(pred).pop() || null;
+  const ps = p.proposer.session_id;
+  const mine = last((x) => (ps ? x.author_session === ps : x.kind === "proposal" && x.proposal_id === p.id));
+  const theirs = last((x) => !!o.session_id && x.author_session === o.session_id);
+  const side = (label, post, fallback) =>
+    h(
+      "div",
+      { class: "rmside", testid: "sb-room-side" },
+      h("small", { text: label }),
+      h("p", { class: "rmtext", text: post ? post.text : fallback }),
+    );
+  return h(
+    "div",
+    { class: "rmsides", testid: "sb-room-dispute" },
+    side(`Proposer · ${p.proposer.via}`, mine, p.rationale),
+    side(o.role ? `Originator · ${info(o.role).name}` : "Originator", theirs, p.counter || ""),
+  );
+}
+
+function header(hd, { info, labelOf, posts }) {
   const [st, tone] = STATUS[hd.status] || [hd.status, ""];
   const o = hd.originator || {};
   const p = hd.pending_resolution;
@@ -130,10 +161,11 @@ function header(hd, { info, labelOf }) {
             h("b", { text: `Pending ${p.id}` }),
             h("span", { class: "pill", text: "→ " + ((STATUS[p.status] || [p.status])[0]) }),
             h("small", { text: "by " + p.proposer.via }),
-            p.escalated ? h("span", { class: "pill warn", text: "Escalated to you" }) : p.disputed ? h("span", { class: "pill bad", text: "Originator disagrees" }) : h("span", { class: "pill live", text: "Waiting for the originator" }),
+            pendingPill(p),
           ),
           h("p", { class: "rmtext", text: p.rationale }),
           h("p", { class: "rmfp", text: "Evidence: " + fp(p.evidence) }),
+          p.disputed ? disputeSides(p, o, posts, info) : null,
           p.escalated ? h("p", { class: "rmnote warn", text: p.escalated }) : null,
           h("p", { class: "rmnote", text: "Only the originator's explicit agreement, or your decision, applies it. Silence never does." }),
         )
@@ -219,8 +251,8 @@ function ownerActions(cur, { onPost, onDecide, drafts }) {
     why.value = d.why || "";
     const pick = h("select", { class: "rmsel", "aria-label": "Status", testid: "sb-room-status-select", onchange: (e) => (d.status = e.target.value) }, DECIDE.map(([v, l]) => h("option", { value: v, text: l })));
     pick.value = d.status || (p ? p.status : hd.status === "open" ? "fixed" : "open");
+    const agreeBtn = p ? h("button", { class: "btn ok", type: "button", testid: "sb-room-agree", "data-proposal": p.id }, `Decide as ${p.id} proposes`) : null;
     const decideBtn = h("button", { class: "btn pri", type: "button", testid: "sb-room-decide" }, "Decide");
-    const agreeBtn = p ? h("button", { class: "btn ok", type: "button", testid: "sb-room-agree", "data-proposal": p.id }, `Agree with ${p.id}`) : null;
     const all = [decideBtn, ...(agreeBtn ? [agreeBtn] : [])];
     const decide = async (status, rationale) => {
       busy(all, true);
@@ -288,6 +320,9 @@ export const ROOM_CSS = `
 .rmsettled{padding:8px;border-radius:8px;border:1px solid var(--grn);background:var(--grn2);font-size:12px;overflow-wrap:anywhere}
 .rmsettled .rmfp{margin:2px 0 0}
 .pill.bad{background:var(--red2);color:var(--red);border-color:transparent}
+.rmsides{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:6px}
+.rmside{padding:6px 8px;border-radius:6px;background:var(--s1);border:1px solid var(--bd);min-width:0}
+.rmside small{color:var(--t2)}
 .pill.live{background:var(--ac2);color:var(--ac);border-color:transparent}
 .rmposts{display:flex;flex-direction:column;gap:8px}
 .rmpost{display:flex;gap:8px;align-items:flex-start;min-width:0}

@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v2.0.0, installed with `skill_update`). The skill body below and the
+> (v2.0.1, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -431,8 +431,16 @@ resolves an entry but that session's explicit `agree` or the owner:
 - Silence is not consent: an originator that ends turns without answering is
   nudged, then the entry goes to the owner as `needs-decision` (still
   unresolved). An originator session that is gone escalates at once.
+- A disagreement disputes the proposal. It stays open for the proposer's
+  reply: a new proposal (which asks the originator again) or a withdrawal.
+  After two turn ends of the proposer or the originator with neither, the
+  entry goes to the owner as `needs-decision` ("PR-n disputed: <counter>");
+  a proposal from the plugin itself (a change review) or from a proposer
+  that is gone goes to the owner at once. A dispute never resolves on its
+  own.
 - `needs-decision` leaves only by the originator's agreement or the owner.
-- The run cannot close while an entry is pending or disputed.
+- The run cannot close, and its final review does not start, while an entry
+  is pending or disputed.
 - The owner (on the page) can always decide a status directly, waive a
   MINOR, and accept or reject fixes; each is recorded on the channel.
 - Agreed and decided rationales are kept: later reviewers see them after their

@@ -7,11 +7,11 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|write-plan|write-drawing|write-review`
+// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|write-plan|write-drawing|write-review`
 // (`fix`: the change moment with a fix desk proposal on S4-07; `threads`: the
 // change moment with three issue threads, one waiting for the owner; `room*`:
-// the run chat room with SB-F010 open, pending its originator's agreement, or
-// escalated to the owner)
+// the run chat room with SB-F010 open, pending its originator's agreement,
+// escalated to the owner, or disputed by its originator and escalated)
 // picks the fixture moment (write-* are writer-mode runs, docs/WRITER.md),
 // `theme=light|dark`, `hash=` the page route (e.g. `run/sb18`), `h=` a frame
 // height in px (to capture a narrow page whole).

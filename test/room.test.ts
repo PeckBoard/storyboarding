@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { API } from "../src/http";
-import { channelPosts } from "../src/room";
+import { channelPosts, roomBusy } from "../src/room";
 import { closingReasons } from "../src/rules";
 import { getThread } from "../src/threads";
 import { deleteSessionIndex, getLedger, getPanes, listChanges, putLedger, putPanes, putRun, putSessionIndex } from "../src/store";
@@ -444,5 +444,144 @@ describe("valid: agreement, the owner, mediation, rationale memory, unread", () 
     const got = page("/room", `id=${s.runId}&channel=${ID}`);
     expect(got.posts.map((p: any) => p.kind)).toEqual(["proposal", "note"]);
     expect(got.posts[0].fingerprint).toMatchObject({ sb_rev: 1, env_rev: 0 });
+  });
+});
+
+const COUNTER = "The warning light is off in pane 9; the jacket itself is red.";
+
+function dispute(pid: string): any {
+  return ok("sbr_room_post", { channel: ID, kind: "disagree", proposal: pid, text: COUNTER }, CH);
+}
+
+describe("a disputed proposal escalates, never resolves on its own", () => {
+  it("disputed, then 2 silent turn ends of the proposer and originator → needs-decision, not resolved", () => {
+    const s = fixture();
+    const pid = frProposes(s);
+    dispute(pid);
+    expect(roomBusy(run(s.runId))).toBe(true);
+    // The turn the disagree was posted in is not a silent one.
+    ended(CH);
+    expect(entry(s.runId)).toMatchObject({ status: "open", pending_resolution: { id: pid, disputed: true, escalated: null } });
+    ended(FR);
+    expect(entry(s.runId)).toMatchObject({ status: "open", pending_resolution: { dispute_ends: 1, escalated: null } });
+    expect(roomBusy(run(s.runId))).toBe(true);
+    // Another session's turn end does not count.
+    ended(FRAMING);
+    expect(entry(s.runId).status).toBe("open");
+    ended(CH);
+    const e = entry(s.runId);
+    expect(e.status).toBe("needs-decision");
+    expect(e.pending_resolution).toMatchObject({ id: pid, disputed: true, escalated: `${pid} disputed: ${COUNTER}` });
+    expect(e.settled ?? null).toBeNull();
+    expect(roomBusy(run(s.runId))).toBe(false);
+    expect(channelPosts(s.runId, ID).pop()!.text).toContain(`${pid} disputed`);
+  });
+
+  it("the proposer is told how to answer the dispute", () => {
+    const s = fixture();
+    const pid = frProposes(s);
+    dispute(pid);
+    const msgs = sentTo(s.host, FR);
+    expect(msgs.filter((m) => m.includes("disagree")).length).toBe(1);
+    expect(msgs.pop()).toContain("withdraw: true");
+  });
+
+  it("disputed, then a new proposal resets the count and asks the originator again", () => {
+    const s = fixture();
+    const pid = frProposes(s);
+    dispute(pid);
+    ended(CH);
+    ended(FR);
+    expect(entry(s.runId).pending_resolution?.dispute_ends).toBe(1);
+    const before = sentTo(s.host, CH).length;
+    const r = ok("sbr_room_post", { channel: ID, kind: "proposal", proposal: { status: "fixed" }, text: "Pane 9 was redrawn with a blue jacket; see the new image" }, FR);
+    const next = r.pending_resolution.id as string;
+    expect(next).not.toBe(pid);
+    const e = entry(s.runId);
+    expect(e.status).toBe("open");
+    expect(e.pending_resolution).toMatchObject({ id: next, status: "fixed", disputed: false, escalated: null, notified: true });
+    expect(e.pending_resolution?.dispute_ends ?? 0).toBe(0);
+    const asked = sentTo(s.host, CH).slice(before);
+    expect(asked.some((m) => m.includes(next) && m.includes("proposes to set it fixed"))).toBe(true);
+    // The proposer's turn end no longer counts toward a dispute.
+    ended(FR);
+    ended(FR);
+    expect(entry(s.runId)).toMatchObject({ status: "open", pending_resolution: { id: next, escalated: null } });
+  });
+
+  it("disputed, then withdrawn → the entry stays open with no pending proposal", () => {
+    const s = fixture();
+    const pid = frProposes(s);
+    dispute(pid);
+    ok("sbr_room_post", { channel: ID, kind: "proposal", proposal: { withdraw: true }, text: "Fair: the jacket is red." }, FR);
+    expect(entry(s.runId)).toMatchObject({ status: "open", pending_resolution: null });
+    for (let i = 0; i < 3; i++) {
+      ended(CH);
+      ended(FR);
+    }
+    expect(entry(s.runId)).toMatchObject({ status: "open", pending_resolution: null });
+    expect(roomBusy(run(s.runId))).toBe(false);
+  });
+
+  it("a disputed change-review proposal (the plugin's) escalates at once", () => {
+    const s = fixture();
+    const { changeId, sid } = changeReview(s);
+    for (const pane of reviews(s.runId).find((r) => r.id === changeId)!.scope) {
+      ok("sbr_pane_start", { pane }, sid);
+      ok("sbr_pane_done", { pane, result: "clear" }, sid);
+    }
+    ok("sbr_report", { review_id: changeId, data: { headline: "clear" } }, sid);
+    reviewRole(changeId, "framing", { round: 2 });
+    const p = entry(s.runId).pending_resolution!;
+    expect(p).toMatchObject({ status: "fixed", proposer: { role: "change_review", session_id: null } });
+    const r = dispute(p.id);
+    expect(r).toMatchObject({ disputed: true, status: "needs-decision", escalated: `${p.id} disputed: ${COUNTER}` });
+    expect(entry(s.runId)).toMatchObject({ status: "needs-decision", pending_resolution: { id: p.id, escalated: `${p.id} disputed: ${COUNTER}` } });
+  });
+
+  it("a disputed proposal whose proposer session was deleted escalates at once", () => {
+    const s = fixture();
+    const pid = frProposes(s);
+    deleteSessionIndex(FR.sessionId);
+    dispute(pid);
+    expect(entry(s.runId)).toMatchObject({ status: "needs-decision", pending_resolution: { id: pid, escalated: `${pid} disputed: ${COUNTER}` } });
+    expect(entry(s.runId).settled ?? null).toBeNull();
+  });
+
+  it("a proposer that cannot be reached escalates at once", () => {
+    const s = fixture();
+    const pid = frProposes(s);
+    const send = s.host.handlers.peckboard_orchestrate_send;
+    s.host.handlers.peckboard_orchestrate_send = (input: any) => {
+      if (input.session_id === FR.sessionId) throw new Error("session not found");
+      return send(input);
+    };
+    dispute(pid);
+    expect(entry(s.runId).status).toBe("needs-decision");
+  });
+
+  it("the run neither closes nor starts its final review while a dispute is open; it does once the owner decides", () => {
+    const s = fixture();
+    const pid = frProposes(s);
+    dispute(pid);
+    ok("sbr_ledger_update", { run_id: s.runId, ledger_id: "SB-F011", status: "needs-decision", note: "owner call" }, FR);
+    post("/room/decide", { id: s.runId, ledger_id: "SB-F011", status: "fixed", note: "I redrew it" });
+    page("/state");
+    expect(reviews(s.runId).some((r) => r.kind === "final")).toBe(false);
+    const reasons = closingReasons({ kind: "final", status: "done" }, [], Object.values(getLedger(s.runId).entries)).join(" ");
+    expect(reasons).toContain(`${ID} open (${pid} disputed)`);
+    expect(reasons).toContain("for the originating reviewer's agreement or the owner's decision");
+    expect(post("/room/decide", { id: s.runId, ledger_id: ID, status: "fixed", note: "I repainted the jacket blue" }).status).toBe(200);
+    expect(entry(s.runId)).toMatchObject({ status: "fixed", pending_resolution: null, settled: { kind: "owner" } });
+    page("/state");
+    expect(closingReasons({ kind: "final", status: "done" }, [], Object.values(getLedger(s.runId).entries))).toEqual([]);
+    expect(reviews(s.runId).some((r) => r.kind === "final")).toBe(true);
+  });
+
+  it("the proposer is named by its role's display name, not its id", () => {
+    const s = fixture();
+    frProposes(s);
+    expect(entry(s.runId).pending_resolution!.proposer.via).toBe("the findings reviewer");
+    expect(sentTo(s.host, CH).pop()).toContain("the findings reviewer proposes to set it resolved-by-evidence");
   });
 });

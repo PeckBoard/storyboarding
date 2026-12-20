@@ -343,7 +343,7 @@ export function airlockRoom(at = "room") {
   ];
   let pending = null;
   let status = "open";
-  if (at === "room-pending" || at === "room-escalated") {
+  if (at === "room-pending" || at === "room-escalated" || at === "room-disputed") {
     f010.push(post(3, "SB-F010", "proposal", "findings_reviewer", "sess-fr", `the findings reviewer proposes resolved-by-evidence (PR-3): ${pendingBase.rationale}`, { proposal_id: "PR-3", proposed_status: "resolved-by-evidence", evidence: "S4-09, S4-11: the same red light." }));
     pending = { ...pendingBase };
   }
@@ -351,6 +351,15 @@ export function airlockRoom(at = "room") {
     f010.push(post(4, "SB-F010", "system", "plugin", null, "The originator ended a turn without answering PR-3; nudged it."));
     f010.push(post(5, "SB-F010", "system", "plugin", null, "SB-F010 goes to the owner (needs-decision): the originating character ended 2 turns without agreeing or disagreeing with PR-3. Nothing was resolved — the owner decides on the page, or the originator can still agree."));
     pending = { ...pendingBase, nudges: 2, escalated: "the originating character ended 2 turns without agreeing or disagreeing with PR-3" };
+    status = "needs-decision";
+  }
+  if (at === "room-disputed") {
+    const counter = "The warning light is off in S4-10 (the hatch is shut); the jacket itself is red, and the sheet says navy.";
+    f010.push(post(4, "SB-F010", "disagree", "character", "sess-char", counter, { proposal_id: "PR-3", proposed_status: "resolved-by-evidence", evidence: "S4-10: L-2 unlit; mara.png navy." }));
+    f010.push(post(5, "SB-F010", "note", "findings_reviewer", "sess-fr", "S4-11 shows the same red on the cuff with the light on; I still read it as the light."));
+    f010.push(post(6, "SB-F010", "system", "plugin", null, "PR-3 is still disputed after a turn end; one more without a new proposal or a withdrawal sends SB-F010 to the owner."));
+    f010.push(post(7, "SB-F010", "system", "plugin", null, `SB-F010 goes to the owner (needs-decision): PR-3 disputed: ${counter} Nothing was resolved — the owner decides on the page, or the originator can still agree.`));
+    pending = { ...pendingBase, disputed: true, counter, dispute_ends: 2, escalated: `PR-3 disputed: ${counter}` };
     status = "needs-decision";
   }
   const header = (id, role, pane, severity, st, message, extra = {}) => ({

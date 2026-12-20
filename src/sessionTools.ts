@@ -92,6 +92,7 @@ import {
   SEVERITIES,
   WRITE_PHASES,
   isRoleDone,
+  roleName,
   runMode,
 } from "./types";
 import {
@@ -1155,7 +1156,7 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   // refused the run-control tools like every other run session.
   if (!entry) putSessionIndex(sid, { run_id: fresh.id, review_id: null, role: "findings_reviewer", progress_seq: 1 });
   else clearSessionIdle(sid);
-  const by = entry ? `the ${entry.role}` : "the findings reviewer";
+  const by = entry ? `the ${roleName(entry.role).toLowerCase()}` : "the findings reviewer";
   // The findings reviewer never sets a final status: `fixed` and
   // `resolved-by-evidence` (and reopening a needs-decision entry) become a
   // PENDING RESOLUTION its originator must agree to (room.ts). Only

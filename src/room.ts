@@ -19,6 +19,11 @@
 // originator is messaged, and only its explicit `agree` applies it. Silence
 // is not consent: after `LIMITS.idleEnds` turn ends without an answer, or
 // when it cannot be reached at all, the entry escalates to needs-decision.
+// A `disagree` from the originator DISPUTES the proposal: it stays open for
+// the proposer's reply (a new proposal or a withdrawal); after
+// `LIMITS.idleEnds` turn ends of the proposer or the originator without one
+// — or at once when the proposer is the plugin or cannot be reached — the
+// entry escalates to needs-decision ("PR-n disputed: <counter>").
 //
 //   room/<run>             { counts: channel → posts, next_pr }
 //   room/<run>:<channel>   { posts: RoomPost[] }
@@ -588,15 +593,76 @@ export function recordOwnerWaiver(run: Run, id: string, by: string, note: string
 
 // ── The watchdog ────────────────────────────────────────────────────────────
 
+function disputeReason(p: PendingResolution): string {
+  return `${p.id} disputed: ${p.counter || "(no counterargument recorded)"}`;
+}
+
+/// The originator disagreed with `p`. The dispute stays open for the
+/// proposer's reply — a new proposal (from any non-orchestrator session) or a
+/// withdrawal. A proposer that is the plugin itself (a change review, a
+/// sweep) or cannot be reached cannot reply: the entry escalates at once.
+function disputeOpened(run: Run, id: string, p: PendingResolution, counter: string): void {
+  const ps = p.proposer.session_id;
+  const why = disputeReason({ ...p, counter });
+  if (!ps) {
+    escalate(requireRun(run.id), id, why);
+    return;
+  }
+  const reached =
+    !!getSessionIndex(ps) &&
+    send(
+      ps,
+      [
+        `Storyboarding run ${run.id}: the originator disagrees with your ${p.id} (${p.status}) on ${id}: "${counter}".`,
+        "Answer on its channel with a NEW proposal that meets the counterargument (sbr_room_post kind \"proposal\", " +
+          `proposal: { status }), or withdraw it (sbr_room_post({ run_id: "${run.id}", channel: "${id}", kind: "proposal", proposal: { withdraw: true }, text })).`,
+        `If ${LIMITS.idleEnds} turn ends (yours or the originator's) pass without either, ${id} goes to the owner as needs-decision. Nothing resolves on its own.`,
+      ].join("\n"),
+    );
+  if (!reached) escalate(requireRun(run.id), id, why);
+}
+
+/// A turn end of the proposer or the originator while `p` is disputed and
+/// unchanged: counted; at `LIMITS.idleEnds` the entry escalates.
+function disputeEnded(run: Run, e: LedgerEntry, p: PendingResolution, sid: string): void {
+  const ps = p.proposer.session_id;
+  if (sid !== ps && sid !== originatorOf(run, e).session_id) return;
+  if (p.dispute_skip === sid) {
+    saveEntry(run.id, e.id, (x) => x.pending_resolution && (x.pending_resolution.dispute_skip = null));
+    return;
+  }
+  const ends = (Number(p.dispute_ends) || 0) + 1;
+  saveEntry(run.id, e.id, (x) => x.pending_resolution && (x.pending_resolution.dispute_ends = ends));
+  if (ends >= LIMITS.idleEnds) {
+    escalate(requireRun(run.id), e.id, disputeReason(p));
+    return;
+  }
+  roomSystemPost(run, e.id, `${p.id} is still disputed after a turn end; one more without a new proposal or a withdrawal sends ${e.id} to the owner.`);
+  if (sid !== ps && ps) {
+    const ok = send(
+      ps,
+      `Storyboarding run ${run.id}: ${p.id} on ${e.id} is still disputed ("${p.counter ?? ""}"). Post a new proposal or withdraw it; ` +
+        `one more turn end without either sends ${e.id} to the owner.`,
+    );
+    if (!ok) escalate(requireRun(run.id), e.id, disputeReason(p));
+  }
+}
+
 /// `session.agent.ended` for any run session: an originator that ends a turn
 /// without answering the pending resolution it was sent is nudged; after
 /// `LIMITS.idleEnds` such turn ends the entry escalates to needs-decision.
-/// Never throws.
+/// A disputed resolution counts the turn ends of its proposer and originator
+/// instead (disputeEnded). Never throws.
 export function roomEnded(run: Run, sid: string): void {
   try {
     for (const e of Object.values(getLedger(run.id).entries)) {
       const p = e.pending_resolution;
-      if (!p || !p.notified || p.escalated || p.disputed) continue;
+      if (!p || p.escalated) continue;
+      if (p.disputed) {
+        disputeEnded(run, e, p, sid);
+        continue;
+      }
+      if (!p.notified) continue;
       if (originatorOf(run, e).session_id !== sid) continue;
       if (channelPosts(run.id, e.id).some((x) => x.author_session === sid && x.at >= p.at)) {
         // It answered on the channel (a question, evidence): the discussion goes on.
@@ -622,12 +688,14 @@ export function roomEnded(run: Run, sid: string): void {
   }
 }
 
-/// An originator was sent a pending resolution and has not answered yet: the
-/// orchestrator is meant to wait (watchdog `orchestratorHasWork`).
+/// An originator was sent a pending resolution and has not answered yet, or
+/// a dispute waits for the proposer's reply: the orchestrator is meant to
+/// wait (watchdog `orchestratorHasWork`). An escalated one is the owner's.
 export function roomBusy(run: Run): boolean {
-  return Object.values(getLedger(run.id).entries).some(
-    (e) => !!e.pending_resolution && e.pending_resolution.notified && !e.pending_resolution.escalated && !e.pending_resolution.disputed,
-  );
+  return Object.values(getLedger(run.id).entries).some((e) => {
+    const p = e.pending_resolution;
+    return !!p && !p.escalated && (p.notified || p.disputed);
+  });
 }
 // ── Views ───────────────────────────────────────────────────────────────────
 
@@ -765,6 +833,7 @@ export function toolRoomPost(args: any, context: any): unknown {
   const fp = evidenceOf(run, entry ? entry.pane : null);
   let post: RoomPost;
   let outcome: Record<string, unknown> = {};
+  let disputeSkip: string[] = [];
 
   if (kind === "proposal") {
     const e = entry!;
@@ -809,10 +878,25 @@ export function toolRoomPost(args: any, context: any): unknown {
       }
       post = appendPost(run, e.id, { kind: "disagree", author_role: role, author_session: sid, text, evidence, mentions: mentions.names, proposal_id: p.id, proposed_status: p.status, fingerprint: fp });
       if (isOrig) {
-        saveEntry(run.id, e.id, (x) => x.pending_resolution && (x.pending_resolution.disputed = true));
+        const counter = clip(text.replace(/\s+/g, " ").trim(), 160);
+        saveEntry(run.id, e.id, (x) => {
+          if (!x.pending_resolution) return;
+          x.pending_resolution.disputed = true;
+          x.pending_resolution.counter = counter;
+          x.pending_resolution.dispute_ends = x.pending_resolution.dispute_ends ?? 0;
+          // The turn this disagree is posted in is not a silent one.
+          x.pending_resolution.dispute_skip = sid;
+        });
         appendActivity(run.id, clip(`${e.id}: the originator disagrees with ${p.id}: ${text}`, LIMITS.activityLine), "info");
+        // Already with the owner (escalated): the owner decides; wake() tells the proposer.
+        if (!p.escalated) {
+          disputeOpened(run, e.id, p, counter);
+          // disputeOpened told the proposer (or escalated); wake() need not.
+          if (p.proposer.session_id) disputeSkip = [p.proposer.session_id];
+        }
       }
-      outcome = { applied: false, status: e.status, disputed: isOrig };
+      const after = getLedger(run.id).entries[e.id];
+      outcome = { applied: false, status: after.status, disputed: isOrig, escalated: after.pending_resolution?.escalated ?? null };
     }
   } else if (kind === "counter") {
     const e = entry!;
@@ -830,7 +914,7 @@ export function toolRoomPost(args: any, context: any): unknown {
       ? [originatorOf(run, entry).session_id ?? ""]
       : kind === "agree" && entry?.pending_resolution?.proposer.session_id
         ? [entry.pending_resolution.proposer.session_id]
-        : [];
+        : disputeSkip;
   const woken = post ? wake(run, post, mentions.sids, skip) : [];
   if (post) markSeen(run.id, sid, channel, post.n);
   noteProgress(sid, role);

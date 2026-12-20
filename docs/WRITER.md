@@ -652,17 +652,30 @@ is called by the gate only. The gate applies a status NOW only for:
 
 Everything else becomes a PENDING RESOLUTION on the entry's channel
 (`pending_resolution: {id, status, rationale, evidence, proposer, notified,
-nudges, disputed, escalated}`) and the entry stays `open` (or
+nudges, disputed, counter, dispute_ends, escalated}`) and the entry stays
+`open` (or
 `needs-decision`): the findings reviewer's `fixed` / `resolved-by-evidence`,
 a change review that no longer finds it (`finishReviewIfDone` reconcile:
 proposer `change_review`), a room `proposal`, a thread decision applied or a
 redraw finished (both through their change review). The originator is
-messaged with the proposal, rationale and fingerprint; only its `agree`
+messaged with the proposal, rationale and fingerprint (the proposer named by
+its role's display name, e.g. "the findings reviewer"); only its `agree`
 (`sbr_room_post kind:"agree", proposal: "PR-n"`) applies it, storing
 `settled`. `disagree` needs a counterargument (≥ 12 characters); the
-originator's marks it `disputed` and the proposer is told; it stays pending
-until agreed, withdrawn, replaced or decided by the owner.
+originator's marks it `disputed` (`counter`: the counterargument, clipped)
+and the proposer is told how to answer.
 
+- **Disputes escalate, never resolve on their own.** A disputed proposal
+  stays open for the proposer's reply: a NEW proposal on the entry from any
+  non-orchestrator session (it replaces the disputed one, resets the count
+  and messages the originator again) or a withdrawal (the entry stays as it
+  was, with no pending proposal). Every turn end of the proposer or the
+  originator that leaves the dispute unchanged counts (`dispute_ends`; the
+  originator's own disagree turn does not); at `LIMITS.idleEnds` (2) the
+  entry escalates to `needs-decision` with `escalated: "PR-n disputed:
+  <counter>"`. A proposer that is the plugin itself (a change review) or
+  cannot be reached (no session index, send refused) escalates at once when
+  the dispute is posted.
 - **Silence is not consent.** The watchdog (`roomEnded`, every run
   session's turn end): an originator that ends a turn without posting on the
   channel since the proposal is nudged; at `LIMITS.idleEnds` (2) such turn
@@ -674,10 +687,17 @@ until agreed, withdrawn, replaced or decided by the owner.
   A finding filed again against an entry withdraws a stale pending
   resolution and does not reopen a needs-decision entry.
 - **Closing:** a pending or disputed entry is unsettled — the final review
-  does not start and `closingReasons` lists it.
+  does not start and `closingReasons` lists it (`SB-F010 open (PR-1
+  disputed)`) until the originator agrees or the owner decides.
 - Routing: the fix desk and the write-mode RESTAGE redraw skip entries with
   a pending resolution; the orchestrator's silent turns while an originator
-  owes an answer count as waiting (`roomBusy`).
+  owes an answer, or a dispute waits for its proposer, count as waiting
+  (`roomBusy`; an escalated one is the owner's and does not).
+- **The page** shows a disputed channel's last post from each side
+  (proposer, originator) and "Disputed — escalated to you" once escalated
+  ("Disputed — waiting for the proposer" before); the owner's
+  "Decide as PR-n proposes" button applies the pending status as an owner
+  decision.
 - **The owner** (page user) may still waive MINORs, settle needs-decision,
   accept or reject fixes, and decide any finding's status directly without
   the originator; each is recorded on the channel as an owner decision. No

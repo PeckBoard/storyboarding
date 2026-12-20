@@ -734,6 +734,14 @@ export interface PendingResolution {
   nudges: number;
   /// The originator disagreed: discussion goes on, nothing is applied.
   disputed: boolean;
+  /// The originator's counterargument (its last disagree), once disputed.
+  counter?: string | null;
+  /// Turn ends of the proposer or the originator that left the dispute
+  /// unchanged (no new proposal, no withdrawal); at `LIMITS.idleEnds` the
+  /// entry escalates to needs-decision.
+  dispute_ends?: number;
+  /// The session whose disagree turn is still running: its end is not counted.
+  dispute_skip?: string | null;
   /// Why it went to the owner (needs-decision), or null.
   escalated: string | null;
 }
