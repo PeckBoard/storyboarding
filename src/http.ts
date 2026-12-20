@@ -15,6 +15,8 @@ import { exportFromPage } from "./library";
 import { fixAcceptRoute, fixRejectRoute } from "./fixdesk";
 import { threadDecideRoute } from "./threads";
 import { roomChannelRoute, roomDecideRoute, roomPostRoute, roomReadRoute } from "./room";
+import { resumeRun } from "./resume";
+import { sessionsRoute } from "./sessionsView";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -89,6 +91,10 @@ const ROUTES: Record<string, Handler> = {
   // One base64 chunk of a stored image; the bridge carries text only, so the
   // page joins the chunks into a `data:` URL itself.
   [`GET ${API}/image`]: (_body, query) => imageChunk(queryParam(query, "sha"), queryParam(query, "n")),
+  // The run's live Sessions tab (sessionsView.ts): one tile per run session
+  // with its status, progress and last events. Read-only; owner only.
+  [`GET ${API}/sessions`]: (_body, query, payload) =>
+    sessionsRoute(queryParam(query, "id") ?? "", queryParam(query, "full"), payload),
   [`POST ${API}/start`]: (body, _q, payload) => ({ run: runSummary(startRun(body ?? {}, userOf(payload))) }),
   // The owner's own "Record change" form: the same scope and batching rules as
   // a session's sbr_submit_change.
@@ -118,18 +124,37 @@ const ROUTES: Record<string, Handler> = {
     cancelRun(body?.id, "the owner");
     return { ok: true };
   },
+  // Resume a stopped run (resume.ts): owner only, never a session.
+  [`POST ${API}/resume`]: (body, _q, payload) => {
+    const out = resumeRun(body ?? {}, userOf(payload));
+    return { run: runSummary(out.run), stock: out.stock, sessions: out.sessions };
+  },
 };
 
 /// The ui_routes declared in the manifest, derived from ROUTES so the two
 /// cannot drift.
 export const UI_ROUTES = Object.keys(ROUTES);
 
+/// Routes only the signed-in owner may call: a request without a verified
+/// user, or one made with a session's MCP token, gets 401. (Core already
+/// refuses a session token on /api/*; this keeps the plugin from relying on it.)
+const OWNER_ONLY = new Set([`POST ${API}/resume`, `GET ${API}/sessions`]);
+
+function ownerRequest(payload: any): boolean {
+  const id = payload?.user?.id;
+  if (typeof id !== "string" || !id) return false;
+  return !payload?.session_id && !payload?.context?.sessionId && !payload?.user?.session_id;
+}
+
 /// Authenticated app-UI endpoints under /api/plugin-ui/storyboarding/*.
-/// Errors return `400 {error}`.
+/// Errors return `400 {error}`; an owner-only route without the owner, 401.
 export function serveAuthed(payload: any): string {
   const key = `${up(payload?.method)} ${str(payload?.path)}`;
   const handler = ROUTES[key];
   if (!handler) return jsonResponse(404, { error: "not found" });
+  if (OWNER_ONLY.has(key) && !ownerRequest(payload)) {
+    return jsonResponse(401, { error: "owner only: sign in to the Peckboard page to use this" });
+  }
   try {
     const body = up(payload?.method) === "POST" ? parseBody(str(payload?.body)) : {};
     return jsonResponse(200, handler(body, str(payload?.query), payload));

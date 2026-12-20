@@ -23,6 +23,9 @@ export const HOST_FUNCTIONS = [
   "read_file_base64",
   "read_file",
   "list_project_files",
+  // The Sessions view (sessionsView.ts): slim event tails and the session list.
+  "session_events",
+  "list_sessions_brief",
 ];
 
 /// Every host call the code under test made, in order.

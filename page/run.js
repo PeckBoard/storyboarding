@@ -22,6 +22,8 @@ import { fixView, ticketFor } from "./fixes.js";
 import { looksView } from "./looks.js";
 import { threadsView } from "./threads.js";
 import { roomView } from "./room.js";
+import { createSessionsView } from "./sessions.js";
+import { isResumable, resumeDialog } from "./resume.js";
 import {
   ago,
   countSeverity,
@@ -82,6 +84,10 @@ export function createRunView(actions) {
   const orcBtn = h("button", { class: "btn ghost", type: "button", testid: "sb-orc-open", onclick: () => data && actions.onOpenSession(data.run.session_id) }, "Orchestrator ", icon("open"));
   const chgBtn = h("button", { class: "btn pri", type: "button", testid: "sb-record-change", onclick: () => openChange() }, icon("edit"), "Record change");
   const cancelBtn = h("button", { class: "btn ghost", type: "button", testid: "sb-cancel", onclick: () => onCancelClick() }, icon("stop"), "Cancel run");
+  // Resume a stopped run (resume.js): shown only for needs-owner, failed and
+  // cancelled runs.
+  const resumeBtn = h("button", { class: "btn pri", type: "button", testid: "sb-resume-open", onclick: () => openResume() }, "Resume run…");
+  resumeBtn.hidden = true;
   // Export the run's references as a library for later chapters (library.ts):
   // a name input under the header, then the answer's path.
   const expName = h("input", { class: "inp", type: "text", maxlength: "64", placeholder: "book-1", "aria-label": "Library name", testid: "sb-export-name", autocomplete: "off", spellcheck: "false" });
@@ -118,7 +124,7 @@ export function createRunView(actions) {
     h("div", { class: "title" }, titleEl, subEl),
     pills,
     phasesEl,
-    h("div", { class: "tacts" }, orcBtn, chgBtn, expBtn, cancelBtn),
+    h("div", { class: "tacts" }, orcBtn, resumeBtn, chgBtn, expBtn, cancelBtn),
   );
   const banner = h("div", { class: "banner", role: "status", testid: "sb-banner" });
   banner.hidden = true;
@@ -137,14 +143,26 @@ export function createRunView(actions) {
   );
 
   const viewT = h("h2", { testid: "sb-view-title" });
-  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks", "threads", "room"].map((v) =>
+  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks", "threads", "room", "sessions"].map((v) =>
     h("button", { type: "button", "data-v": v, testid: "sb-tab-" + v, onclick: () => {
       ui.view = v;
       ui.sel = null;
       render();
-    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads", room: "Room" }[v]),
+    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads", room: "Room", sessions: "Sessions" }[v]),
   );
   const seg = h("div", { class: "seg", role: "tablist" }, segBtns);
+  // The live Sessions tab (sessions.js): one tile per run session, with its
+  // own 2 s poll while the tab is shown. Read-only.
+  const sessionsView = createSessionsView({
+    load: (full) => (actions.onSessions ? actions.onSessions(full) : Promise.reject(new Error("The Sessions view is not available here."))),
+    onOpenSession: (sid) => actions.onOpenSession(sid),
+    onOpenRoom: (channel) => {
+      ui.view = "room";
+      ui.roomCh = channel;
+      ui.sel = null;
+      render();
+    },
+  });
   const followBtn = h("button", { class: "tg", type: "button", "aria-label": "Follow live", "aria-pressed": "true", testid: "sb-follow", onclick: () => {
     ui.follow = !ui.follow;
     render();
@@ -375,6 +393,7 @@ export function createRunView(actions) {
     cancelBtn.disabled = !isLive(run) && run.status !== "needs-owner";
     setChildren(cancelBtn, icon("stop"), ui.cancelArm ? "Confirm cancel" : "Cancel run");
     cancelBtn.classList.toggle("danger", ui.cancelArm);
+    resumeBtn.hidden = !isResumable(run) || !actions.onResume;
     const msg = run.status === "needs-owner" ? "Paused for you: " + (run.owner_reason || "the round cap was reached") : run.error ? run.error : "";
     banner.textContent = msg;
     banner.hidden = !msg;
@@ -563,6 +582,7 @@ export function createRunView(actions) {
     else if (ui.view === "looks") stageLooks();
     else if (ui.view === "threads") stageThreads();
     else if (ui.view === "room") stageRoom();
+    else if (ui.view === "sessions") stageSessions();
     else if (!ctx.panes.length) {
       viewEl.append(empty("No panes yet", noPanesText()));
       viewT.textContent = "Storyboard";
@@ -571,6 +591,11 @@ export function createRunView(actions) {
     else if (ui.view === "2d") stage2d();
     else stage3d();
     restoreScroll(viewEl, keep);
+    // The Sessions tab takes the whole width and polls only while shown.
+    const svOn = ui.sel === null && ui.view === "sessions";
+    el.classList.toggle("sv-on", svOn);
+    if (svOn) sessionsView.start();
+    else sessionsView.stop();
   }
 
   function noPanesText() {
@@ -602,6 +627,14 @@ export function createRunView(actions) {
       const c = ctx.env && ctx.env.characters.find((x) => x.id === id);
       return c ? c.name : id;
     }).join(", ");
+  }
+  // ── sessions (both modes) ───────────────────────────────────────────────────
+  /// The same view element every redraw, so its chips, wide tile, feeds and
+  /// the banner's Resume slot survive the run screen's 5 s refresh.
+  function stageSessions() {
+    viewT.textContent = "Sessions";
+    viewEl.append(sessionsView.el);
+    sessionsView.pin();
   }
   // ── run chat room (both modes) ───────────────────────────────────────────────
   /// The channels, the selected one's history (fetched per channel and kept
@@ -1289,6 +1322,24 @@ export function createRunView(actions) {
         onClose: close,
         onSubmit: async (body) => {
           await actions.onChange(body);
+          close();
+        },
+      }),
+    );
+  }
+
+  // ── Resume run ────────────────────────────────────────────────────────────
+  function openResume() {
+    if (!data || !actions.onResume) return;
+    const run = data.run;
+    const close = () => overlay.replaceChildren();
+    overlay.replaceChildren(
+      resumeDialog({
+        run,
+        loadModels: actions.loadModels,
+        onClose: close,
+        onSubmit: async (body) => {
+          await actions.onResume(run.id, body);
           close();
         },
       }),

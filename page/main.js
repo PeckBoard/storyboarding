@@ -14,12 +14,14 @@ import { CSS } from "./style.js";
 import { LOOKS_CSS } from "./looks.js";
 import { THREADS_CSS } from "./threads.js";
 import { ROOM_CSS } from "./room.js";
+import { SESSIONS_CSS } from "./sessions.js";
 import { h, icon } from "./dom.js";
 import { createThrottle, isLive, runCount } from "./util.js";
 import { runsList } from "./view.js";
 import { createRunView } from "./run.js";
 import { createImages } from "./images.js";
 import { newRunForm } from "./forms.js";
+import { RESUME_CSS, resumeDialog } from "./resume.js";
 
 const P = "/api/plugin-ui/storyboarding";
 const LIVE_POLL_MS = 5000;
@@ -113,7 +115,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -193,12 +195,29 @@ function renderList() {
   listKey = key;
   body.replaceChildren(
     h("div", { class: "list-head" }, h("h2", { text: "Runs" }), h("span", { class: "pill", text: runCount(runs.length) })),
-    runsList(runs, Date.now(), (id) => go("#/run/" + encodeURIComponent(id)), () => go("#/new")),
+    runsList(runs, Date.now(), (id) => go("#/run/" + encodeURIComponent(id)), () => go("#/new"), openListResume),
   );
   if (focused) {
     const again = body.querySelector('[data-run="' + window.CSS.escape(focused) + '"]');
     if (again) again.focus();
   }
+}
+
+/// Resume run… from the runs list: the same dialog as the run screen's,
+/// over the list. After a resume, open the run.
+function openListResume(run) {
+  const close = () => wrap.remove();
+  const wrap = resumeDialog({
+    run,
+    models: state && state.models,
+    onClose: close,
+    onSubmit: async (b) => {
+      await api("POST", P + "/resume", { id: run.id, ...b });
+      close();
+      go("#/run/" + encodeURIComponent(run.id));
+    },
+  });
+  listPage.appendChild(wrap);
 }
 
 function renderNew() {
@@ -228,6 +247,16 @@ function runActions() {
     images,
     onBack: () => go("#/"),
     onOpenSession: openSession,
+    // Resume a stopped run (resume.js); the dialog loads the model list.
+    onResume: async (rid, b) => {
+      const res = await api("POST", P + "/resume", { id: rid, ...b });
+      throttle.trigger();
+      return res;
+    },
+    loadModels: async () => {
+      const s = await api("GET", P + "/state");
+      return (s && s.models) || [];
+    },
     onCancel: (rid) => action("cancel", { id: rid }),
     onSelectReview: (rev) => go("#/run/" + encodeURIComponent(id) + (rev ? "/review/" + encodeURIComponent(rev) : "")),
     onChange: async (b) => {
@@ -271,6 +300,9 @@ function runActions() {
       throttle.trigger();
       return res;
     },
+    // The Sessions tab (sessions.js): every run session's tile; `full` names
+    // the one tile that wants its last 50 events. Read-only.
+    onSessions: (full) => api("GET", P + "/sessions?id=" + encodeURIComponent(id) + (full ? "&full=" + encodeURIComponent(full) : "")),
     // Export the run's references as a library (POST export): answers with the
     // file path and the JSON (the plugin keeps it; it cannot write files).
     onExport: (name) => api("POST", P + "/export", { id, name }),

@@ -90,6 +90,8 @@ const CAPABILITY: Record<string, string> = {
   read_file_base64: "files-read",
   read_file: "files-read",
   list_project_files: "files-read",
+  session_events: "sessions-read",
+  list_sessions_brief: "sessions-read",
 };
 
 function sourceFiles(dir: string): string[] {
@@ -110,7 +112,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.6.1");
+    expect(manifest.version).toBe("1.7.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -131,12 +133,12 @@ describe("manifest.json", () => {
       expect(CAPABILITY[fn], `no capability mapping for ${fn}`).toBeDefined();
       needed.add(CAPABILITY[fn]);
     }
-    // `session.agent.ended` needs `sessions-read` (its payload) but the code
-    // calls none of its functions, so it is `hooks_only`; the authed page
-    // routes act for the signed-in user (`user-authority`).
-    expect(needed.has("sessions-read")).toBe(false);
-    expect(manifest.hooks_only).toEqual(["sessions-read"]);
-    needed.add("sessions-read");
+    // The Sessions view reads core's slim event tails and session list
+    // (`sessions-read`, also what `session.agent.ended` needs), so it is no
+    // longer `hooks_only`; the authed page routes act for the signed-in user
+    // (`user-authority`).
+    expect(needed.has("sessions-read")).toBe(true);
+    expect(manifest.hooks_only ?? []).toEqual([]);
     needed.add("user-authority");
     expect([...manifest.capabilities].sort()).toEqual([...needed].sort());
     // No program runs (pdftoppm is the orchestrator session's), no file is

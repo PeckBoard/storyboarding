@@ -193,6 +193,56 @@ A helper (environment builder, findings reviewer) that is given up on (its
 second silent turn) now also messages the orchestrator, which otherwise
 waits for it for ever: spawn a fresh one, or give up (→ the pause above).
 
+## Resuming a Run
+
+`POST /api/plugin-ui/storyboarding/resume` `{ id, note?, model? }` (resume.ts;
+a page route, owner only like `room/decide`: a request without the signed-in
+user or made with a session's MCP token gets 401). Allowed when the run is
+`needs-owner`, `failed` or `cancelled`; refused for `closed` (and a live run),
+and for a run whose folder or frozen storyboard/environment revision (the
+run's, or the current review's) is missing. `note` ≤ 2000 characters, kept
+verbatim; `model` is checked against the catalog like `sbr_start`'s (no Fable).
+
+1. **Taking stock** (`takeStock`): phase; the current review (batching or
+   running, else the one the cancel stopped, else the newest); the roles that
+   finished it (`clear`/`findings`, no sweep owed); each unfinished role's owed
+   panes (`panesWithoutResult`) and sweep panes; the ledger's pending, disputed
+   and escalated resolutions; the artist's owed panes or redraw; fix desk
+   rounds with open tickets; a findings triage still open.
+2. **Reviews**: a review the cancel stopped runs again (`running`; a review
+   cancelled while batching batches again with its deadline now). In the
+   current review every unfinished role (`queued`/`live`/`failed`/`stopped`) is
+   set back to `live` (or `queued` if never briefed) with `idle_ends`, `nudges`
+   and the progress mark reset; finished roles are not touched.
+3. **Sessions**, each sent only what it owes: an unfinished reviewer in its own
+   session; if that send fails (session gone) or it never had one, a fresh
+   session for the same role (system prompt `briefPrompt`, indexed, recorded on
+   the role) told only the panes it owes, never another reviewer's findings.
+   The artist (`artistNextMessage`), the fix desk (ticket brief/nudge; gone →
+   the round restarts as `stalled` through `startFixDesk`), the environment
+   builder (phase `environment`) and the findings reviewer (phase `findings`
+   with untriaged entries) the same way.
+4. **Orchestrator**: a "Resumed by owner" brief (where things stand, the
+   sessions the plugin already resumed, the owner's note verbatim). Its own
+   session, unless it has none, the run failed because it could not be
+   created/started/resumed, the send fails, or `model` is given: then a fresh
+   orchestrator session (on `model`, recorded as `run.model`) gets the same
+   brief, and the old one is terminated.
+5. **Run**: status `intake` or `reviewing` by phase (`reviewing` whenever a
+   review is batching or running); `owner_pause`, `owner_reason` and `error`
+   cleared; the orchestrator's and every run session's silence counters
+   restart from 0; `resumes[]` gets `{at, from_status, to_status, note, model,
+   by, failed_reason?, owner_reason?}` (the stop reason moves here; 30 kept);
+   activity "Resumed by owner: <note>".
+
+The ledger is never written: its JSON is byte-identical before and after. The
+pending-resolution counters (`nudges`, `dispute_ends`) live inside ledger
+entries and are therefore left as they were.
+
+Page: **Resume run…** in the run header and a **Resume…** button next to a
+resumable run's row in the runs list open the dialog (`page/resume.js`): the
+stop reason, a note textarea, the orchestrator model as a searchable dropdown
+preset to the current model, Resume / Cancel, errors inline.
 ## Sequence Framing Checks
 
 A real run drew 54 of 116 panes as CU/ECU/MCU, 12 of the 14 opening tight
@@ -702,6 +752,51 @@ and the proposer is told how to answer.
   accept or reject fixes, and decide any finding's status directly without
   the originator; each is recorded on the channel as an owner decision. No
   session gains any of these.
+
+## Sessions View (Both Modes)
+The run screen's **Sessions** tab shows every session the run knows of as a
+live tile: the orchestrator, the reviewers of the current review (earlier
+reviews' reviewers collapsed under "Earlier reviews"), the findings reviewer,
+the environment builder, the artist and the fix desk. It is read-only: it
+never ticks the run and never sends a session anything.
+
+`GET sessions?id=<run>[&full=<session>]` (owner only; a request without a
+verified user gets 401, sessionsView.ts) answers
+`{ run, review, banner, counts, tiles, earlier, full, events_source, at }`.
+Each tile carries `role`, `label`, `colour`, `initials`, `session_id`,
+`model`, `review` (`{id, kind, round, label}` or null), `status`,
+`status_label`, `blocked`, `progress`, `pct`, `events` and
+`links: { session, room }` (`session` is the id the page opens through the
+host's open-session bridge; `room` the finding channel the session owes an
+answer on, if any).
+
+- **Status** is derived, in this order: `gone` (not in core's session list),
+  `usage_limit` (the run paused for this session's limit), `awaiting_approval`
+  (its newest `question` event is unanswered), `failed` (the plugin gave up
+  on it), `working` (its turn is running), `waiting_originator` (the room
+  waits on its agree / disagree, or on its reply to a dispute), else
+  `idle_done`.
+- **Progress**: reviewer `Pane x/y · n findings · k sweep panes owed`;
+  artist `Drawn x/y` or `Redraw x/y`; findings reviewer
+  `Triaged x/y · n pending · k disputed`; environment builder
+  `Env r<n> · k open checks`; fix desk `Tickets x/y · …`; orchestrator
+  `<phase> · waiting on <who>`.
+- **Events**: the last 8 (50 for the tile `full=` names), oldest first, each
+  `{ ts, seq, kind: tool|text|error|approval, text }`, text capped at 140
+  characters. Core's `sessions-read` tail is slim (seq, kind and tool name,
+  never text or arguments), so the plugin keeps the arguments of each run
+  session's sbr_* calls in `feed/<session>` (the last 60) and pairs them in:
+  `→ sbr_pane_done({pane: 3, result: "clear"})`. When core's tail cannot be
+  read the feed alone stands in (`events_source: "plugin"`).
+- **Order**: blocked (usage limit, awaiting approval, failed, gone), then
+  working, then waiting, then idle; role order within each.
+
+The page shows the paused / stopped banner above the tiles with a
+`<span data-slot="resume">` for the Resume button, filter chips All / Working
+(working) / Waiting (awaiting approval, owes an answer) / Stopped (usage
+limit, failed, gone, idle) with counts, and a `minmax(300px, 1fr)` grid; a
+clicked tile goes full width with its last 50 events. It polls every 2 s only
+while the tab is open and the document visible, and stops on tab change.
 
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`

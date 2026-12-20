@@ -34,6 +34,7 @@ describe("the declared routes", () => {
       `GET ${API}/findings`,
       `GET ${API}/env`,
       `GET ${API}/image`,
+      `GET ${API}/sessions`,
       `POST ${API}/start`,
       `POST ${API}/change`,
       `POST ${API}/panes`,
@@ -47,6 +48,7 @@ describe("the declared routes", () => {
       `POST ${API}/room/post`,
       `POST ${API}/room/decide`,
       `POST ${API}/cancel`,
+      `POST ${API}/resume`,
     ]);
   });
 });

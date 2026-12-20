@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v2.0.1, installed with `skill_update`). The skill body below and the
+> (v2.1.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -562,6 +562,52 @@ A session whose turn crashes on a usage, rate or quota limit (any role, both
 modes) also pauses the run as `needs-owner` ("<role> hit a usage limit: …")
 instead of being nudged; once that session works again (the limit reset and
 you resumed it), the run picks itself back up.
+
+## Resuming a Run
+
+A run that is `needs-owner`, `failed` or `cancelled` can be picked back up by
+the owner with **Resume run…** on the Storyboards page (the run header, or the
+run's row in the runs list). There is no MCP tool for it: a session can never
+resume a run. A closed run cannot be resumed, nor can one whose folder or
+frozen storyboard or environment revision is gone.
+
+The dialog shows why the run stopped and takes a note for the orchestrator
+(sent verbatim) and, optionally, a different orchestrator model. On resume the
+plugin:
+
+- keeps the ledger exactly as it was: no status changes, nothing settled;
+- leaves every finished reviewer finished, and resumes each unfinished one in
+  its own session with only the panes it still owes (a fresh session for the
+  same role if its session is gone; it is never shown another reviewer's
+  findings);
+- resumes the artist, the fix desk, the environment builder and the findings
+  reviewer the same way when they still owe work;
+- sends the orchestrator a "Resumed by owner" brief with where things stand
+  and the owner's note, in its own session, or in a fresh one when that session
+  is gone or a new model was picked;
+- sets the run back to `intake` or `reviewing` by its phase, clears the pause,
+  moves the stop reason into the run's resume history and logs
+  "Resumed by owner: <note>".
+
+If you are the orchestrator and get that brief: carry on from where the run
+stopped, do not redo finished work, and do not spawn a session for a job the
+brief says the plugin already resumed.
+
+## Sessions View
+
+The owner watches every session of the run on the page's **Sessions** tab:
+one tile per session with its status (working, awaiting approval, owes the
+room an answer, usage limit, failed, gone or idle), its progress (panes
+checked, findings, sweep panes owed, panes drawn, tickets, triage) and its
+last few tool calls with their arguments. Two things follow for you:
+
+- Everything you do through an sbr_* tool shows there with its arguments, so
+  make each call say what you are doing; silent work does not show.
+- A tile that "owes an answer" is you, if you filed the finding the room is
+  waiting on: answer it with `sbr_room_post` (agree or disagree) before you
+  end your turn.
+
+The view is read-only. It never messages a session.
 
 ## Closing
 

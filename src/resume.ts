@@ -1,0 +1,615 @@
+// Resume a stopped run (docs/WRITER.md, Resuming a Run): the owner picks a
+// run that is `needs-owner`, `failed` or `cancelled` back up from where it
+// stopped. The plugin takes stock of what is finished and what is still owed,
+// resumes each unfinished session with only what it still owes (or spawns a
+// fresh one for the same job when its session is gone), and briefs the
+// orchestrator. The ledger is never written: every finding keeps its status,
+// byte for byte. A page route only (owner only, like room/decide): a session
+// can never resume a run.
+
+import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, requireFolder } from "./host";
+import { capsOf, artistPrompt, briefPrompt, systemPrompt } from "./prompt";
+import { ENV_TOOL_NAMES } from "./envTools";
+import { SESSION_TOOL_NAMES } from "./sessionTools";
+import { chooseModel, failRun, safeModels } from "./runs";
+import { finishReviewIfDone, panesWithoutResult, releaseChecking, settleRole, tick } from "./flow";
+import {
+  SESSION_INDEX,
+  appendActivity,
+  clip,
+  getDrawing,
+  getEnv,
+  getLedger,
+  getPanesDoc,
+  getSessionIndex,
+  listReviews,
+  nowIso,
+  putReview,
+  putRun,
+  putSessionIndex,
+  requireRun,
+} from "./store";
+import { storeList } from "./host";
+import {
+  type Phase,
+  type ResumeRecord,
+  type Review,
+  type RoleState,
+  type Run,
+  type RunStatus,
+  LIMITS,
+  isLedgerSettled,
+  roleName,
+} from "./types";
+import { artistNextMessage, artistPending } from "./writeTools";
+import { type FixRound, type FixTicket, fixDeskNudge, listRounds, putRound, startFixDesk, ticketBrief, untriaged } from "./fixdesk";
+import { errMsg } from "./verdict";
+
+/// The statuses a run can be resumed from. `closed` never is: the closing
+/// rules were met.
+export const RESUMABLE: readonly RunStatus[] = ["needs-owner", "failed", "cancelled"];
+/// The owner's note, kept verbatim up to this many characters.
+export const RESUME_NOTE_MAX = 2000;
+/// Resume history entries kept on the run (newest last).
+export const RESUMES_KEPT = 30;
+
+/// Phases in which a run has no review of its own yet: it goes back to
+/// `intake`; any later phase goes back to `reviewing`.
+const INTAKE_PHASES: readonly Phase[] = ["ingest", "shot_plan", "intake", "environment", "drawing", "freeze"];
+
+export function isResumable(run: Pick<Run, "status">): boolean {
+  return RESUMABLE.includes(run.status);
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+// ── Taking stock ────────────────────────────────────────────────────────────
+
+export interface Stock {
+  phase: Phase;
+  /// The review the run stopped in (batching, running, or cancelled with the
+  /// run), else the newest one; null before the first review.
+  review: { id: string; label: string; kind: string; status: string } | null;
+  /// Reviewer roles that finished the current review (clear or findings).
+  finished: string[];
+  /// Unfinished role → the pane indexes it still owes.
+  owed: Record<string, number[]>;
+  /// Unfinished role → issue-sweep panes it still owes.
+  sweeps: Record<string, number>;
+  /// Ledger ids with a resolution waiting for the originator, disputed, or
+  /// escalated to the owner.
+  pending: string[];
+  disputed: string[];
+  escalated: string[];
+  /// Write mode: pane ids the artist still owes, and whether it is a redraw.
+  artist: { panes: string[]; redraw: boolean } | null;
+  /// Fix desk rounds with tickets still to paint.
+  fix_desk: { review_id: string; review_label: string; tickets: string[] }[];
+  /// The review whose findings are still being triaged, if any.
+  triage: { review_id: string; label: string; untriaged: string[] } | null;
+}
+
+/// The review a resume works on: one still batching or running, else one the
+/// cancel stopped (the newest cancelled review when the run was cancelled),
+/// else the newest.
+function currentReview(run: Run, reviews: Review[]): Review | null {
+  const live = reviews.find((r) => r.status === "batching" || r.status === "running");
+  if (live) return live;
+  const newest = reviews.length ? reviews[reviews.length - 1] : null;
+  if (run.status === "cancelled" && newest?.status === "cancelled") return newest;
+  return newest;
+}
+
+function isFinished(role: RoleState): boolean {
+  return role.status === "clear" || role.status === "findings";
+}
+
+function openTickets(round: FixRound): FixTicket[] {
+  return round.tickets.filter((t) => t.status === "queued" || t.status === "briefed");
+}
+
+/// What is finished and what is still owed. Pure reads.
+export function takeStock(run: Run): Stock {
+  const reviews = listReviews(run);
+  const review = currentReview(run, reviews);
+  const finished: string[] = [];
+  const owed: Record<string, number[]> = {};
+  const sweeps: Record<string, number> = {};
+  const workable = review && (review.status === "running" || review.status === "cancelled");
+  if (review && workable) {
+    for (const role of Object.values(review.roles)) {
+      if (isFinished(role) && !(Number(role.sweep_owed) > 0)) {
+        finished.push(role.role);
+        continue;
+      }
+      owed[role.role] = panesWithoutResult(review, role);
+      if (Number(role.sweep_owed) > 0) sweeps[role.role] = Number(role.sweep_owed);
+    }
+  } else if (review) {
+    for (const role of Object.values(review.roles)) if (isFinished(role)) finished.push(role.role);
+  }
+
+  const pending: string[] = [];
+  const disputed: string[] = [];
+  const escalated: string[] = [];
+  for (const e of Object.values(getLedger(run.id).entries)) {
+    const p = e.pending_resolution;
+    if (e.status === "needs-decision" || p?.escalated) escalated.push(e.id);
+    else if (p?.disputed) disputed.push(e.id);
+    else if (p && !isLedgerSettled(e.status)) pending.push(e.id);
+  }
+
+  let artist: Stock["artist"] = null;
+  if (run.mode === "write") {
+    const doc = getDrawing(run.id);
+    const panes = artistPending(doc);
+    if (panes.length) artist = { panes, redraw: !!doc?.redraw };
+  }
+
+  const fix_desk = listRounds(run.id)
+    .filter((r) => (r.status === "working" || r.status === "stalled") && openTickets(r).length)
+    .map((r) => ({ review_id: r.review_id, review_label: r.review_label, tickets: openTickets(r).map((t) => t.id) }));
+
+  let triage: Stock["triage"] = null;
+  if (run.phase === "findings") {
+    const done = [...reviews].reverse().find((r) => r.status === "done");
+    const left = done ? untriaged(run, done) : [];
+    if (done && left.length) triage = { review_id: done.id, label: done.label, untriaged: left };
+  }
+
+  return {
+    phase: run.phase,
+    review: review ? { id: review.id, label: review.label, kind: review.kind, status: review.status } : null,
+    finished,
+    owed,
+    sweeps,
+    pending,
+    disputed,
+    escalated,
+    artist,
+    fix_desk,
+    triage,
+  };
+}
+
+// ── Checks ──────────────────────────────────────────────────────────────────
+
+/// Refuse a run that cannot be picked back up, with a reason the owner can
+/// act on: closed or still live, its folder gone, or a frozen revision gone.
+export function assertResumable(run: Run): void {
+  if (run.status === "closed") {
+    throw new Error(`run ${run.id} is closed: the closing rules were met, so there is nothing to resume`);
+  }
+  if (!isResumable(run)) {
+    throw new Error(`run ${run.id} is ${run.status}, not stopped; only a needs-owner, failed or cancelled run can be resumed`);
+  }
+  try {
+    requireFolder(run.folder_id);
+  } catch (_e) {
+    throw new Error(
+      `run ${run.id} cannot be resumed: its folder ${run.folder_id} is no longer a Peckboard folder`,
+    );
+  }
+  const missing: string[] = [];
+  if (run.sb_rev > 0 && !getPanesDoc(run.id, run.sb_rev)) missing.push(`storyboard r${run.sb_rev}`);
+  if (run.env_rev > 0 && !getEnv(run.id, run.env_rev)) missing.push(`environment r${run.env_rev}`);
+  const review = currentReview(run, listReviews(run));
+  if (review && review.sb_rev > 0 && !getPanesDoc(run.id, review.sb_rev)) {
+    missing.push(`storyboard r${review.sb_rev} frozen by ${review.label}`);
+  }
+  if (review && review.env_rev > 0 && !getEnv(run.id, review.env_rev)) {
+    missing.push(`environment r${review.env_rev} frozen by ${review.label}`);
+  }
+  if (missing.length) {
+    throw new Error(
+      `run ${run.id} cannot be resumed: ${[...new Set(missing)].join(", ")} ${missing.length === 1 ? "is" : "are"} missing`,
+    );
+  }
+}
+
+// ── Messages ────────────────────────────────────────────────────────────────
+
+export interface SessionAction {
+  role: string;
+  session_id: string;
+  action: "resumed" | "replaced";
+  review_id?: string;
+}
+
+function list(ids: string[]): string {
+  return ids.length ? ids.join(", ") : "none";
+}
+
+/// The orchestrator's "Resumed by owner" brief: where the run stands, what
+/// the plugin resumed itself, and the owner's note verbatim.
+export function resumeBrief(run: Run, stock: Stock, from: RunStatus, reason: string, note: string, actions: SessionAction[]): string {
+  const lines = [
+    `Resumed by owner. Storyboarding run ${run.id} (${run.title}) was ${from}` +
+      (reason ? `: ${reason}` : "") +
+      `. It is ${run.status} again, in phase ${stock.phase}.`,
+    "",
+    "Where things stand:",
+    stock.review
+      ? `- Current review: ${stock.review.label} (${stock.review.id}, ${stock.review.kind}).`
+      : "- No review has started yet.",
+    `- Finished roles (do not respawn them): ${list(stock.finished)}.`,
+  ];
+  const owedRoles = Object.keys(stock.owed);
+  if (owedRoles.length) {
+    lines.push(
+      `- Unfinished roles and the panes each still owes: ${owedRoles
+        .map((r) => `${r} [${stock.owed[r].join(", ") || "report only"}]${stock.sweeps[r] ? ` +${stock.sweeps[r]} sweep` : ""}`)
+        .join("; ")}.`,
+    );
+  }
+  lines.push(
+    `- Ledger: pending resolutions ${list(stock.pending)}; disputed ${list(stock.disputed)}; escalated to the owner ${list(stock.escalated)}. No status was changed.`,
+  );
+  if (stock.artist) lines.push(`- Artist${stock.artist.redraw ? " (redraw)" : ""} still owes: ${stock.artist.panes.join(", ")}.`);
+  for (const f of stock.fix_desk) lines.push(`- Fix desk for ${f.review_label}: tickets ${f.tickets.join(", ")} still to paint.`);
+  if (stock.triage) lines.push(`- Findings triage of ${stock.triage.label}: ${stock.triage.untriaged.join(", ")} not triaged yet.`);
+  if (actions.length) {
+    lines.push(
+      "",
+      "The plugin has already resumed these sessions itself (do NOT spawn them again):",
+      ...actions.map((a) => `- ${a.role}: ${a.action === "resumed" ? "resumed" : "replaced by a fresh session"} ${a.session_id}`),
+    );
+  }
+  lines.push(
+    "",
+    "Owner's note (verbatim):",
+    note ? note : "(none)",
+    "",
+    "Carry on from where the run stopped, following your system prompt: do not redo finished work and do " +
+      "not spawn a session for a job listed above. Report with sbr_phase as you go. You orchestrate; you never decide.",
+  );
+  return lines.join("\n");
+}
+
+function reviewerMessage(run: Run, review: Review, role: RoleState, owed: number[], fresh: boolean): string {
+  const panes = getPanesDoc(run.id, review.sb_rev)?.items ?? [];
+  const labels = owed.map((i) => `${i} (${panes[i]?.label ?? `pane ${i}`})`);
+  const sweep = Number(role.sweep_owed) > 0 ? ` You also owe ${role.sweep_owed} issue-sweep pane(s); answer them with sbr_sweep.` : "";
+  return (
+    `Storyboarding review ${review.id}: the owner resumed this run. ` +
+    (fresh
+      ? `You are a fresh ${role.role} reviewer taking over the panes the previous session left unchecked. `
+      : "Carry on with your part. ") +
+    `Call sbr_brief({ review_id: "${review.id}", role: "${role.role}" }) and check ONLY these panes: ` +
+    `${labels.join(", ") || "none (only your report is missing)"}.${sweep} ` +
+    "Panes that already have a result are done; do not check them again. Finish with sbr_report."
+  );
+}
+
+// ── Sessions ────────────────────────────────────────────────────────────────
+
+/// Send `text` to `sid`; false when there is no session or it is gone.
+function trySend(sid: string | null | undefined, text: string): boolean {
+  if (!sid) return false;
+  try {
+    orchestrateSend(sid, text);
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+function newSession(run: Run, name: string, model: string, prompt: string): string {
+  return orchestrateCreateSession({ folder_id: run.folder_id, name: clip(name, 200), model, system_prompt: prompt });
+}
+
+/// Every session of the run: restart its silence counters (the watchdog's
+/// idle and progress marks) from 0. Statuses are untouched.
+function resetSessionCounters(run: Run): void {
+  let items: { key: string; value: any }[] = [];
+  try {
+    items = storeList(SESSION_INDEX);
+  } catch (_e) {
+    return;
+  }
+  for (const { key, value } of items) {
+    if (!value || value.run_id !== run.id) continue;
+    const entry = getSessionIndex(key);
+    if (!entry) continue;
+    putSessionIndex(key, { ...entry, idle_ends: 0, seq_at_last_end: Number(entry.progress_seq) || 0 });
+  }
+}
+
+/// Reopen the review the cancel stopped, and put every unfinished role of the
+/// current review back to work (counters from 0). Returns the review being
+/// worked on and each unfinished role's owed panes.
+function reopenReview(run: Run, from: RunStatus): { review: Review; owed: Map<string, number[]> } | null {
+  const review = currentReview(run, listReviews(run));
+  if (!review) return null;
+  if (review.status === "cancelled" && from === "cancelled") {
+    if (!Object.keys(review.roles).length) {
+      // It was still batching: the window closes at once and the next tick
+      // starts it (the orchestrator is asked to spawn its reviewers).
+      review.status = "batching";
+      review.batch_deadline = Date.now();
+    } else {
+      review.status = "running";
+    }
+    review.finished_at = null;
+  }
+  if (review.status !== "running") {
+    putReview(review);
+    return review.status === "batching" ? { review, owed: new Map() } : null;
+  }
+  const owed = new Map<string, number[]>();
+  for (const role of Object.values(review.roles)) {
+    if (isFinished(role) && !(Number(role.sweep_owed) > 0)) continue;
+    releaseChecking(review, role);
+    role.status = role.briefed_at ? "live" : "queued";
+    role.finished_at = null;
+    role.idle_ends = 0;
+    role.nudges = 0;
+    role.seq_at_last_end = Number(role.progress_seq) || 0;
+    settleRole(review, role);
+    if (isFinished(role)) continue;
+    const panes = panesWithoutResult(review, role);
+    role.activity = clip(
+      `Resumed by owner: ${panes.length} pane${panes.length === 1 ? "" : "s"} owed`,
+      LIMITS.activityLine,
+    );
+    owed.set(role.role, panes);
+  }
+  putReview(review);
+  return { review, owed };
+}
+
+function resumeReviewers(run: Run, review: Review, owed: Map<string, number[]>, actions: SessionAction[]): void {
+  for (const [roleId, panes] of owed) {
+    const role = review.roles[roleId];
+    if (!role) continue;
+    if (trySend(role.session_id, reviewerMessage(run, review, role, panes, false))) {
+      actions.push({ role: roleId, session_id: role.session_id!, action: "resumed", review_id: review.id });
+      continue;
+    }
+    // Its session is gone: a fresh session for the same role, on the panes it
+    // owes. It is told nothing about any other reviewer's findings.
+    const sid = newSession(
+      run,
+      `Storyboard reviewer · ${roleName(roleId)}: ${run.title} · ${review.label}`,
+      role.model,
+      briefPrompt(review.id, roleId),
+    );
+    putSessionIndex(sid, { run_id: run.id, review_id: review.id, role: role.role });
+    role.session_id = sid;
+    role.status = "queued";
+    role.activity = clip(`Resumed by owner in a fresh session: ${panes.length} pane${panes.length === 1 ? "" : "s"} owed`, LIMITS.activityLine);
+    putReview(review);
+    trySend(sid, reviewerMessage(run, review, role, panes, true));
+    actions.push({ role: roleId, session_id: sid, action: "replaced", review_id: review.id });
+  }
+}
+
+function resumeArtist(run: Run, actions: SessionAction[]): void {
+  if (run.mode !== "write" || !run.artist_model) return;
+  const doc = getDrawing(run.id);
+  const pending = artistPending(doc);
+  if (!doc || !pending.length) return;
+  const next = artistNextMessage(run, doc, pending);
+  const intro = `Storyboarding run ${run.id}: the owner resumed this run. You still owe ${pending.join(", ")}.\n\n`;
+  if (trySend(run.artist_session_id, intro + next.text)) {
+    actions.push({ role: "artist", session_id: run.artist_session_id!, action: "resumed" });
+    return;
+  }
+  const sid = newSession(run, `Storyboard artist: ${run.title}`, run.artist_model, artistPrompt(run));
+  putSessionIndex(sid, { run_id: run.id, review_id: null, role: "artist" });
+  run.artist_session_id = sid;
+  putRun(run);
+  trySend(sid, intro + next.text);
+  actions.push({ role: "artist", session_id: sid, action: "replaced" });
+}
+
+function resumeFixDesk(run: Run, actions: SessionAction[]): void {
+  for (const round of listRounds(run.id)) {
+    if (round.status !== "working" && round.status !== "stalled") continue;
+    const open = openTickets(round);
+    if (!open.length) continue;
+    const current = round.tickets.find((t) => t.id === round.current && (t.status === "queued" || t.status === "briefed")) ?? open[0];
+    const text = current.status === "briefed" ? fixDeskNudge(run, current) : ticketBrief(run, current);
+    if (trySend(round.session_id, `Storyboarding run ${run.id}: the owner resumed this run.\n\n${text}`)) {
+      current.status = "briefed";
+      round.current = current.id;
+      round.status = "working";
+      putRound(round);
+      actions.push({ role: "fix_desk", session_id: round.session_id!, action: "resumed", review_id: round.review_id });
+      continue;
+    }
+    // Gone: a stalled round restarts in a fresh session (fixdesk.ts).
+    round.status = "stalled";
+    putRound(round);
+    const review = listReviews(run).find((r) => r.id === round.review_id);
+    if (!review) continue;
+    const started = startFixDesk(run, review, false);
+    if (started.round?.session_id && started.round.session_id !== round.session_id) {
+      actions.push({ role: "fix_desk", session_id: started.round.session_id, action: "replaced", review_id: round.review_id });
+    }
+  }
+}
+
+function resumeEnvBuilder(run: Run, actions: SessionAction[]): void {
+  if (run.phase !== "environment" || !run.env_session_id) return;
+  const text =
+    `Storyboarding run ${run.id}: the owner resumed this run. Carry on building the environment model: ` +
+    `sbr_env_get({ run_id: "${run.id}" }), then sbr_env_upsert / sbr_env_commit.`;
+  if (trySend(run.env_session_id, text)) {
+    actions.push({ role: "environment_builder", session_id: run.env_session_id, action: "resumed" });
+    return;
+  }
+  const sid = newSession(
+    run,
+    `Storyboard environment: ${run.title}`,
+    run.model,
+    `You are the environment builder of storyboarding run ${run.id}. Call sbr_env_get({ run_id: "${run.id}" }) ` +
+      "and build the environment model with sbr_env_upsert / sbr_env_commit. You are not a reviewer.",
+  );
+  putSessionIndex(sid, { run_id: run.id, review_id: null, role: "environment_builder", progress_seq: 0 });
+  run.env_session_id = sid;
+  putRun(run);
+  trySend(sid, text);
+  actions.push({ role: "environment_builder", session_id: sid, action: "replaced" });
+}
+
+function resumeFindingsReviewer(run: Run, stock: Stock, actions: SessionAction[]): void {
+  if (!stock.triage) return;
+  const { review_id: reviewId, label } = stock.triage;
+  const text =
+    `Storyboarding run ${run.id}: the owner resumed this run. Carry on triaging ${label}: call ` +
+    `sbr_brief({ review_id: "${reviewId}", role: "findings_reviewer" }) and finish the entries not triaged yet.`;
+  let current: string | null = null;
+  try {
+    for (const { key, value } of storeList(SESSION_INDEX)) {
+      if (value?.run_id === run.id && value?.role === "findings_reviewer") current = key;
+    }
+  } catch (_e) {
+    // none known
+  }
+  if (trySend(current, text)) {
+    actions.push({ role: "findings_reviewer", session_id: current!, action: "resumed", review_id: reviewId });
+    return;
+  }
+  const sid = newSession(run, `Storyboard findings reviewer: ${run.title} · ${label}`, run.model, briefPrompt(reviewId, "findings_reviewer"));
+  putSessionIndex(sid, { run_id: run.id, review_id: null, role: "findings_reviewer", progress_seq: 0 });
+  trySend(sid, text);
+  actions.push({ role: "findings_reviewer", session_id: sid, action: "replaced", review_id: reviewId });
+}
+
+/// The orchestrator's session cannot be resumed: none, or the run failed
+/// because it could not be created, started or resumed.
+function orchestratorGone(run: Run, from: RunStatus): boolean {
+  if (!run.session_id) return true;
+  const err = str(run.error);
+  return from === "failed" && /orchestrator/i.test(err) && /could not/i.test(err);
+}
+
+// ── The route ───────────────────────────────────────────────────────────────
+
+export interface ResumeInput {
+  id?: unknown;
+  note?: unknown;
+  model?: unknown;
+}
+
+const RESUME_FIELDS = ["id", "note", "model"];
+
+/// `POST /resume` (owner only): pick a stopped run back up.
+export function resumeRun(body: ResumeInput, by: string): { run: Run; stock: Stock; sessions: SessionAction[] } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("the body must be an object");
+  for (const k of Object.keys(body)) {
+    if (!RESUME_FIELDS.includes(k)) throw new Error(`unknown field ${k}; resume takes only: ${RESUME_FIELDS.join(", ")}`);
+  }
+  const run = requireRun(body.id);
+  assertResumable(run);
+  if (body.note !== undefined && body.note !== null && typeof body.note !== "string") {
+    throw new Error("note must be a string");
+  }
+  const note = str(body.note);
+  if (note.length > RESUME_NOTE_MAX) {
+    throw new Error(`note is ${note.length} characters, over the limit of ${RESUME_NOTE_MAX}`);
+  }
+  const wanted = str(body.model);
+  const model = wanted ? chooseModel(wanted, safeModels(), "model") : null;
+
+  const from = run.status;
+  const reason = str(from === "failed" ? run.error : from === "needs-owner" ? run.owner_reason : run.now);
+  const freshOrchestrator = !!model || orchestratorGone(run, from);
+  const stockBefore = takeStock(run);
+
+  // Status back by the phase; the reason moves into the history.
+  const reopened = reopenReview(run, from);
+  const reviewing =
+    !!reopened ||
+    listReviews(run).some((r) => r.status === "batching" || r.status === "running") ||
+    !INTAKE_PHASES.includes(run.phase);
+  const to: RunStatus = reviewing ? "reviewing" : "intake";
+  const record: ResumeRecord = {
+    at: nowIso(),
+    from_status: from,
+    to_status: to,
+    note,
+    model,
+    by,
+    ...(run.error ? { failed_reason: run.error } : {}),
+    ...(run.owner_reason ? { owner_reason: run.owner_reason } : {}),
+  };
+  run.status = to;
+  run.error = null;
+  run.owner_reason = null;
+  run.owner_pause = null;
+  run.idle_ends = 0;
+  run.stall_ends = 0;
+  run.seq_at_last_end = Number(run.progress_seq) || 0;
+  delete run.note_seq;
+  run.resumes = [...(run.resumes ?? []), record].slice(-RESUMES_KEPT);
+  run.now = clip(`Resumed by owner${note ? `: ${note}` : ""}`, LIMITS.activityLine);
+  run.updated_at = nowIso();
+  putRun(run);
+  appendActivity(run.id, `Resumed by owner${note ? `: ${note}` : ""}`, "info");
+  resetSessionCounters(run);
+
+  // The sessions that still owe work, each with only what it owes.
+  const actions: SessionAction[] = [];
+  try {
+    if (reopened && reopened.review.status === "running") resumeReviewers(run, reopened.review, reopened.owed, actions);
+    resumeArtist(requireRun(run.id), actions);
+    resumeFixDesk(requireRun(run.id), actions);
+    resumeEnvBuilder(requireRun(run.id), actions);
+    resumeFindingsReviewer(requireRun(run.id), stockBefore, actions);
+  } catch (e) {
+    const after = requireRun(run.id);
+    failRun(after, `resume: a session could not be started: ${errMsg(e)}`);
+    throw new Error(`the run was resumed but a session could not be started: ${errMsg(e)}`);
+  }
+
+  // The orchestrator: its own session, else a fresh one (on `model`).
+  const fresh = requireRun(run.id);
+  const stock = takeStock(fresh);
+  const brief = resumeBrief(fresh, stock, from, reason, note, actions);
+  if (!freshOrchestrator && trySend(fresh.session_id, brief)) {
+    actions.push({ role: "orchestrator", session_id: fresh.session_id!, action: "resumed" });
+  } else {
+    const old = fresh.session_id;
+    if (model) fresh.model = model;
+    let sid: string;
+    try {
+      sid = newSession(
+        fresh,
+        `${fresh.mode === "write" ? "Storyboard writer" : "Storyboard review"}: ${fresh.title}`,
+        fresh.model,
+        systemPrompt(fresh, capsOf([...SESSION_TOOL_NAMES, ...ENV_TOOL_NAMES])),
+      );
+    } catch (e) {
+      failRun(fresh, `resume: could not create the orchestrator session: ${errMsg(e)}`);
+      throw new Error(`could not create the orchestrator session: ${errMsg(e)}`);
+    }
+    if (old) {
+      try {
+        orchestrateTerminate(old);
+      } catch (_e) {
+        // already stopped
+      }
+    }
+    putSessionIndex(sid, { run_id: fresh.id, review_id: null, role: "orchestrator" });
+    fresh.session_id = sid;
+    fresh.updated_at = nowIso();
+    putRun(fresh);
+    appendActivity(fresh.id, `Resume: a fresh orchestrator session started (${fresh.model})`, "info");
+    if (!trySend(sid, brief)) {
+      failRun(fresh, "resume: the fresh orchestrator session could not be started");
+      throw new Error("the fresh orchestrator session was created but could not be started");
+    }
+    actions.push({ role: "orchestrator", session_id: sid, action: "replaced" });
+  }
+
+  // A role that settled on resume may finish the review; a batch window that
+  // reopened closes now.
+  const last = requireRun(run.id);
+  if (reopened?.review.status === "running") finishReviewIfDone(last, reopened.review);
+  tick(requireRun(run.id));
+  return { run: requireRun(run.id), stock, sessions: actions };
+}

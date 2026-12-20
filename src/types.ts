@@ -397,8 +397,23 @@ export interface Run {
   /// The reference library the run inherited its cast, looks and environment
   /// from (`sbr_start` inherit, library.ts).
   inherited_from?: string | null;
+  /// Every time the owner resumed the run (resume.ts), oldest first.
+  resumes?: ResumeRecord[];
   created_at: string;
   updated_at: string;
+}
+/// One owner resume of a stopped run (docs/WRITER.md, Resuming a Run). The
+/// stop reason (`failed_reason` / `owner_reason`) moves here from the run.
+export interface ResumeRecord {
+  at: string;
+  from_status: RunStatus;
+  to_status: RunStatus;
+  note: string;
+  /// The model a fresh orchestrator was started on, or null.
+  model: string | null;
+  by?: string;
+  failed_reason?: string;
+  owner_reason?: string;
 }
 
 /// Why the watchdog paused a run: the artist went silent (maybe waiting for a

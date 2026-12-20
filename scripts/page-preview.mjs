@@ -7,7 +7,11 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|write-plan|write-drawing|write-review`
+// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|resume|write-plan|write-drawing|write-review`
+// (`sessions-live` / `sessions-blocked`: the Sessions tab with the change
+// review working, or paused for a usage limit with blocked sessions; the host
+// page counts the tab's polls in `window.sessionPolls`)
+// (`resume`: the change moment as a failed run, for the Resume run dialog)
 // (`fix`: the change moment with a fix desk proposal on S4-07; `threads`: the
 // change moment with three issue threads, one waiting for the owner; `room*`:
 // the run chat room with SB-F010 open, pending its originator's agreement,
@@ -21,7 +25,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { airlockRoom, airlockRun, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
+import { airlockRoom, airlockRun, airlockSessions, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /// Read the built page on every request, so a rebuild needs no restart.
@@ -61,6 +65,7 @@ window.opened=[];
 window.addEventListener("message",async e=>{const m=e.data;if(!m||e.source!==f.contentWindow)return;
  if(m.type==="plugin-ui-open-session"){window.opened.push(m.sessionId);return}
  if(m.type!=="plugin-ui-fetch")return;
+ if(String(m.path||"").indexOf("/sessions?")>=0)window.sessionPolls=(window.sessionPolls||0)+1;
  const r=await fetch("/bridge?at="+encodeURIComponent(at),{method:"POST",body:JSON.stringify({method:m.method,path:m.path,body:m.body})});
  f.contentWindow.postMessage({type:"plugin-ui-fetch-result",requestId:m.requestId,status:r.status,body:await r.text()},"*")});
 </script></body></html>`;
@@ -118,6 +123,9 @@ function answer(at, method, p, body) {
       hint: "",
     };
   }
+  if (route === "GET /sessions") {
+    return airlockSessions(String(at).startsWith("sessions-") ? at : "sessions-live", u.searchParams.get("full"));
+  }
   if (route === "GET /room") {
     const ch = u.searchParams.get("channel") || "general";
     const r = airlockRoom(at);
@@ -153,6 +161,10 @@ function answer(at, method, p, body) {
     if (route === "POST /export") return { name: b.name, path: `.storyboards/library/${b.name}/library.json`, json: "{}", cast: 2 };
     if (route === "POST /room/read") return { channel: b.channel, seen: 1 };
     if (route === "POST /room/post") return { channel: b.channel, post: 9, woken: 1 };
+    if (route === "POST /resume") {
+      if (b.note === "fail") return [400, { error: `run ${data.run.id} cannot be resumed: storyboard r13 is missing` }];
+      return { run: { ...data.run, status: "reviewing", live: true }, stock: {}, sessions: [] };
+    }
     if (route === "POST /room/decide") {
       if (!b.note) return [400, { error: "note is required" }];
       return { entry: { ledger_id: b.ledger_id, status: b.status }, run: data.run };

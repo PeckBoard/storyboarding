@@ -14,6 +14,7 @@ import { SWEEP_TOOLS } from "./sweep";
 import { THREAD_TOOLS } from "./threads";
 import { ROOM_TOOLS } from "./room";
 import { onAgentEnded } from "./watchdog";
+import { recordToolCall } from "./sessionsView";
 
 /// The agent-facing tools, keyed by the name declared in the manifest. Each
 /// takes the caller `context` as its second argument; core builds it from the
@@ -67,11 +68,16 @@ function handleInvoke(payload: any): string {
   if (!fn) {
     return cancel(`storyboarding does not provide tool '${tool}'`);
   }
+  let result: unknown;
   try {
-    return allow(fn(args, context));
+    result = fn(args, context);
   } catch (e) {
     // A handler error is a normal tool result (the agent sees the message and
     // can correct itself), not a plugin cancel.
-    return allow({ error: errMsg(e) });
+    result = { error: errMsg(e) };
   }
+  // The Sessions view shows each run session's sbr_* calls with their
+  // arguments (core's event tail carries none). Never throws.
+  recordToolCall(context, tool, args, result);
+  return allow(result);
 }

@@ -1,6 +1,6 @@
 // The Peckboard host functions this plugin calls, through the component SDK
 // (capabilities `store`, `projects`, `models`, `sessions-orchestrate`,
-// `files-read`). `hostCall` throws `HostError` on a denial (`denied: …`), a
+// `sessions-read`, `files-read`). `hostCall` throws `HostError` on a denial (`denied: …`), a
 // failed operation or an `{"error": …}` reply. Calls stay inside functions so
 // the pure modules load under vitest (tests install fakes with
 // `setHostFunctionsForTesting`, test/fakeHost.ts).
@@ -103,6 +103,49 @@ export function orchestrateSend(sessionId: string, text: string): void {
 /// Stop a session's agent process; the transcript stays. Fire-and-forget.
 export function orchestrateTerminate(sessionId: string): void {
   hostCall("peckboard_orchestrate_terminate", { session_id: sessionId });
+}
+
+// ── Session activity (capability `sessions-read`) ───────────────────────────
+// Slim by design (core `session_events_impl`): an event's seq, kind and tool
+// name only, never its text or arguments; and the session list without
+// models, folders or prompts. The Sessions view (sessionsView.ts) reads
+// both; neither sends anything to a session.
+
+export interface SlimEvent {
+  seq: number;
+  kind: string;
+  name: string | null;
+}
+
+/// A session's events with `seq` above `afterSeq`, oldest first, at most
+/// `limit` (core clamps to 1…200).
+export function sessionEvents(sessionId: string, afterSeq: number, limit: number): { events: SlimEvent[]; latest_seq: number | null } {
+  const result = hostCall("peckboard_session_events", { session_id: sessionId, after_seq: afterSeq, limit });
+  const events: SlimEvent[] = Array.isArray(result?.events)
+    ? result.events.map((e: any) => ({
+        seq: Number(e?.seq) || 0,
+        kind: typeof e?.kind === "string" ? e.kind : "",
+        name: typeof e?.name === "string" ? e.name : null,
+      }))
+    : [];
+  const latest = Number(result?.latest_seq);
+  return { events, latest_seq: Number.isFinite(latest) && latest > 0 ? latest : null };
+}
+
+export interface SessionBrief {
+  session_id: string;
+  last_activity: unknown;
+}
+
+/// Every session in the instance, slim (id and last activity are what the
+/// Sessions view uses: a run session missing here was deleted).
+export function listSessionsBrief(): SessionBrief[] {
+  const result = hostCall("peckboard_list_sessions_brief", {});
+  return Array.isArray(result?.sessions)
+    ? result.sessions
+        .filter((s: any) => typeof s?.session_id === "string")
+        .map((s: any) => ({ session_id: s.session_id, last_activity: s.last_activity ?? null }))
+    : [];
 }
 
 // ── Folder files (capability `files-read`) ──────────────────────────────────

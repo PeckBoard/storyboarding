@@ -158,7 +158,7 @@ function modelIds(models: ModelChoice[]): string {
 /// Validate a model id against the catalog (Fable is never offered). An empty
 /// catalog (no provider configured) accepts what the caller asked for, so a
 /// scratch instance can still start a run.
-function chooseModel(wanted: unknown, models: ModelChoice[], where: string): string {
+export function chooseModel(wanted: unknown, models: ModelChoice[], where: string): string {
   const want = str(wanted);
   if (!want) {
     const picked = pickDefaultModel(models);

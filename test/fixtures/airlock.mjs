@@ -405,6 +405,36 @@ export function airlockRun(at = "change", pick = null) {
   if (at === "threads") return { ...airlockRun("change", pick), threads: airlockThreads() };
   if (at === "fix") return { ...airlockRun("change", pick), fix_desk: airlockFixDesk() };
   if (String(at).startsWith("room")) return { ...airlockRun("change", pick), room: airlockRoom(at).room };
+  // The Sessions tab (sessionsView.ts, airlockSessions): the change moment
+  // live, or paused for Framing's usage limit with blocked sessions.
+  if (String(at).startsWith("sessions-")) {
+    const d = airlockRun("change", pick);
+    if (at === "sessions-blocked") {
+      d.run = {
+        ...d.run,
+        status: "needs-owner",
+        live: false,
+        owner_reason: "Framing · 3D hit a usage limit: Claude usage limit reached, resets at 14:00",
+        owner_pause: { kind: "usage_limit", role: "framing", session_id: "sess-framing-2", resume_status: "reviewing" },
+      };
+    }
+    return d;
+  }
+  // A failed run the owner can resume (resume.ts): the change moment, stopped.
+  if (at === "resume") {
+    const d = airlockRun("change", pick);
+    return {
+      ...d,
+      run: {
+        ...d.run,
+        status: "failed",
+        live: false,
+        error: "the orchestrator stopped and could not be resumed: session limit reached for claude:claude-opus-5-5",
+        now: "Run failed: the orchestrator stopped and could not be resumed",
+        resumes: [{ at: "2026-12-12T11:02:00.000Z", from_status: "needs-owner", to_status: "reviewing", note: "Approved magick 'always'; carry on.", model: null, by: "user:u1", owner_reason: "The artist has not handed in S4-07" }],
+      },
+    };
+  }
   if (String(at).startsWith("write-")) return writeRun(at, pick);
   const all = [...Array(N)].map((_, i) => i);
   const t0 = "2026-12-12T10:00:00.000Z";
@@ -667,4 +697,133 @@ export function pageSvgText(pg) {
     s += inner;
   });
   return s + "</svg>";
+}
+
+// ── sessions tab ─────────────────────────────────────────────────────────────
+
+const SV_LABELS = { working: "Working", waiting_originator: "Owes an answer", awaiting_approval: "Awaiting approval", usage_limit: "Usage limit", idle_done: "Idle", failed: "Failed", gone: "Gone" };
+const SV_RANK = { usage_limit: 0, awaiting_approval: 0, failed: 0, gone: 0, working: 1, waiting_originator: 2, idle_done: 3 };
+const SV_TOOLS = [
+  (p) => ["tool", `→ sbr_pane_start({pane: ${p}})`],
+  () => ["tool", "→ Read()"],
+  () => ["text", "… thinking"],
+  (p) => ["tool", `→ sbr_pane_image({pane: ${p}})`],
+  (p) => ["tool", `→ sbr_pane_done({pane: ${p}, result: "clear"})`],
+  () => ["text", "✎ wrote a reply"],
+];
+const SV_LAST = {
+  awaiting_approval: ["approval", "? waiting for an approval or an answer"],
+  usage_limit: ["error", "✕ usage limit: Claude usage limit reached, resets at 14:00"],
+  failed: ["error", "✕ sbr_pane_done: pane 7 is not in this review's scope"],
+  idle_done: ["text", "■ turn ended"],
+  waiting_originator: ["text", "■ turn ended"],
+  gone: ["text", "■ turn ended"],
+};
+
+/// A session's last `n` compact events, oldest first (what sessionsView.ts
+/// answers): sbr_* calls with their arguments, turn markers, and the line its
+/// status ends on.
+function svEvents(k, n, status) {
+  const out = [];
+  const t0 = Date.parse("2026-12-12T10:05:00.000Z") + k * 3100;
+  for (let j = 0; j < n; j++) {
+    const p = 3 + ((k + Math.floor(j / SV_TOOLS.length)) % 5);
+    const [kind, text] = j === 0 ? ["text", "▸ turn started"] : SV_TOOLS[(j + k) % SV_TOOLS.length](p);
+    out.push({ ts: new Date(t0 + j * 6400).toISOString(), seq: 400 + k * 37 + j, kind, text });
+  }
+  if (SV_LAST[status]) {
+    const [kind, text] = SV_LAST[status];
+    out[out.length - 1] = { ...out[out.length - 1], kind, text };
+  }
+  return out;
+}
+
+/// The `GET sessions` answer for a fixture moment: `sessions-live` (the
+/// change review working) or `sessions-blocked` (paused for Framing's usage
+/// limit: blocked tiles, an approval, a failed and a deleted session).
+export function airlockSessions(at = "sessions-live", full = null) {
+  const blocked = at === "sessions-blocked";
+  const info = Object.fromEntries(ROLES.map((r) => [r.id, r]));
+  const rv1 = { id: "rv1", kind: "full", round: 0, label: "Round 1 · full pass" };
+  const rv2 = { id: "rv2", kind: "change", round: 1, label: "Change review 1" };
+  const tile = (k, role, sid, o) => {
+    const status = o.status;
+    const max = sid === full ? 50 : 8;
+    const i = info[role] || { name: o.label || role, initials: role.slice(0, 2).toUpperCase(), colour: "#ffa3a3" };
+    return {
+      key: sid,
+      role,
+      label: i.name,
+      colour: i.colour,
+      initials: i.initials,
+      session_id: sid,
+      model: o.model === undefined ? "claude:claude-opus-5" : o.model,
+      review: o.review || null,
+      earlier: !!o.earlier,
+      status,
+      status_label: SV_LABELS[status],
+      blocked: SV_RANK[status] === 0,
+      progress: o.progress,
+      pct: o.pct === undefined ? null : o.pct,
+      events: o.earlier && sid !== full ? [] : svEvents(k, max, status),
+      links: { session: sid, room: o.room || null },
+    };
+  };
+  const scope = [3, 4, 5, 6, 7];
+  const pick = {
+    dialogue: blocked ? "waiting_originator" : "waiting_originator",
+    character: blocked ? "awaiting_approval" : "working",
+    anatomy: blocked ? "failed" : "idle_done",
+    coverage: blocked ? "gone" : "working",
+    framing: blocked ? "usage_limit" : "working",
+  };
+  const reviewers = REVIEWERS.map((role, k) => {
+    const done = k % 4 === 0;
+    const status = pick[role] || (blocked ? "idle_done" : done ? "idle_done" : "working");
+    const at2 = Math.min(scope.length, (k % scope.length) + 1);
+    const finished = status === "idle_done" || status === "waiting_originator";
+    return tile(k + 1, role, `sess-${role}-2`, {
+      status,
+      review: rv2,
+      model: k % 3 === 0 ? "claude:claude-sonnet-5-5" : "claude:claude-opus-5",
+      progress: finished ? `Done · 5 panes · ${role === "dialogue" ? "1 finding" : "0 findings"}` : `Pane ${at2}/5 · ${k % 3 === 1 ? "1 finding" : "0 findings"}${role === "geospatial" ? " · 2 sweep panes owed" : ""}`,
+      pct: finished ? 100 : Math.round(((at2 - 1) / 5) * 100),
+      room: role === "dialogue" ? "SB-F005" : null,
+    });
+  });
+  const tiles = [
+    tile(0, "orchestrator", "sess-orc", {
+      status: blocked ? "idle_done" : "working",
+      progress: blocked ? "Re-review · the run is paused for the owner" : "Re-review · waiting on 8 reviewers",
+      pct: 75,
+    }),
+    ...reviewers,
+    tile(20, "findings_reviewer", "sess-fr", { status: "idle_done", model: null, review: rv1, progress: "Triaged 6/11 · 2 pending · 1 disputed", pct: 55 }),
+    tile(21, "environment_builder", "sess-env", { status: "idle_done", model: null, progress: "Env r8 · 2 open checks" }),
+    tile(22, "fix_desk", "sess-fix", { status: blocked ? "idle_done" : "working", model: "codex:gpt-5.5-codex", review: rv1, progress: "Tickets 1/3 · 1 accepted", pct: 33 }),
+  ];
+  const ord = ["orchestrator", ...REVIEWERS, "findings_reviewer", "environment_builder", "artist", "fix_desk"];
+  const sorted = tiles
+    .map((t, k) => ({ t, k }))
+    .sort((a, b) => SV_RANK[a.t.status] - SV_RANK[b.t.status] || ord.indexOf(a.t.role) - ord.indexOf(b.t.role) || a.k - b.k)
+    .map((x) => x.t);
+  const earlier = REVIEWERS.slice(0, 4).map((role, k) =>
+    tile(30 + k, role, `sess-${role}-1`, { status: "idle_done", earlier: true, review: rv1, progress: "Done · 12 panes · 1 finding", pct: 100 }),
+  );
+  const group = (s) => (s === "working" ? "working" : s === "awaiting_approval" || s === "waiting_originator" ? "waiting" : "stopped");
+  const counts = { all: sorted.length, working: 0, waiting: 0, stopped: 0 };
+  for (const t of sorted) counts[group(t.status)]++;
+  return {
+    run: { id: "sb18", title: "Chapter 4 — Airlock", status: blocked ? "needs-owner" : "reviewing", phase: "re_review", live: !blocked },
+    review: rv2,
+    banner: blocked
+      ? { kind: "paused", tone: "warn", title: "Paused · usage limit", text: "Framing · 3D hit a usage limit: Claude usage limit reached, resets at 14:00", pause_kind: "usage_limit", session_id: "sess-framing-2" }
+      : null,
+    counts,
+    tiles: sorted,
+    earlier,
+    full,
+    events_source: "core",
+    at: new Date().toISOString(),
+  };
 }
