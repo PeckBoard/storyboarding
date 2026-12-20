@@ -352,7 +352,11 @@ const esc = await tool(FR.token, "sbr_ledger_update", { run_id: rid, ledger_id: 
 ev("ui staging", { pending: [C3.lid, pend.entry?.pending_resolution?.id, pend.entry?.status], escalated: [A3.lid, esc.entry?.status, esc.entry?.pending_resolution?.escalated] });
 
 // ── 10. dispute escalation (1.6.1): a disputed proposal that nobody answers goes to the owner ──
-const C4 = await fileIn(fin.id, "character", "sbv-character-dispute", 6, "Mara's scarf vanishes on pane 7");
+// The final review's character role is held by C3 above, so the dispute is filed by its dialogue reviewer.
+const C4 = await fileIn(fin.id, "dialogue", "sbv-dialogue-dispute", 6, "Line 12 is spoken by Ilo but the balloon points at Mara on pane 7");
+// The room opens to a reviewer only after its first report (independence rule), so report before disputing.
+await tool(C4.token, "sbr_pane_done", { pane: 6, result: "finding" });
+await tool(C4.token, "sbr_report", { review_id: fin.id, data: { headline: "dialogue done" } });
 const propD = await tool(FR.token, "sbr_ledger_update", { run_id: rid, ledger_id: C4.lid, status: "resolved-by-evidence", note: "The scarf is tucked into the jacket on pane 7" });
 const prD = propD.entry?.pending_resolution?.id;
 check("10 proposer label is the role's display name", propD.entry?.pending_resolution?.proposer?.via === "the findings reviewer", JSON.stringify(propD.entry?.pending_resolution?.proposer));
