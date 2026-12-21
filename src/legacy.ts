@@ -59,12 +59,26 @@ export function migrationMarker(runId: string): any {
   return isObj(m) ? m : null;
 }
 
+/// ONE cheap check for the common cases (a hook may ask it for every run, and
+/// for every write it guards): the migration marker, then the ledger head.
+/// A ledger head in the new layout (`layout: 2`, written by every 1.8.0 run
+/// and by the migration, which converts the ledger with everything else)
+/// means the run is current; an old single ledger document means it is
+/// legacy. Only a run with NO ledger head yet falls through to the full scan
+/// of its other documents — such a run has no findings, so the scan is small.
 function computeLegacy(runId: string): boolean {
   const run = storeGet("runs", runId);
   if (!isObj(run)) return false;
   const m = migrationMarker(runId);
   if (m && IN_PROGRESS.includes(String(m.state))) return true;
-  if (isLegacyHead(storeGet("ledger", runId))) return true;
+  const ledger = storeGet("ledger", runId);
+  if (isLegacyHead(ledger)) return true;
+  if (isObj(ledger) && Number(ledger.layout) >= 2) return false;
+  return scanLegacy(runId, run);
+}
+
+/// The full scan: every old-layout document a run can hold.
+function scanLegacy(runId: string, run: Record<string, any>): boolean {
   const reviews: string[] = Array.isArray(run.review_ids) ? run.review_ids : [];
   for (const rv of reviews) {
     if (isLegacyHead(storeGet("findings", `${runId}:${rv}`))) return true;

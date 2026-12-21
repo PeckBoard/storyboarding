@@ -28,7 +28,7 @@
 // (legacy.ts, migrate.ts): the readers below serve the old documents as they
 // are, and every write refuses with LEGACY_MESSAGE.
 
-import { storeDelete, storeGet, storeList, storePut } from "./host";
+import { beginReadCache, endReadCache, prefetchCollection, storeDelete, storeGet, storeList, storePut } from "./host";
 import { ledgerId as displayIdOf } from "./rules";
 import { StorageError, assertFits, docBytes, nowIso } from "./store";
 import { type Finding, type LedgerDoc, type LedgerEntry, LIMITS } from "./types";
@@ -81,36 +81,51 @@ export function reservationKey(reviewId: string, role: string, fp: string, compu
   return shortHash(`${reviewId}|${role}|${fp}|${computedId ?? ""}`);
 }
 
-// ── Raw access with a per-dispatch memo ─────────────────────────────────────
-// One hook dispatch reads the same index and records many times; the memo
-// (on only inside a dispatch, lib.ts) keeps that to one host call each. It is
-// write-through, and dropped when the dispatch ends.
+// ── Raw access with a per-dispatch cache ─────────────────────────────────────
+// One hook dispatch reads the same index and records many times; the read
+// cache in host.ts (on only inside a dispatch, lib.ts) keeps that to one host
+// call each. It is write-through, and dropped when the dispatch ends. The
+// ledger's index is also kept DERIVED for the dispatch (`ledgerIndex`): a
+// room view resolves a channel per member per channel, and re-parsing a
+// legacy ledger document of hundreds of entries for each was quadratic.
 
-let memo: Map<string, string | null> | null = null;
+let scoped = false;
+/// runId → the ledger's rows and lookup maps, for this dispatch.
+const derived = new Map<string, LedgerIndex>();
 
 export function beginStorageScope(): void {
-  memo = new Map();
+  scoped = true;
+  derived.clear();
+  beginReadCache();
   beginLegacyScope();
 }
 
 export function endStorageScope(): void {
-  memo = null;
+  scoped = false;
+  derived.clear();
+  endReadCache();
   endLegacyScope();
 }
 
-function mk(c: string, k: string): string {
-  return `${c}\u0001${k}`;
+/// A write to the ledger collection drops the derived index of its run.
+function touched(c: string, k: string): void {
+  if (c !== LEDGER_C || !derived.size) return;
+  derived.delete(String(k ?? "").split(/[:/]/)[0]);
 }
 
 export function rget(c: string, k: string): any {
-  if (memo) {
-    const hit = memo.get(mk(c, k));
-    if (hit !== undefined) return hit === null ? null : JSON.parse(hit);
-  }
-  const v = storeGet(c, k);
-  if (memo) memo.set(mk(c, k), v === null || v === undefined ? null : JSON.stringify(v));
-  return v ?? null;
+  return storeGet(c, k) ?? null;
 }
+
+/// Load a whole collection with one host call when a reader is about to read
+/// at least `n` records of it one by one (inside a dispatch only).
+export function prefetchIfMany(c: string, n: number): void {
+  if (n >= PREFETCH_AT) prefetchCollection(c);
+}
+
+/// Records read one by one below this count; at or above it the collection
+/// is listed once instead.
+export const PREFETCH_AT = 16;
 
 export function rput(c: string, k: string, data: unknown): void {
   assertFits(c, k, data);
@@ -121,25 +136,23 @@ export function rput(c: string, k: string, data: unknown): void {
 /// store itself held (a migration's restore), which may sit between this
 /// plugin's budget and core's cap.
 export function rputRaw(c: string, k: string, data: unknown): void {
+  touched(c, k);
   try {
     storePut(c, k, data);
   } catch (e) {
-    memo?.delete(mk(c, k));
     if (e instanceof StorageError) throw e;
     throw new StorageError(`writing ${c}/${k} failed: ${errText(e)}`);
   }
-  memo?.set(mk(c, k), JSON.stringify(data));
 }
 
 export function rdel(c: string, k: string): void {
+  touched(c, k);
   try {
     storeDelete(c, k);
   } catch (e) {
-    memo?.delete(mk(c, k));
     if (e instanceof StorageError) throw e;
     throw new StorageError(`deleting ${c}/${k} failed: ${errText(e)}`);
   }
-  memo?.set(mk(c, k), null);
 }
 
 // ── Sharded indexes ─────────────────────────────────────────────────────────
@@ -371,20 +384,54 @@ function ledgerShards(runId: string): Shards {
   return sh;
 }
 
+/// The ledger's rows with lookup maps; kept for the dispatch (`derived`).
+interface LedgerIndex {
+  /// The old single ledger document (read-only), or null.
+  legacy: any | null;
+  head: any;
+  rows: LedgerRow[];
+  byId: Map<string, LedgerRow>;
+  byUid: Map<string, LedgerRow>;
+  byAlias: Map<string, LedgerRow>;
+}
+
+function ledgerIndex(runId: string): LedgerIndex {
+  const hit = scoped ? derived.get(runId) : undefined;
+  if (hit) return hit;
+  const head = rget(LEDGER_C, runId);
+  const legacy = isLegacyHead(head) ? head : null;
+  const rows = legacy
+    ? legacyLedgerRows(legacy)
+    : (ledgerShards(runId).rows.flat().filter((r) => isObj(r) && typeof r.uid === "string") as LedgerRow[]);
+  const byId = new Map<string, LedgerRow>();
+  const byUid = new Map<string, LedgerRow>();
+  const byAlias = new Map<string, LedgerRow>();
+  // The first row wins, as a front-to-back search would find it.
+  for (const r of rows) {
+    if (!byId.has(r.id)) byId.set(r.id, r);
+    if (!byUid.has(r.uid)) byUid.set(r.uid, r);
+    for (const a of r.aliases ?? []) if (!byAlias.has(a)) byAlias.set(a, r);
+  }
+  const idx: LedgerIndex = { legacy, head, rows, byId, byUid, byAlias };
+  if (scoped) derived.set(runId, idx);
+  return idx;
+}
+
+function clone<T>(v: T): T {
+  return v === undefined ? v : JSON.parse(JSON.stringify(v));
+}
+
 /// The ledger's index rows in creation order (reserved ids included).
 export function ledgerRows(runId: string): LedgerRow[] {
-  const head = rget(LEDGER_C, runId);
-  if (isLegacyHead(head)) return legacyLedgerRows(head);
-  return ledgerShards(runId).rows.flat().filter((r) => isObj(r) && typeof r.uid === "string") as LedgerRow[];
+  return ledgerIndex(runId).rows.map((r) => ({ ...r, ...(r.aliases ? { aliases: [...r.aliases] } : {}) }));
 }
 
 /// The uid a reference names (display id, uid or alias), or null.
 export function resolveUid(runId: string, ref: string): string | null {
   const want = String(ref ?? "").trim();
   if (!want) return null;
-  const rows = ledgerRows(runId);
-  const row =
-    rows.find((r) => r.id === want) ?? rows.find((r) => r.uid === want) ?? rows.find((r) => (r.aliases ?? []).includes(want));
+  const idx = ledgerIndex(runId);
+  const row = idx.byId.get(want) ?? idx.byUid.get(want) ?? idx.byAlias.get(want);
   return row ? row.uid : null;
 }
 
@@ -392,11 +439,11 @@ export function resolveUid(runId: string, ref: string): string | null {
 export function getLedgerEntry(runId: string, ref: string): LedgerEntry | null {
   const uid = resolveUid(runId, ref);
   if (!uid) return null;
-  const head = rget(LEDGER_C, runId);
-  if (isLegacyHead(head)) {
-    const row = legacyLedgerRows(head).find((r) => r.uid === uid);
-    const e = row ? head.entries[row.id] : null;
-    return isObj(e) ? (e as LedgerEntry) : null;
+  const idx = ledgerIndex(runId);
+  if (idx.legacy) {
+    const row = idx.byUid.get(uid);
+    const e = row ? idx.legacy.entries[row.id] : null;
+    return isObj(e) ? (clone(e) as LedgerEntry) : null;
   }
   const v = rget(LEDGER_C, ledgerEntryKey(runId, uid));
   return isObj(v) ? (v as LedgerEntry) : null;
@@ -406,15 +453,16 @@ export function getLedgerEntry(runId: string, ref: string): LedgerEntry | null {
 /// Every entry carries its `uid`. A reserved id whose entry was never written
 /// is not shown (and never reused).
 export function getLedger(runId: string): LedgerDoc {
-  const head = rget(LEDGER_C, runId);
-  if (isLegacyHead(head)) {
-    const rows = legacyLedgerRows(head);
+  const idx = ledgerIndex(runId);
+  if (idx.legacy) {
+    const all = clone(idx.legacy.entries) as Record<string, LedgerEntry>;
     const entries: Record<string, LedgerEntry> = {};
-    for (const r of rows) entries[r.id] = head.entries[r.id] as LedgerEntry;
-    return { run_id: runId, entries, next: nextOf(head, rows) };
+    for (const r of idx.rows) entries[r.id] = all[r.id];
+    return { run_id: runId, entries, next: nextOf(idx.legacy, idx.rows) };
   }
-  const sh = ledgerShards(runId);
-  const rows = sh.rows.flat().filter((r) => isObj(r) && typeof r.uid === "string") as LedgerRow[];
+  const rows = idx.rows;
+  // Hundreds of entry records: one listing of the collection, not a read each.
+  prefetchIfMany(LEDGER_C, rows.length);
   const entries: Record<string, LedgerEntry> = {};
   const base = new Map<string, string>();
   for (const row of rows) {
@@ -423,7 +471,7 @@ export function getLedger(runId: string): LedgerDoc {
     entries[row.id] = v as LedgerEntry;
     base.set(row.uid, JSON.stringify(v));
   }
-  const doc: LedgerDoc = { run_id: runId, entries, next: nextOf(sh.head, rows) };
+  const doc: LedgerDoc = { run_id: runId, entries, next: nextOf(idx.head, rows) };
   Object.defineProperty(doc, BASE, { value: base, enumerable: false });
   return doc;
 }
@@ -540,7 +588,9 @@ export function getFindings(runId: string, reviewId: string): Finding[] {
   const sh = findingShards(runId, reviewId);
   if (Array.isArray(sh)) return sh;
   const out: Finding[] = [];
-  for (const r of sh.rows.flat()) {
+  const rows = sh.rows.flat();
+  prefetchIfMany(FINDINGS_C, rows.length);
+  for (const r of rows) {
     if (!isObj(r) || typeof r.fid !== "string") continue;
     const v = rget(FINDINGS_C, findingKey(runId, r.fid));
     if (isObj(v)) out.push(v as Finding);
@@ -605,7 +655,9 @@ export function readSweepItems(runId: string, reviewId: string): { items: any[];
   // A legacy review is read as it is (read-only: its run is frozen).
   if (isLegacyHead(head)) return { items: Array.isArray(head.items) ? (head.items as any[]) : [], base };
   const items: any[] = [];
-  for (const r of readShards(SWEEP_C, key).rows.flat()) {
+  const rows = readShards(SWEEP_C, key).rows.flat();
+  prefetchIfMany(SWEEP_C, rows.length);
+  for (const r of rows) {
     if (!isObj(r) || typeof r.fid !== "string") continue;
     const v = rget(SWEEP_C, sweepItemKey(runId, reviewId, r.fid));
     if (!isObj(v)) continue;

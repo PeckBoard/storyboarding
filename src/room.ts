@@ -35,9 +35,9 @@
 // to the other through the ledger index; a migrated run's old `SB-F` channel
 // documents were moved to their uid keys (migrate.ts).
 
-import { orchestrateSend, storeList } from "./host";
+import { orchestrateSend, prefetchCollection, storeList } from "./host";
 import { tick, writeLedgerStatus } from "./flow";
-import { getLedgerEntry, resolveUid } from "./records";
+import { PREFETCH_AT, getLedgerEntry, resolveUid } from "./records";
 import { callerOf } from "./sessionTools";
 import {
   SESSION_INDEX,
@@ -780,9 +780,16 @@ function listedChannels(run: Run): string[] {
 /// `GET run`'s `room`: the channel list with headers, the owner's unread
 /// counts, and every member's unread total.
 export function roomView(run: Run): Record<string, unknown> {
+  const channels = listedChannels(run);
+  // Unread counts read every channel with posts after a member's read mark:
+  // for a big room, one listing of the room and read-mark collections instead
+  // of a host read per channel.
+  if (channels.length >= PREFETCH_AT) {
+    prefetchCollection(ROOM);
+    prefetchCollection(ROOM_SEEN);
+  }
   const idx = roomIndex(run.id);
   const ledger = getLedger(run.id).entries;
-  const channels = listedChannels(run);
   const ownerUnread = unreadOf(run, OWNER, channels);
   const members = roomMembers(run);
   return {

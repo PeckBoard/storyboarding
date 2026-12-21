@@ -25,24 +25,112 @@ export function setWriteGuard(guard: WriteGuard | null): void {
   writeGuard = guard;
 }
 
+// ── The per-call read cache ─────────────────────────────────────────────────
+// One hook dispatch (a tool call, a page route, a lifecycle hook) may read
+// the same document many times, and the host's store reads cost ~5–30 ms
+// each against a 15 s plugin call deadline: the READ COUNT is what times a
+// call out. Inside a dispatch (lib.ts opens the scope through records.ts)
+// every document is read from the host at most once; writes go through to
+// the cache. A collection read in full (`storeList`, `prefetchCollection`)
+// answers every later `storeGet` in it, so a view over hundreds of records
+// costs one host call instead of one per record. Values are kept as JSON and
+// parsed per read, so a caller that mutates what it read never changes what
+// the next reader sees. Outside a dispatch (tests that call modules
+// directly) nothing is cached.
+
+let docCache: Map<string, string | null> | null = null;
+let listCache: Map<string, string> | null = null;
+/// Collections whose every document is in `docCache` (absent = not stored).
+let fullyListed: Set<string> | null = null;
+
+function ck(collection: string, key: string): string {
+  return `${collection}\u0001${key}`;
+}
+
+export function beginReadCache(): void {
+  docCache = new Map();
+  listCache = new Map();
+  fullyListed = new Set();
+}
+
+export function endReadCache(): void {
+  docCache = null;
+  listCache = null;
+  fullyListed = null;
+}
+
+function cacheWrite(collection: string, key: string, json: string | null): void {
+  if (!docCache) return;
+  docCache.set(ck(collection, key), json);
+  listCache?.delete(collection);
+}
+
+function cacheForget(collection: string, key: string): void {
+  if (!docCache) return;
+  docCache.delete(ck(collection, key));
+  listCache?.delete(collection);
+  fullyListed?.delete(collection);
+}
+
 export function storePut(collection: string, key: string, data: unknown): void {
   writeGuard?.("put", collection, key, data);
-  hostCall("peckboard_store_put", { collection, key, data });
+  try {
+    hostCall("peckboard_store_put", { collection, key, data });
+  } catch (e) {
+    cacheForget(collection, key);
+    throw e;
+  }
+  cacheWrite(collection, key, data === undefined || data === null ? null : JSON.stringify(data));
 }
 
 export function storeGet(collection: string, key: string): any {
+  if (docCache) {
+    const hit = docCache.get(ck(collection, key));
+    if (hit !== undefined) return hit === null ? null : JSON.parse(hit);
+    if (fullyListed?.has(collection)) return null;
+  }
   const result = hostCall("peckboard_store_get", { collection, key });
-  return result?.value ?? null;
+  const v = result?.value ?? null;
+  docCache?.set(ck(collection, key), v === null ? null : JSON.stringify(v));
+  return v;
 }
 
 export function storeList(collection: string): { key: string; value: any }[] {
+  const hit = listCache?.get(collection);
+  if (hit !== undefined) return JSON.parse(hit);
   const result = hostCall("peckboard_store_list", { collection });
-  return Array.isArray(result?.items) ? result.items : [];
+  const items: { key: string; value: any }[] = Array.isArray(result?.items) ? result.items : [];
+  if (docCache && listCache && fullyListed) {
+    const json = JSON.stringify(items);
+    listCache.set(collection, json);
+    // Every document of the collection, as it is now.
+    for (const k of [...docCache.keys()]) if (k.startsWith(`${collection}\u0001`)) docCache.delete(k);
+    for (const it of items) {
+      if (typeof it?.key === "string") docCache.set(ck(collection, it.key), it.value === null || it.value === undefined ? null : JSON.stringify(it.value));
+    }
+    fullyListed.add(collection);
+    return JSON.parse(json);
+  }
+  return items;
+}
+
+/// Load a whole collection into the read cache with ONE host call, so the
+/// `storeGet`s that follow cost nothing. Only inside a dispatch (outside one
+/// there is no cache to fill, and the reads stay one by one).
+export function prefetchCollection(collection: string): void {
+  if (!docCache || fullyListed?.has(collection)) return;
+  storeList(collection);
 }
 
 export function storeDelete(collection: string, key: string): void {
   writeGuard?.("delete", collection, key, undefined);
-  hostCall("peckboard_store_delete", { collection, key });
+  try {
+    hostCall("peckboard_store_delete", { collection, key });
+  } catch (e) {
+    cacheForget(collection, key);
+    throw e;
+  }
+  cacheWrite(collection, key, null);
 }
 
 // ── Folders (capability `projects`) ─────────────────────────────────────────
