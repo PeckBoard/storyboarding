@@ -47,18 +47,21 @@ import { errMsg } from "./verdict";
 import { storageProblems } from "./migrate";
 import { migrationMarker } from "./legacy";
 import { audit } from "./audit";
-import { getFindings } from "./records";
+import { findingKey, findingRows, getFindings, isObj, ledgerEntryKey, readSweepItems, resolveUid, rget } from "./records";
 
 /// Repair required before a failed role is put back to work: each of its
 /// findings in the current review must be bound to its OWN ledger entry. A
 /// finding left unbound, or bound to another role's entry (the pre-1.8.4
 /// migration bound a `still` finding to whatever entry held its display id),
 /// would make the original reviewer's owed sweep land on the wrong entry.
+/// Also (any role, failed or not): every sweep item of the current review
+/// must have its origin finding record, and its origin binding must be the
+/// item's own entry (`sweepBindingProblems`).
 export function bindingProblems(run: Run): string[] {
+  if (!run.active_review_id) return [];
   const roles = failedRoles(run);
-  if (!roles.length || !run.active_review_id) return [];
   const out: string[] = [];
-  for (const f of getFindings(run.id, run.active_review_id)) {
+  for (const f of roles.length ? getFindings(run.id, run.active_review_id) : []) {
     if (!roles.includes(f.role)) continue;
     let verdict = "unknown";
     try {
@@ -68,6 +71,52 @@ export function bindingProblems(run: Run): string[] {
       verdict = `unreadable (${errMsg(e)})`;
     }
     if (verdict !== "bound_to_own_entry") out.push(`${f.role} finding ${f.id} (pane ${f.pane}) is ${verdict}`);
+  }
+  out.push(...sweepBindingProblems(run.id, run.active_review_id));
+  return out;
+}
+
+/// Whether `uid` (or, without one, the display id `label`) names an entry of
+/// this role and pane; the reason it does not otherwise.
+function ownEntryProblem(runId: string, uid: string | null | undefined, label: string, role: string, pane: number): string | null {
+  const ref = uid || resolveUid(runId, label);
+  if (!ref) return `no ledger entry has ${uid ? `uid ${uid}` : label || "its label"}`;
+  const e = rget("ledger", ledgerEntryKey(runId, ref));
+  if (!isObj(e)) return `its ledger entry (uid ${ref}) is missing`;
+  if (e.role !== role || e.pane !== pane) return `it is bound to ${e.id} (uid ${ref}), ${e.role} pane ${e.pane}'s entry, not its own`;
+  return null;
+}
+
+/// The sweep items of one review whose origin is broken: the origin finding
+/// has no record (its write failed; restore it with the owner's
+/// `POST restore-origin`), or the item (or its finding) is bound to an entry
+/// that is not the origin's own. Reads only.
+export function sweepBindingProblems(runId: string, reviewId: string): string[] {
+  const out: string[] = [];
+  let items: any[] = [];
+  try {
+    items = readSweepItems(runId, reviewId).items;
+  } catch (e) {
+    return [`the sweep items of review ${reviewId} are unreadable (${errMsg(e)})`];
+  }
+  const fids = new Set(findingRows(runId, reviewId).map((r) => r.fid));
+  for (const item of items) {
+    if (!isObj(item)) continue;
+    const fid = String(item.finding_id ?? "");
+    const label = String(item.ledger_id ?? "");
+    const where = `${item.role} sweep of finding ${fid} (origin pane ${item.origin}, label ${label || "none"})`;
+    const record = fid ? rget("findings", findingKey(runId, fid)) : null;
+    if (!isObj(record) || !fids.has(fid)) {
+      out.push(`${where} has no finding record; restore it with the owner's restore-origin action`);
+      continue;
+    }
+    const own = ownEntryProblem(runId, item.ledger_uid, label, String(item.role), Number(item.origin));
+    if (own) {
+      out.push(`${where}: ${own}`);
+      continue;
+    }
+    const rec = ownEntryProblem(runId, record.ledger_uid, String(record.ledger_id ?? ""), String(record.role), Number(record.pane));
+    if (rec) out.push(`${where}: its finding record: ${rec}`);
   }
   return out;
 }

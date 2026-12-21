@@ -10,7 +10,9 @@
 //   backup   the same, reconstructed from the migration's backup documents
 //            (the old findings, ledger, sweep and room documents), raw
 //   mapping  a computed verdict: bound_to_own_entry, bound_to_other_role_entry,
-//            unbound or orphan_label_only, with the display id's real owner
+//            unbound or orphan_label_only, with the display id's real owner;
+//            missing_origin when the finding has no record but sweep items
+//            (current or backup) still name it as their origin
 //   role     the review role's state (default: the run's active review)
 // Every list is capped; `cut` says what was left out. The answer stays under
 // AUDIT_MAX_BYTES.
@@ -26,7 +28,10 @@ export const AUDIT_MAX_BYTES = 150_000;
 /// List caps.
 export const AUDIT_CAPS = { findings: 20, sweeps: 20, rows: 20, answers: 120 } as const;
 
-export type Verdict = "bound_to_own_entry" | "bound_to_other_role_entry" | "unbound" | "orphan_label_only";
+/// `missing_origin`: no finding record exists in any review, but sweep items
+/// (current or in the backup) still name the finding as their origin: its
+/// write failed after its sweep was stored (restore.ts restores it).
+export type Verdict = "bound_to_own_entry" | "bound_to_other_role_entry" | "unbound" | "orphan_label_only" | "missing_origin";
 
 export interface AuditArgs {
   run_id: string;
@@ -184,6 +189,23 @@ function verdictOf(f: Finding, L: LedgerReader): {
   };
 }
 
+/// The origin a sweep item of a missing finding still carries (verbatim).
+function originOf(item: any): Record<string, unknown> {
+  return {
+    verdict: "missing_origin" as Verdict,
+    severity: item?.severity ?? null,
+    message: item?.message ?? null,
+    fix: item?.fix ?? null,
+    created_at: item?.created_at ?? null,
+  };
+}
+
+/// Every sweep item (per review) whose origin is the finding `fid`.
+function sweepsNaming(reviews: string[], fid: string, read: (rv: string) => any[]): { review_id: string; item: any }[] {
+  const out: { review_id: string; item: any }[] = [];
+  for (const rv of reviews) for (const item of read(rv)) if (isObj(item) && item.finding_id === fid) out.push({ review_id: rv, item });
+  return out;
+}
 function sweepView(reviewId: string, item: any): Record<string, unknown> {
   const answers = Object.entries(isObj(item.answers) ? item.answers : {}).map(([pane, a]: [string, any]) => ({
     pane: Number(pane),
@@ -372,10 +394,21 @@ export function audit(a: AuditArgs): Record<string, unknown> {
   // Which findings.
   let located: Located[] = [];
   let anchor: { uid: string | null; labels: string[] } = { uid: null, labels: [] };
+  // A finding with no record whose sweep items survive (missing_origin).
+  let missing: { review_id: string; item: any }[] = [];
+  let missingBackup: { review_id: string; item: any }[] = [];
   if (fid) {
     const one = locateFinding(run, fid);
-    if (!one) throw new Error(`finding ${fid} is not in any review of run ${runId}`);
-    located = [one];
+    if (one) located = [one];
+    else {
+      missing = sweepsNaming(reviews, fid, (rv) => readSweepItems(runId, rv).items);
+      const Bm = backupOf(runId);
+      if (Bm.present) missingBackup = sweepsNaming(reviews, fid, (rv) => {
+        const sw = Bm.read("sweep", `${runId}:${rv}`);
+        return isObj(sw) && Array.isArray(sw.items) ? sw.items : [];
+      });
+      if (!missing.length && !missingBackup.length) throw new Error(`finding ${fid} is not in any review of run ${runId}`);
+    }
   } else {
     const ref = uidArg || did;
     const own = uidArg ? L.rows.find((r) => r.uid === uidArg) : L.owner(did);
@@ -405,18 +438,27 @@ export function audit(a: AuditArgs): Record<string, unknown> {
     if (u) wantUids.add(u);
     if (v.entry?.uid) wantUids.add(v.entry.uid);
   }
+  // A missing origin: the entry its sweep items point at, and their label.
+  for (const m of [...missing, ...missingBackup]) if (m.item?.ledger_id) wantLabels.add(String(m.item.ledger_id));
+  for (const m of missing) {
+    const u = typeof m.item?.ledger_uid === "string" && m.item.ledger_uid ? (m.item.ledger_uid as string) : null;
+    const e = u ? L.entry(u) : null;
+    if (u) wantUids.add(u);
+    if (e) entries.set(e.uid ?? e.id, e);
+  }
   const allRows = L.rows.filter((r) => wantUids.has(r.uid) || wantLabels.has(r.id) || (r.aliases ?? []).some((al) => wantLabels.has(al)));
   if (allRows.length > AUDIT_CAPS.rows) cut.push(`ledger index rows: ${allRows.length - AUDIT_CAPS.rows} more not shown`);
 
   const fidSet = new Set(located.map((x) => x.f.id));
+  if (fid) fidSet.add(fid);
   const sweeps: Record<string, unknown>[] = [];
   let sweepTotal = 0;
-  const reviewSet = new Set(located.map((x) => x.review_id));
+  const reviewSet = new Set([...located.map((x) => x.review_id), ...missing.map((m) => m.review_id)]);
   for (const rv of reviewSet) {
     for (const item of readSweepItems(runId, rv).items) {
       if (!fidSet.has(item?.finding_id)) continue;
       sweepTotal++;
-      if (sweeps.length < AUDIT_CAPS.sweeps) sweeps.push(sweepView(rv, item));
+      if (sweeps.length < AUDIT_CAPS.sweeps) sweeps.push(located.length ? sweepView(rv, item) : { ...sweepView(rv, item), ...originOf(item) });
     }
   }
   if (sweepTotal > sweeps.length) cut.push(`sweep items: ${sweepTotal - sweeps.length} more not shown`);
@@ -459,7 +501,9 @@ export function audit(a: AuditArgs): Record<string, unknown> {
       if (isObj(sw) && Array.isArray(sw.items)) {
         for (const item of sw.items) {
           if (!fidSet.has(item?.finding_id) && !oldFindings.some((o) => o.record.id === item?.finding_id)) continue;
-          if (oldSweeps.length < AUDIT_CAPS.sweeps) oldSweeps.push({ ...sweepView(rv, item), raw_ledger_id: item.ledger_id });
+          if (oldSweeps.length < AUDIT_CAPS.sweeps) {
+            oldSweeps.push({ ...sweepView(rv, item), raw_ledger_id: item.ledger_id, ...(fid && !located.length ? originOf(item) : {}) });
+          }
         }
       }
     }
@@ -485,7 +529,28 @@ export function audit(a: AuditArgs): Record<string, unknown> {
 
   // Mapping.
   let mapping: Record<string, unknown>;
-  if (fid) {
+  if (fid && !located.length) {
+    const first = (missing[0] ?? missingBackup[0]).item;
+    const label = String(first.ledger_id ?? "");
+    const uid = missing[0] && typeof first.ledger_uid === "string" && first.ledger_uid ? (first.ledger_uid as string) : null;
+    const bound = uid ? L.entry(uid) : null;
+    const owner = ownerView(L, label);
+    mapping = {
+      finding_id: fid,
+      verdict: "missing_origin",
+      display_id_owner: owner,
+      alias: null,
+      alias_owner: null,
+      origin: { role: first.role, pane: first.origin, ledger_id: label || null, ledger_uid: uid },
+      sweep_bound_to: bound ? entryView(bound) : null,
+      explanation:
+        `finding ${fid} has no finding record in any review (its write failed), but ${missing.length} current and ` +
+        `${missingBackup.length} backup sweep item(s) of ${first.role} name it as their origin (pane ${first.origin}, label ${label || "none"})` +
+        (owner ? `; ${label} belongs to ${owner.role} pane ${owner.pane} (uid ${owner.uid})` : "") +
+        (bound && (bound.role !== first.role || bound.pane !== first.origin) ? `; the sweep is bound to that entry, not its own` : "") +
+        ". The owner's restore-origin action restores it from the sweep item.",
+    };
+  } else if (fid) {
     const v = verdicts[0].v;
     const f = verdicts[0].x.f;
     mapping = {
@@ -510,7 +575,8 @@ export function audit(a: AuditArgs): Record<string, unknown> {
   }
 
   // Role.
-  const roleName = str(a.role) || located[0]?.f.role || (anchor.uid ? (L.entry(anchor.uid)?.role ?? null) : null);
+  const missingRole = (missing[0] ?? missingBackup[0])?.item?.role ?? null;
+  const roleName = str(a.role) || located[0]?.f.role || missingRole || (anchor.uid ? (L.entry(anchor.uid)?.role ?? null) : null);
   const role = roleView(run, reviewId, roleName);
 
   const out: Record<string, unknown> = { run_id: runId, current, backup, mapping, role, cut };

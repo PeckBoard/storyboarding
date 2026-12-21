@@ -51,6 +51,7 @@ describe("the declared routes", () => {
       `POST ${API}/resume`,
       `POST ${API}/migrate`,
       `GET ${API}/migrate-report`,
+      `POST ${API}/restore-origin`,
     ]);
   });
 });

@@ -246,15 +246,17 @@ function errText(e: unknown): string {
 }
 
 /// The finding a ledger entry holds under this id really belongs to it:
-/// the same fingerprint, a `still` match, or (a full review's finding) the
-/// same role and pane. A `new` finding, or a sweep hit (it always opens an
+/// the same fingerprint, or (a `still` finding, or a full review's finding)
+/// the same role and pane. A `still` finding of another role or pane names an
+/// id that is not its own (before 1.8.4 it was bound to whatever entry held
+/// the id): a collision. A `new` finding, or a sweep hit (it always opens an
 /// entry of its own), with another fingerprint opened an entry whose ledger
 /// write failed: a collision. So is a full review's finding of ANOTHER role.
 /// A full review's finding of the same role on another pane is ambiguous (a
 /// reviewer may have named the id itself): kept apart and quarantined.
 function belongs(f: Finding, e: LedgerEntry): { yes: boolean; ambiguous: boolean } {
   if (fingerprint(f.role, f.pane, f.message) === e.fingerprint) return { yes: true, ambiguous: false };
-  if (f.kind === "still") return { yes: true, ambiguous: false };
+  if (f.kind === "still") return { yes: f.role === e.role && f.pane === e.pane, ambiguous: false };
   if (f.kind === "new" || f.sweep_of) return { yes: false, ambiguous: false };
   if (f.role !== e.role) return { yes: false, ambiguous: false };
   if (f.pane === e.pane) return { yes: true, ambiguous: false };

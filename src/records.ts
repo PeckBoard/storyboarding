@@ -426,6 +426,13 @@ export function ledgerRows(runId: string): LedgerRow[] {
   return ledgerIndex(runId).rows.map((r) => ({ ...r, ...(r.aliases ? { aliases: [...r.aliases] } : {}) }));
 }
 
+/// The next display id number the ledger would give (its head's `next`,
+/// never below a number any row or alias already holds): never a reused id.
+export function ledgerNext(runId: string): number {
+  const idx = ledgerIndex(runId);
+  return nextOf(idx.legacy ?? idx.head, idx.rows);
+}
+
 /// The uid a reference names (display id, uid or alias), or null.
 export function resolveUid(runId: string, ref: string): string | null {
   const want = String(ref ?? "").trim();

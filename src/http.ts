@@ -18,6 +18,7 @@ import { roomChannelRoute, roomDecideRoute, roomPostRoute, roomReadRoute } from 
 import { resumeRun } from "./resume";
 import { sessionsRoute } from "./sessionsView";
 import { migrateReportRoute, migrateRoute } from "./migrate";
+import { restoreOriginRoute } from "./restore";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -140,6 +141,10 @@ const ROUTES: Record<string, Handler> = {
   // The migration report's full lists, one part at a time (an answer of
   // POST migrate caps each list at 200 items).
   [`GET ${API}/migrate-report`]: (_body, query) => migrateReportRoute(queryParam(query, "id"), queryParam(query, "part")),
+  // Restore a missing origin finding from its surviving sweep item
+  // (restore.ts), owner only: `{id, finding_id, dry_run?, box?, evidence?,
+  // source?}`; `dry_run` defaults to true and writes nothing.
+  [`POST ${API}/restore-origin`]: (body, _q, payload) => restoreOriginRoute(body ?? {}, userOf(payload)),
 };
 
 /// The ui_routes declared in the manifest, derived from ROUTES so the two
@@ -149,7 +154,13 @@ export const UI_ROUTES = Object.keys(ROUTES);
 /// Routes only the signed-in owner may call: a request without a verified
 /// user, or one made with a session's MCP token, gets 401. (Core already
 /// refuses a session token on /api/*; this keeps the plugin from relying on it.)
-const OWNER_ONLY = new Set([`POST ${API}/resume`, `GET ${API}/sessions`, `POST ${API}/migrate`, `GET ${API}/migrate-report`]);
+const OWNER_ONLY = new Set([
+  `POST ${API}/resume`,
+  `GET ${API}/sessions`,
+  `POST ${API}/migrate`,
+  `GET ${API}/migrate-report`,
+  `POST ${API}/restore-origin`,
+]);
 
 function ownerRequest(payload: any): boolean {
   const id = payload?.user?.id;

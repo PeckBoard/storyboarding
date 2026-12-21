@@ -976,7 +976,12 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   — `bound_to_own_entry` (its entry has the same role and pane),
   `bound_to_other_role_entry` (its uid is another role's or pane's entry),
   `unbound` (no entry), `orphan_label_only` (a display id the ledger gives to
-  someone else, and no uid) — with `display_id_owner`, `alias` and
+  someone else, and no uid), `missing_origin` (1.8.4: no finding record in
+  any review, current or backup, but sweep items still name it as their
+  origin; the answer then holds those sweep items, current and backup, each
+  with `verdict: "missing_origin"` and the origin's verbatim severity,
+  message and fix, plus `mapping.origin` and `mapping.sweep_bound_to`, the
+  entry the sweep is bound to) — with `display_id_owner`, `alias` and
   `alias_owner` (who owns the id it carried before a rename) and a
   plain-language `explanation`; `role` is the role's state in the review
   (default the run's active review): state, session, panes done and total,
@@ -992,8 +997,49 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   half-done write first and is refused with the reason if that fails. A run
   with a `migration/<run>` marker resumes only once it is `migrated`, and a
   run with `repair_required: { reason }` set is refused with that reason
-  until it is cleared.
+  until it is cleared. From 1.8.4 it is also refused while any sweep item of
+  the current review (any role) has an origin finding with no record, or an
+  origin bound (by the item's `ledger_uid`, or its finding's) to an entry
+  that is not of the item's role and origin pane; the reason names the
+  finding id, role, origin pane and label.
+- **Restoring a missing origin (1.8.4).** `POST
+  /api/plugin-ui/storyboarding/restore-origin` `{ id, finding_id, dry_run?,
+  box?, evidence?, source? }` (restore.ts; owner only, 401 for a session or a
+  request without the signed-in user; no page button yet). It repairs a
+  finding whose write failed while the sweep it opened was stored. `dry_run`
+  defaults to `true` and writes nothing. The sweep item(s) naming
+  `finding_id` (all reviews; they must agree on role and origin) give the
+  role, origin pane, severity, message, fix and `created_at` VERBATIM; `box`
+  (`[x, y, w, h]` in 0–1, validated) and `evidence` (≤ 1200) come from the
+  owner; `source` (≤ 400) is free text ("session … events …"). The answer:
+  `{ run_id, finding_id, dry_run, review_id, role, session_id, display_id,
+  uid, next_after, finding, ledger_entry, ledger_index_row,
+  finding_index_row, label: { display_id, owner, untouched,
+  recorded_as: "unsaved_label" }, sweep_rebinding: [{ review_id, finding_id,
+  from: { ledger_id, ledger_uid }, to: { ledger_id, ledger_uid }, owed,
+  answers_kept }], room_note, touched, checks }` plus `writes: 0` (dry run) or
+  `applied: true, verified: true, backup` (apply). Apply: the touched
+  documents (sweep item(s), ledger head and index shard, findings index,
+  room index) are copied to `backup/<run>/restore-<ts>` (the migration's part
+  layout, with an `absent` list); then ONE intent writes the finding record
+  under its ORIGINAL id (`kind: null`, `session_id` the role's session in that
+  review, `review_id`, `provenance: { kind: "restored", source, from: "sweep
+  item", by, at }`, `unsaved_label`), a NEW ledger entry (a deterministic uid,
+  the ledger's next display id — never a reused one; status open, originator
+  that session, `provenance: "restored"`, `restored`, and the old label as
+  `unsaved_label`, NOT an alias, since another entry owns it), its index row,
+  the finding's index row, the sweep item(s) rebound to the new display id and
+  uid (answers and owed panes kept, the sweep NOT answered), and a system note
+  on the new entry's channel. Verification: the label owner's entry and index
+  row byte-identical, the finding audits `bound_to_own_entry`, each sweep item
+  points at the new uid with its answers and window unchanged, exactly +1
+  ledger entry and +1 finding, and the resume guard silent about the finding;
+  any mismatch puts every backed-up document back and removes the new ones.
+  Refused (nothing written) when the finding already has a record, no sweep
+  item names it, the role has no session in that review, or an argument is
+  invalid. Applying again once restored answers `{ applied: false,
 
+  already_restored: true }` and writes nothing.
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`
 (Look Timeline) and `run.looks_rev`, `run.inherited_from`; `threads: Thread[]`

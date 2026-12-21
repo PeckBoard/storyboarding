@@ -691,6 +691,23 @@ export interface Finding {
   /// Change and final reviews: `new` or `still` against the ledger.
   kind: FindingKind | null;
   created_at: string;
+  /// A finding restored by the owner (restore.ts) from the sweep item that
+  /// outlived its failed write: the original reviewer session, the review,
+  /// where it came from, and the display id it was allocated but never saved
+  /// (another entry holds that id, so it is not an alias).
+  session_id?: string | null;
+  review_id?: string;
+  provenance?: RestoredProvenance;
+  unsaved_label?: string | null;
+}
+
+/// Where a restored finding or ledger entry came from (restore.ts).
+export interface RestoredProvenance {
+  kind: "restored";
+  source: string;
+  from: "sweep item";
+  by: string;
+  at: string;
 }
 
 /// `findings/<run>:<review>`.
@@ -708,8 +725,13 @@ export interface LedgerEntry {
   uid?: string;
   /// Earlier display ids this entry answers to (migrate.ts).
   aliases?: string[];
-  /// `computed`: the geometry engine filed it; `reviewer`: a reviewer did.
-  provenance?: "computed" | "reviewer";
+  /// `computed`: the geometry engine filed it; `reviewer`: a reviewer did;
+  /// `restored`: the owner restored it from a sweep item (restore.ts).
+  provenance?: "computed" | "reviewer" | "restored";
+  /// A restored entry: the display id its finding was allocated but never
+  /// saved (another entry holds it), and how it was restored.
+  unsaved_label?: string | null;
+  restored?: RestoredProvenance | null;
   /// The reviewer session that confirmed a computed entry (sbr_report
   /// `confirmed`), which then becomes its originator.
   confirmed_by?: { session_id: string; role: string; review_id: string; at: string } | null;

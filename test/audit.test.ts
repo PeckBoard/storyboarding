@@ -172,20 +172,39 @@ describe("sbr_audit on the SB-F307 shape", () => {
     expect(storeSnapshot(s.host)).toBe(before);
   });
 
-  it("variant kind 'still': NO collision is listed and the finding ends bound to framing's entry (the migration bug)", () => {
+  it("variant kind 'still': SB-F307 is a collision and the finding ends bound to its OWN new entry, never framing's (fixed in 1.8.4)", () => {
     const s = sb307("still");
+    const framingBefore = JSON.parse(JSON.stringify((s.host.docs as any)[`ledger/${s.runId}`].entries["SB-F307"]));
     const dry = ok("sbr_migrate_dry_run", { run_id: s.runId }, USER);
-    expect(dry.report.collisions).toEqual([]);
+    expect(dry.report.collisions.map((c: any) => c.display_id)).toEqual(["SB-F307"]);
+    expect(dry.report.renames).toEqual([expect.objectContaining({ old_id: "SB-F307", new_id: "SB-F308", reason: "collision", finding_ids: ["fdmx-99"] })]);
     expect(dry.report.orphans).toEqual([]);
     expect(migrateRun(s.runId).state).toBe("migrated");
     const before = storeSnapshot(s.host);
     const a = ok(TOOL, { run_id: s.runId, finding_id: "fdmx-99" }, USER);
     expect(storeSnapshot(s.host)).toBe(before);
-    expect(a.mapping.verdict).toBe("bound_to_other_role_entry");
-    expect(a.current.entry).toMatchObject({ id: "SB-F307", role: "framing", pane: 47 });
+    expect(a.mapping.verdict).toBe("bound_to_own_entry");
+    expect(a.current.entry).toMatchObject({ id: "SB-F308", aliases: ["SB-F307"], role: "anatomy", pane: 99 });
     expect(a.current.findings[0].record.ledger_uid).toBe(a.current.entry.uid);
-    // Its sweep (pane 97 owed) now points at framing's entry too.
-    expect(a.current.sweeps[0]).toMatchObject({ ledger_id: "SB-F307", ledger_uid: a.current.entry.uid, owed: [97] });
+    // Its sweep (pane 97 owed) points at its own entry too.
+    expect(a.current.sweeps[0]).toMatchObject({ ledger_id: "SB-F308", ledger_uid: a.current.entry.uid, owed: [97] });
+    // Framing's SB-F307 keeps its id, role, pane and message.
+    const fr = ok(TOOL, { run_id: s.runId, display_id: "SB-F307" }, USER);
+    expect(fr.current.entries.find((e: any) => e.id === "SB-F307")).toMatchObject({ role: "framing", pane: 47, message: framingBefore.message, aliases: [] });
+  });
+
+  it("a `still` finding of the same role and pane binds to that entry (no collision)", () => {
+    const s = sb307("still");
+    const docs = s.host.docs as any;
+    // The anatomy finding names SB-F306, anatomy's own entry on its pane.
+    docs[`ledger/${s.runId}`].entries["SB-F306"].pane = 99;
+    docs[`findings/${s.runId}:${s.reviewId}`].items[1].ledger_id = "SB-F306";
+    const dry = ok("sbr_migrate_dry_run", { run_id: s.runId }, USER);
+    expect(dry.report.collisions).toEqual([]);
+    expect(migrateRun(s.runId).state).toBe("migrated");
+    const a = ok(TOOL, { run_id: s.runId, finding_id: "fdmx-99" }, USER);
+    expect(a.mapping.verdict).toBe("bound_to_own_entry");
+    expect(a.current.entry).toMatchObject({ id: "SB-F306", role: "anatomy", pane: 99 });
   });
 
   it("is refused to a run session (orchestrator or reviewer), writing nothing", () => {
@@ -273,9 +292,13 @@ describe("resume guard", () => {
 
 describe("resume guard on finding bindings", () => {
   it("refuses to put a failed role back to work while one of its findings is bound to another role's entry, and allows it when bound to its own", () => {
-    const bad = sb307("still");
+    const bad = sb307(null);
     migrateRun(bad.runId);
-    (bad.host.docs as any)[`reviews/${bad.runId}:${bad.reviewId}`].roles.anatomy.status = "failed";
+    const docs = bad.host.docs as any;
+    // Bind the anatomy finding to framing's entry, as the pre-1.8.4 migration did for a `still` finding.
+    const framingUid = (docs[`ledger/${bad.runId}:idx:0`].rows as any[]).find((r: any) => r.id === "SB-F307").uid;
+    docs[`findings/${bad.runId}/fdmx-99`] = { ...docs[`findings/${bad.runId}/fdmx-99`], ledger_id: "SB-F307", ledger_uid: framingUid };
+    docs[`reviews/${bad.runId}:${bad.reviewId}`].roles.anatomy.status = "failed";
     const before = storeSnapshot(bad.host);
     const refused = postResume(bad.runId);
     expect(refused.status).toBeGreaterThanOrEqual(400);
