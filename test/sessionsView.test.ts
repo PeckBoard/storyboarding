@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { API } from "../src/http";
-import { getRun, putRun } from "../src/store";
+import { getLedger, getRun, putLedger, putRun } from "../src/store";
 import {
   SV_LIMITS,
   type FeedItem,
@@ -375,8 +375,7 @@ describe("GET sessions", () => {
     reviewRole(seeded.reviewId, "dialogue", { findings: { 2: { message: "Line 218 has no pane" } } });
     setHandlers({ ...seeded.host.handlers, ...eventsHost({ s1: [], "rev-dialogue-1": [] }) });
     // The originator was asked to agree to a resolution of its finding.
-    const docs = seeded.host.docs as Record<string, any>;
-    const ledger = docs[`ledger/${seeded.runId}`];
+    const ledger = getLedger(seeded.runId);
     const id = Object.keys(ledger.entries)[0];
     ledger.entries[id].originator = { role: "dialogue", session_id: "rev-dialogue-1", review_id: seeded.reviewId };
     ledger.entries[id].pending_resolution = {
@@ -391,6 +390,7 @@ describe("GET sessions", () => {
       disputed: false,
       escalated: null,
     };
+    putLedger(ledger);
     const r = getSessions(`id=${seeded.runId}`).json;
     const dl = r.tiles.find((t: any) => t.role === "dialogue");
     expect(dl).toMatchObject({ status: "waiting_originator", status_label: "Owes an answer", links: { room: id } });

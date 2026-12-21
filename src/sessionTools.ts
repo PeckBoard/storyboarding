@@ -29,6 +29,7 @@ import {
   bumpRoleProgress,
   bumpRunProgress,
   createReview,
+  confirmComputed,
   finishReviewIfDone,
   recordComputedFindings,
   recordFinding,
@@ -50,7 +51,7 @@ import { allPanes, matchLedger, openCount, sceneOf } from "./rules";
 import { assertMayReraise, requestLedgerStatus, settledRationales } from "./room";
 import { assertRelPath } from "./validate";
 import { noteTriaged } from "./fixdesk";
-import { owedText, startSweep, sweepAsk, sweepsOwed } from "./sweep";
+import { type SweepItem, owedText, planSweep, startSweep, sweepAsk, sweepsOwed } from "./sweep";
 import { validateReport } from "./schemas";
 import { assertLooksForReview, characterLookLines, looksForPanes } from "./looks";
 import {
@@ -993,10 +994,19 @@ export function toolFinding(args: any, context: any): unknown {
       pane_sha: pane0?.image ?? null,
     });
   }
-  const finding = recordFinding(run, review, input);
+  // The finding, its ledger entry and the issue sweep it opens (not for the
+  // cold reader) are written together, as one intent (records.ts).
+  let sweepItem: SweepItem | null = null;
+  let planned = false;
+  const finding = recordFinding(run, review, input, (f) => {
+    planned = true;
+    const p = planSweep(run, review, f);
+    sweepItem = p?.item ?? null;
+    return p?.ops ?? [];
+  });
   const fresh = requireRun(run.id);
-  // Issue sweep: ask about the neighbouring panes (not the cold reader).
-  const sweepItem = startSweep(fresh, review, finding);
+  // A retry that returned the finding already recorded: its sweep (if any).
+  if (!planned) sweepItem = startSweep(fresh, review, finding);
   afterReviewerCall(fresh, review, role);
   return {
     finding: {
@@ -1019,7 +1029,7 @@ export function toolFinding(args: any, context: any): unknown {
 // ── sbr_report ──────────────────────────────────────────────────────────────
 
 export function toolReport(args: any, context: any): unknown {
-  const a = argsOf(args, ["review_id", "role", "data", "run_id"]);
+  const a = argsOf(args, ["review_id", "role", "data", "run_id", "confirmed"]);
   const { sid, entry } = callerOf(context);
   const wantRole = optString(a, "role", 40);
 
@@ -1084,12 +1094,17 @@ export function toolReport(args: any, context: any): unknown {
     updated_at: nowIso(),
   });
 
+  let confirmation: ReturnType<typeof confirmComputed> | null = null;
   if (!amending) {
     state.reports = (Number(state.reports) || 0) + 1;
     state.activity = clip(
       (merged.headline as string) || `Reported ${Object.keys(merged).length} section(s)`,
       LIMITS.activityLine,
     );
+    // Computed findings of this role the reviewer checked against the
+    // drawing: it becomes their originator (confirmComputed).
+    const refs = idList(a, "confirmed", LIMITS.ledger, 40);
+    if (refs.length) confirmation = confirmComputed(requireRun(fresh.id), review, role, sid, refs);
     // The drawn shot size, angle, screen side and cast are the only facts
     // about a DRAWING the geometry engine can be given, and they arrive here.
     // Running the engine again now is what turns a drawn-vs-expected
@@ -1112,6 +1127,7 @@ export function toolReport(args: any, context: any): unknown {
     role,
     keys: Object.keys(merged),
     status: state.status,
+    ...(confirmation ? { confirmed: confirmation.confirmed, not_confirmed: confirmation.refused } : {}),
     next: amending
       ? "Report amended."
       : state.status === "clear" || state.status === "findings"
@@ -1580,6 +1596,13 @@ export const SESSION_TOOL_SCHEMAS = [
             "another role's (the cold-read comparison rows). The orchestrator is refused.",
         },
         data: { type: "object", description: "The role's view data, in the shape your brief gave you." },
+        confirmed: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Ledger ids of COMPUTED findings of your own role that you checked against the drawing and confirm. " +
+            "You become their originator: a later resolution of them needs your agreement.",
+        },
       },
       required: ["data"],
       additionalProperties: false,

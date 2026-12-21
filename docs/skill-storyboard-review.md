@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v2.1.0, installed with `skill_update`). The skill body below and the
+> (v2.2.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -592,6 +592,31 @@ plugin:
 If you are the orchestrator and get that brief: carry on from where the run
 stopped, do not redo finished work, and do not spawn a session for a job the
 brief says the plugin already resumed.
+
+A `reviewing` run with a failed reviewer can be resumed too (the owner's
+`POST resume`): the failed role goes back to work in its ORIGINAL session.
+Before any session is put back to work the plugin checks the run's storage:
+a run still in the old storage layout is migrated first, and a half-done
+write is finished; if either fails, the resume is refused with the reason.
+
+## Storage Pauses and Display Ids
+
+- **Storage pause.** When the plugin cannot store a call (a store write
+  fails, or a document would pass the size budget) the tool answers with an
+  error starting `storage:` and the run pauses for the owner (`needs-owner`,
+  pause kind `storage`, the reason on the page). If you get one: do not retry
+  in a loop and do not work around it; end your turn and wait. The watchdog
+  does not count those turns against you, and only the owner's resume lifts a
+  storage pause.
+- **Display ids versus uids.** `SB-F010` is a display label. Every ledger
+  entry also has a permanent uid (`le_…`) that links really resolve by, and
+  the plugin never reuses a display id. An entry may answer to an old display
+  id as an alias (after the storage migration gave an orphan finding a new
+  one); tools accept the display id, the uid or the alias.
+- **Computed findings.** A geometry finding has no originating session until
+  the reviewer of its role confirms it: pass its check id (or ledger id) in
+  `sbr_report`'s `confirmed`. Until then a resolution of it goes to the
+  owner.
 
 ## Sessions View
 

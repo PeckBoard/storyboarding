@@ -119,6 +119,8 @@ export function pauseForOwner(run: Run, pause: Omit<OwnerPause, "resume_status">
 export function resumeFromPause(run: Run, sid: string): boolean {
   const pause = run.owner_pause;
   if (run.status !== "needs-owner" || !pause || pause.session_id !== sid) return false;
+  // A storage pause is the owner's to lift (resume), never a session's progress.
+  if (pause.kind === "storage") return false;
   run.status = pause.resume_status;
   run.owner_reason = null;
   run.owner_pause = null;

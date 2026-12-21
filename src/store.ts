@@ -8,8 +8,9 @@
 //   img/<sha>                      ImageMeta (mime, size, chunk count)
 //   img/<sha>:<n>                  base64 chunk n, at most LIMITS.imageChunk chars
 //   reviews/<run>:<review>         Review (per-role state)
-//   findings/<run>:<review>        findings of that review
-//   ledger/<run>                   stable ledger ids → status
+//   findings/<run>:<review>        findings index of that review (records.ts)
+//   findings/<run>/<fid>           one finding
+//   ledger/<run>                   ledger index head; ledger/<run>/<uid> one entry
 //   changes/<run>:<change>         one recorded change
 //   env/<run>:<envRev>             environment model of a revision
 //   env/<run>:<envRev>:<room>      one room's set, when the model is too big
@@ -96,21 +97,44 @@ export function docBytes(data: unknown): number {
   return utf8Bytes(JSON.stringify(data));
 }
 
+/// A storage failure: a document over the budget, or a store write the host
+/// refused. Its message always starts with `storage:` so a tool result names
+/// it, and the plugin pauses the run for the owner instead of failing a role
+/// (lib.ts, watchdog.ts).
+export class StorageError extends Error {
+  constructor(message: string) {
+    super(message.startsWith("storage:") ? message : `storage: ${message}`);
+    this.name = "StorageError";
+  }
+}
+
+export function isStorageError(e: unknown): boolean {
+  if (e instanceof StorageError) return true;
+  const m = e instanceof Error ? e.message : typeof e === "string" ? e : "";
+  return /^storage:/.test(m);
+}
+
 /// Throw (naming the limit) when a document would not fit.
 export function assertFits(collection: string, key: string, data: unknown): void {
   const bytes = docBytes(data);
   if (bytes > DOC_BUDGET_BYTES) {
-    throw new Error(
+    throw new StorageError(
       `${collection} document ${key} would be ${bytes} bytes, over the ${DOC_BUDGET_BYTES}-byte ` +
         `document limit (store cap ${STORE_DOC_MAX_BYTES} bytes); split it or shorten the text you send`,
     );
   }
 }
 
-/// Size-checked write. Every write in this plugin goes through it.
+/// Size-checked write. Every write in this plugin goes through it. A write
+/// the host refuses is a StorageError too.
 export function putDoc(collection: string, key: string, data: unknown): void {
   assertFits(collection, key, data);
-  storePut(collection, key, data);
+  try {
+    storePut(collection, key, data);
+  } catch (e) {
+    if (e instanceof StorageError) throw e;
+    throw new StorageError(`writing ${collection}/${key} failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 export function getDoc(collection: string, key: string): any {
@@ -364,31 +388,11 @@ export function listReviews(run: Pick<Run, "id" | "review_ids">): Review[] {
   return out;
 }
 
-// ── Findings ──────────────────────────────────────────────────────────────
+// ── Findings and the ledger ───────────────────────────────────────────────
+// Per-item records with small sharded indexes (records.ts, docs/WRITER.md
+// Storage and Identity). Re-exported here so every caller keeps one import.
 
-export function getFindings(runId: string, reviewId: string): Finding[] {
-  const v = storeGet(FINDINGS, findingsKey(runId, reviewId));
-  return isObj(v) && Array.isArray(v.items) ? (v.items as Finding[]) : [];
-}
-
-export function putFindings(runId: string, reviewId: string, items: Finding[]): void {
-  const doc: FindingsDoc = { run_id: runId, review_id: reviewId, items };
-  putDoc(FINDINGS, findingsKey(runId, reviewId), doc);
-}
-
-// ── Ledger ────────────────────────────────────────────────────────────────
-
-export function getLedger(runId: string): LedgerDoc {
-  const v = storeGet(LEDGER, runId);
-  if (isObj(v) && isObj(v.entries)) {
-    return { run_id: runId, entries: v.entries as LedgerDoc["entries"], next: Number(v.next) || 1 };
-  }
-  return { run_id: runId, entries: {}, next: 1 };
-}
-
-export function putLedger(doc: LedgerDoc): void {
-  putDoc(LEDGER, doc.run_id, doc);
-}
+export { getFindings, putFindings, getLedger, putLedger } from "./records";
 
 // ── Changes ─────────────────────────────────────────────────────────────────
 

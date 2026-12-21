@@ -44,6 +44,7 @@ import {
 import { artistNextMessage, artistPending } from "./writeTools";
 import { type FixRound, type FixTicket, fixDeskNudge, listRounds, putRound, startFixDesk, ticketBrief, untriaged } from "./fixdesk";
 import { errMsg } from "./verdict";
+import { storageProblems } from "./migrate";
 
 /// The statuses a run can be resumed from. `closed` never is: the closing
 /// rules were met.
@@ -59,6 +60,16 @@ const INTAKE_PHASES: readonly Phase[] = ["ingest", "shot_plan", "intake", "envir
 
 export function isResumable(run: Pick<Run, "status">): boolean {
   return RESUMABLE.includes(run.status);
+}
+
+/// Roles the watchdog failed in the run's current review (a `reviewing` run
+/// with one can be resumed: the role is put back to work).
+export function failedRoles(run: Run): string[] {
+  const review = currentReview(run, listReviews(run));
+  if (!review || review.status !== "running") return [];
+  return Object.values(review.roles)
+    .filter((r) => r.status === "failed")
+    .map((r) => r.role);
 }
 
 function str(v: unknown): string {
@@ -182,8 +193,17 @@ export function assertResumable(run: Run): void {
   if (run.status === "closed") {
     throw new Error(`run ${run.id} is closed: the closing rules were met, so there is nothing to resume`);
   }
-  if (!isResumable(run)) {
-    throw new Error(`run ${run.id} is ${run.status}, not stopped; only a needs-owner, failed or cancelled run can be resumed`);
+  if (!isResumable(run) && !(run.status === "reviewing" && failedRoles(run).length)) {
+    throw new Error(
+      `run ${run.id} is ${run.status}, not stopped; only a needs-owner, failed or cancelled run (or a reviewing run with a failed role) can be resumed`,
+    );
+  }
+  // Storage first: a run still in the old layout is migrated (with backup and
+  // verification), and a half-done write is finished, before any session —
+  // an original one included — is put back to work. Otherwise refuse.
+  const storage = storageProblems(run.id);
+  if (storage.length) {
+    throw new Error(`run ${run.id} cannot be resumed until its storage is sound: ${storage.join("; ")}`);
   }
   try {
     requireFolder(run.folder_id);
@@ -516,7 +536,15 @@ export function resumeRun(body: ResumeInput, by: string): { run: Run; stock: Sto
   const model = wanted ? chooseModel(wanted, safeModels(), "model") : null;
 
   const from = run.status;
-  const reason = str(from === "failed" ? run.error : from === "needs-owner" ? run.owner_reason : run.now);
+  const reason = str(
+    from === "failed"
+      ? run.error
+      : from === "needs-owner"
+        ? run.owner_reason
+        : from === "reviewing"
+          ? `failed role(s): ${failedRoles(run).join(", ")}`
+          : run.now,
+  );
   const freshOrchestrator = !!model || orchestratorGone(run, from);
   const stockBefore = takeStock(run);
 

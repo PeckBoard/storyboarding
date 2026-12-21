@@ -227,8 +227,9 @@ export const LIMITS = {
   panes: 400,
   /// Characters of a pane label (`S4-01`).
   paneLabel: 40,
-  /// Findings per review.
-  findings: 400,
+  /// Findings per review. Findings are per-item records with a sharded index
+  /// (records.ts), so this bounds work, not a document.
+  findings: 1200,
   /// Characters of a finding message / of its evidence / of its proposed fix.
   message: 600,
   evidence: 1200,
@@ -238,8 +239,8 @@ export const LIMITS = {
   /// Changes and reviews per run.
   changes: 300,
   reviews: 200,
-  /// Ledger entries per run.
-  ledger: 600,
+  /// Ledger entries per run (per-item records, sharded index: records.ts).
+  ledger: 2000,
   /// Rows in one role report list (dialogue lines, beats, items, …).
   reportRows: 2000,
   /// Bytes of one `reports/<run>:<review>:<role>` document.
@@ -419,7 +420,9 @@ export interface ResumeRecord {
 /// Why the watchdog paused a run: the artist went silent (maybe waiting for a
 /// command approval), or a session hit a usage limit.
 export interface OwnerPause {
-  kind: "artist_silent" | "usage_limit" | "orchestrator_stopped";
+  /// `storage`: a store write failed or would pass the document budget; only
+  /// the owner picks it back up (resume), never the session's progress.
+  kind: "artist_silent" | "usage_limit" | "orchestrator_stopped" | "storage";
   role: string;
   session_id: string;
   resume_status: "intake" | "reviewing";
@@ -652,8 +655,13 @@ export interface Review {
 /// One finding of `findings/<run>:<review>`.
 export interface Finding {
   id: string;
-  /// Stable ledger id (`SB-F001`): the same problem keeps it across reviews.
+  /// Ledger display id (`SB-F001`): the same problem keeps it across reviews.
   ledger_id: string;
+  /// The ledger entry's permanent uid (`le_…`): what links really resolve by.
+  ledger_uid?: string;
+  /// The display id this finding carried before the storage migration gave
+  /// it a new one (an orphan or a collision; migrate.ts).
+  ledger_alias?: string | null;
   role: ReviewerRole;
   pane: number;
   /// Rectangle on the pane in 0–1 coordinates, or null.
@@ -675,6 +683,8 @@ export interface Finding {
   /// Issue sweep (docs/WRITER.md): the ledger id of the finding whose sweep
   /// found this one on a neighbouring pane.
   sweep_of?: string | null;
+  /// The uid of that origin entry.
+  sweep_of_uid?: string | null;
   /// Change and final reviews: `new` or `still` against the ledger.
   kind: FindingKind | null;
   created_at: string;
@@ -689,7 +699,17 @@ export interface FindingsDoc {
 
 /// One entry of `ledger/<run>`.
 export interface LedgerEntry {
+  /// Display id (`SB-F001`): a label, unique within the run, never reused.
   id: string;
+  /// Permanent identity (`le_…`), set when the id is reserved (records.ts).
+  uid?: string;
+  /// Earlier display ids this entry answers to (migrate.ts).
+  aliases?: string[];
+  /// `computed`: the geometry engine filed it; `reviewer`: a reviewer did.
+  provenance?: "computed" | "reviewer";
+  /// The reviewer session that confirmed a computed entry (sbr_report
+  /// `confirmed`), which then becomes its originator.
+  confirmed_by?: { session_id: string; role: string; review_id: string; at: string } | null;
   status: LedgerStatus;
   role: ReviewerRole;
   pane: number;

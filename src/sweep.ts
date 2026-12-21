@@ -16,11 +16,13 @@
 // until it answers them or the watchdog fails it, and `sbr_report` is refused
 // meanwhile.
 //
-//   sweep/<run>:<review>   SweepDoc
+//   sweep/<run>:<review>               index head (records.ts)
+//   sweep/<run>:<review>/<finding_id>  one SweepItem
 
-import { recordFinding } from "./flow";
+import { type FindingInput, recordFinding } from "./flow";
+import { type Op, changedSweepOps, commitWrites, readSweepItems, resolveUid } from "./records";
 import { afterReviewerCall, reviewerContext } from "./sessionTools";
-import { clip, getDoc, getPanes, nowIso, putDoc } from "./store";
+import { clip, getPanes, nowIso } from "./store";
 import {
   type Finding,
   type Review,
@@ -49,10 +51,11 @@ export interface SweepAnswer {
   linked: string | null;
   at: string;
 }
-
 export interface SweepItem {
   finding_id: string;
+  /// The origin entry's display id, and its permanent uid.
   ledger_id: string;
+  ledger_uid?: string;
   role: ReviewerRole;
   origin: number;
   severity: Severity;
@@ -71,18 +74,31 @@ export interface SweepDoc {
   items: SweepItem[];
 }
 
-function sweepKey(runId: string, reviewId: string): string {
-  return `${runId}:${reviewId}`;
+const SWEEP_BASE = Symbol("sweep.base");
+
+/// A review's sweeps, one record per item (records.ts); the same shape as the
+/// single document it used to be.
+export function getSweeps(runId: string, reviewId: string): SweepDoc {
+  const { items, base } = readSweepItems(runId, reviewId);
+  const doc: SweepDoc = { run_id: runId, review_id: reviewId, items: items as SweepItem[] };
+  Object.defineProperty(doc, SWEEP_BASE, { value: base, enumerable: false });
+  return doc;
 }
 
-export function getSweeps(runId: string, reviewId: string): SweepDoc {
-  const v = getDoc(SWEEP, sweepKey(runId, reviewId));
-  if (v && typeof v === "object" && Array.isArray(v.items)) return v as SweepDoc;
-  return { run_id: runId, review_id: reviewId, items: [] };
+/// The writes for every item that changed since `getSweeps` read it.
+function sweepOps(doc: SweepDoc): Op[] {
+  const base: Map<string, string> = (doc as any)[SWEEP_BASE] ?? new Map();
+  return changedSweepOps(doc.run_id, doc.review_id, doc.items, base);
+}
+
+function markWritten(doc: SweepDoc): void {
+  const base: Map<string, string> | undefined = (doc as any)[SWEEP_BASE];
+  if (base) for (const i of doc.items) base.set(i.finding_id, JSON.stringify(i));
 }
 
 function putSweeps(doc: SweepDoc): void {
-  putDoc(SWEEP, sweepKey(doc.run_id, doc.review_id), doc);
+  commitWrites(doc.run_id, `sweep ${doc.review_id}`, sweepOps(doc));
+  markWritten(doc);
 }
 
 // ── The frontier (pure) ─────────────────────────────────────────────────────
@@ -151,13 +167,29 @@ function paneCountOf(run: Run, review: Review): number {
 /// Open the sweep a reviewer's finding asks for. None for the cold reader, a
 /// computed finding or a linked (sweep) finding; one per ledger id per review.
 export function startSweep(run: Run, review: Review, finding: Finding): SweepItem | null {
+  const planned = planSweep(run, review, finding);
+  if (!planned) return null;
+  if (planned.ops.length) {
+    commitWrites(run.id, `sweep ${review.id}`, planned.ops);
+    markWritten(planned.doc);
+  }
+  return planned.item;
+}
+
+/// The sweep item a finding opens and the writes that store it, without
+/// writing: `sbr_finding` folds them into the finding's own intent, so the
+/// finding and its sweep are stored together or not at all.
+export function planSweep(run: Run, review: Review, finding: Finding): { item: SweepItem; ops: Op[]; doc: SweepDoc } | null {
   if (finding.role === "cold_read" || finding.computed || finding.sweep_of) return null;
   const doc = getSweeps(run.id, review.id);
-  const same = doc.items.find((i) => i.ledger_id === finding.ledger_id && i.role === finding.role);
-  if (same) return same;
+  const same = doc.items.find(
+    (i) => (finding.ledger_uid && i.ledger_uid ? i.ledger_uid === finding.ledger_uid : i.ledger_id === finding.ledger_id) && i.role === finding.role,
+  );
+  if (same) return { item: same, ops: [], doc };
   const item: SweepItem = {
     finding_id: finding.id,
     ledger_id: finding.ledger_id,
+    ...(finding.ledger_uid ? { ledger_uid: finding.ledger_uid } : {}),
     role: finding.role,
     origin: finding.pane,
     severity: finding.severity,
@@ -168,11 +200,9 @@ export function startSweep(run: Run, review: Review, finding: Finding): SweepIte
     created_at: nowIso(),
   };
   doc.items.push(item);
-  putSweeps(doc);
   syncSweepOwed(review, doc);
-  return item;
+  return { item, ops: sweepOps(doc), doc };
 }
-
 /// Keep every role's `sweep_owed` (the panes it still owes) in step with the
 /// sweep doc. A role with panes owed is not finished (`settleRole`), so it
 /// holds its review open. The caller writes the review.
@@ -225,7 +255,7 @@ export function toolSweep(args: any, context: any): unknown {
   if (role.role === "cold_read") throw new Error("the cold reader does not sweep");
   const wanted = reqString(a, "finding_id", 80);
   const doc = getSweeps(run.id, review.id);
-  const item = doc.items.find((i) => i.finding_id === wanted || i.ledger_id === wanted);
+  const item = doc.items.find((i) => i.finding_id === wanted || i.ledger_id === wanted || i.ledger_uid === wanted);
   if (!item) {
     const mine = doc.items.filter((i) => i.role === role.role).map((i) => i.finding_id);
     throw new Error(
@@ -241,14 +271,16 @@ export function toolSweep(args: any, context: any): unknown {
   if (typeof a.same !== "boolean") throw new Error("same is required: true when the pane shows the SAME problem");
   const note = optString(a, "note", LIMITS.evidence);
   const box = boxArg(a, "box");
-  if (box && !a.same) throw new Error("box is only taken with same: true (where the problem is on this pane)");
 
   // Check first (throws without writing), then record the linked finding.
+  // Check first (throws without writing), then record the linked finding
+  // and the answer TOGETHER (one intent): a hit can no longer leave a
+  // finding whose sweep answer was never saved.
   const probe = JSON.parse(JSON.stringify(item)) as SweepItem;
   applyAnswer(probe, pane, a.same, paneCount, { note, linked: null, at: nowIso() });
   let linked: string | null = null;
   if (a.same) {
-    const f = recordFinding(run, review, {
+    const input: FindingInput = {
       role: item.role,
       pane,
       severity: item.severity,
@@ -258,11 +290,25 @@ export function toolSweep(args: any, context: any): unknown {
       box,
       computed: false,
       sweep_of: item.ledger_id,
+      sweep_of_uid: item.ledger_uid ?? resolveUid(run.id, item.ledger_id),
+    };
+    let folded = false;
+    const f = recordFinding(run, review, input, (rec) => {
+      folded = true;
+      applyAnswer(item, pane, true, paneCount, { note, linked: rec.ledger_id, at: nowIso() });
+      syncSweepOwed(review, doc);
+      return sweepOps(doc);
     });
     linked = f.ledger_id;
+    if (folded) markWritten(doc);
+    else {
+      applyAnswer(item, pane, true, paneCount, { note, linked, at: nowIso() });
+      putSweeps(doc);
+    }
+  } else {
+    applyAnswer(item, pane, a.same, paneCount, { note, linked, at: nowIso() });
+    putSweeps(doc);
   }
-  applyAnswer(item, pane, a.same, paneCount, { note, linked, at: nowIso() });
-  putSweeps(doc);
   syncSweepOwed(review, doc);
   afterReviewerCall(run, review, role);
   const left = owedPanes(item);

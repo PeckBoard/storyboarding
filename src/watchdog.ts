@@ -37,6 +37,7 @@ import {
 import { type Review, type RoleState, type RoleStatus, type Run, LIMITS, isLive, roleName } from "./types";
 import { errMsg } from "./verdict";
 import { artistBusy, artistNextMessage, artistPending } from "./writeTools";
+import { isFrozen } from "./legacy";
 import { fixDeskBusy, fixDeskEnded, maybeAutoFixDesk } from "./fixdesk";
 import { owedText, sweepsOwed } from "./sweep";
 import { threadsBusy, threadsEnded } from "./threads";
@@ -98,10 +99,18 @@ export function onAgentEnded(payload: any): Record<string, unknown> {
   if (!entry) return { ok: true };
   const run = getRun(entry.run_id);
   if (!run) return { ok: true, run: entry.run_id, missing: true };
-
+  if (!run) return { ok: true, run: entry.run_id, missing: true };
+  // A run in the old storage layout is on hold until the owner migrates it:
+  // no tick, no nudge, no failing a role, nothing written (legacy.ts).
+  if (isFrozen(run.id)) return { ok: true, run: run.id, legacy_storage: true };
   tick(run);
   const fresh = getRun(run.id);
   if (!fresh) return { ok: true };
+  // Paused on a storage failure: the sessions' failed calls are not silence,
+  // and no role is nudged or failed for them; the owner resumes the run.
+  if (fresh.status === "needs-owner" && fresh.owner_pause?.kind === "storage") {
+    return { ok: true, paused: "storage", reason: fresh.owner_reason ?? null };
+  }
 
   // A participant of an issue thread that owed a post: nudge once, then drop.
   threadsEnded(fresh, sid);

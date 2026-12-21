@@ -108,7 +108,7 @@ Storyboards page shows everything live, so report as you go.
 - Ending a turn without calling any sbr_* tool counts as no progress. After two such turns in a
   row the run is failed.
 - Limits: 400 panes, 300 changes and 200 reviews per run,
-  400 findings per review, messages 600 characters."
+  1200 findings per review, messages 600 characters."
 `;
 
 exports[`review mode prompts are unchanged > system prompt without environment tools 1`] = `
@@ -206,5 +206,5 @@ Storyboards page shows everything live, so report as you go.
 - Ending a turn without calling any sbr_* tool counts as no progress. After two such turns in a
   row the run is failed.
 - Limits: 400 panes, 300 changes and 200 reviews per run,
-  400 findings per review, messages 600 characters."
+  1200 findings per review, messages 600 characters."
 `;

@@ -157,6 +157,20 @@ export function reconcile(input: ReconcileInput): { fixed: string[]; still: stri
   }
   return { fixed, still };
 }
+/// The entry a reference names: its display id first (the entry the ledger
+/// holds under that id), then its permanent uid, then an old display id it
+/// keeps as an alias (records.ts, migrate.ts).
+export function findEntryRef(entries: LedgerEntry[], ref: string): LedgerEntry | null {
+  const want = String(ref ?? "").trim();
+  if (!want) return null;
+  return (
+    entries.find((e) => e.id === want) ??
+    entries.find((e) => e.uid === want) ??
+    entries.find((e) => (e.aliases ?? []).includes(want)) ??
+    null
+  );
+}
+
 
 /// Is this finding `new` or `still`, and which ledger entry does it belong to?
 /// A reviewer may name the entry itself (the brief shows it the ledger after
@@ -166,7 +180,7 @@ export function matchLedger(
   want: { role: string; pane: number; message: string; ledger_id?: string | null },
 ): LedgerEntry | null {
   const wanted = String(want.ledger_id ?? "").trim();
-  if (wanted) return (entries ?? []).find((e) => e.id === wanted) ?? null;
+  if (wanted) return findEntryRef(entries ?? [], wanted);
   const fp = fingerprint(want.role, want.pane, want.message);
   return (entries ?? []).find((e) => e.fingerprint === fp) ?? null;
 }

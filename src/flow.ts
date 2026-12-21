@@ -18,7 +18,6 @@ import {
   closingReasons,
   computeScope,
   fingerprint,
-  ledgerId as ledgerIdOf,
   matchLedger,
   openCount,
   ownerPauseReason,
@@ -30,6 +29,19 @@ import {
   unionScope,
 } from "./rules";
 import {
+  type Op,
+  commitWrites,
+  findingByRk,
+  findingOps,
+  findingRows,
+  ledgerEntryPut,
+  repairIntents,
+  reservationKey,
+  reserveLedgerRow,
+  resolveUid,
+} from "./records";
+import { isFrozen } from "./legacy";
+import {
   appendActivity,
   clip,
   getEnv,
@@ -37,10 +49,10 @@ import {
   getLedger,
   getPanes,
   getReview,
+  isStorageError,
   listReviews,
   nowIso,
   putChange,
-  putFindings,
   putLedger,
   putReview,
   putRun,
@@ -269,16 +281,36 @@ export interface FindingInput {
   ledger_id?: string | null;
   /// Issue sweep: the ledger id of the finding whose sweep found this one.
   sweep_of?: string | null;
+  sweep_of_uid?: string | null;
 }
 
-/// Record a finding: write it to the review's findings document and open or
-/// reopen its ledger entry. In a change or final review the finding is `still`
-/// when it matches an entry the ledger already holds and `new` otherwise.
-export function recordFinding(run: Run, review: Review, input: FindingInput): Finding {
-  const items = getFindings(run.id, review.id);
-  if (items.length >= LIMITS.findings) {
+/// Record a finding: write it and open or reopen its ledger entry. In a
+/// change or final review the finding is `still` when it matches an entry the
+/// ledger already holds and `new` otherwise.
+///
+/// Storage (records.ts): a NEW entry's uid and display id are reserved first,
+/// by one index write keyed by (review, role, fingerprint); then the finding,
+/// its index row, the entry and whatever `extra` adds (a sweep item) are
+/// written as ONE intent. A retry of the same finding in the same review
+/// returns the finding already recorded: no second row, no new id.
+export function recordFinding(
+  run: Run,
+  review: Review,
+  input: FindingInput,
+  extra?: (finding: Finding) => Op[],
+): Finding {
+  // A write an earlier call left half-done is finished first, so the retry
+  // below sees it.
+  repairIntents(run.id);
+  const fp = fingerprint(input.role, input.pane, input.message);
+  const rk = reservationKey(review.id, input.role, fp, input.computed_id ?? null);
+  const prior = findingByRk(run.id, review.id, rk);
+  if (prior) return prior;
+
+  const count = findingRows(run.id, review.id).length;
+  if (count >= LIMITS.findings) {
     throw new Error(
-      `review ${review.id} already holds ${items.length} findings, the limit for one review; ` +
+      `review ${review.id} already holds ${count} findings, the limit for one review; ` +
         "report the rest after this one is triaged",
     );
   }
@@ -298,11 +330,11 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
   }
 
   const ts = nowIso();
-  let lid: string;
+  let entry: LedgerEntry;
   let kind: "new" | "still" | null = null;
   let withdrawn: string | null = null;
   if (existing) {
-    lid = existing.id;
+    entry = existing;
     kind = review.kind === "full" ? null : "still";
     // A WAIVED entry is the owner's decision and a session cannot undo it
     // (PLAN.md, Flow Rules): the finding is recorded against the entry, but
@@ -310,7 +342,6 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
     if (existing.status === "waived") {
       existing.last_review = review.id;
       existing.updated_at = ts;
-      ledger.entries[lid] = existing;
     } else {
       // A finding that comes back after it was called fixed is a regression;
       // two of those pause the run for the owner.
@@ -329,43 +360,47 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
       existing.message = clip(input.message, LIMITS.message);
       existing.last_review = review.id;
       existing.updated_at = ts;
-      ledger.entries[lid] = existing;
     }
+    if (!existing.uid) existing.uid = resolveUid(run.id, existing.id) ?? undefined;
   } else {
-    if (entries.length >= LIMITS.ledger) {
-      throw new Error(`run ${run.id} already holds ${entries.length} ledger entries, the limit for one run`);
-    }
-    lid = ledgerIdOf(ledger.next);
+    // ALLOCATE FIRST: one index write reserves the uid and the display id.
+    const { row } = reserveLedgerRow(run.id, rk);
     kind = review.kind === "full" ? null : "new";
-    const entry: LedgerEntry = {
-      id: lid,
+    entry = {
+      id: row.id,
+      uid: row.uid,
       status: "open",
       role: input.role,
       pane: input.pane,
       severity: input.severity,
       message: clip(input.message, LIMITS.message),
-      fingerprint: fingerprint(input.role, input.pane, input.message),
+      fingerprint: fp,
       first_review: review.id,
       last_review: review.id,
       regressions: 0,
       waiver: null,
       note: "",
       updated_at: ts,
+      provenance: input.computed ? "computed" : "reviewer",
+      // A computed entry has NO originator session until its reviewer
+      // confirms it in sbr_report (confirmComputed): it routes to the owner
+      // meanwhile. Never assigned by role name.
       originator: {
         role: input.role,
-        session_id: review.roles[input.role]?.session_id ?? null,
+        session_id: input.computed ? null : (review.roles[input.role]?.session_id ?? null),
         review_id: review.id,
       },
       pending_resolution: null,
       settled: null,
     };
-    ledger.entries[lid] = entry;
-    ledger.next = ledger.next + 1;
   }
+  const lid = entry.id;
+  ledger.entries[lid] = entry;
 
   const finding: Finding = {
     id: newId("fd"),
     ledger_id: lid,
+    ...(entry.uid ? { ledger_uid: entry.uid } : {}),
     role: input.role,
     pane: input.pane,
     box: input.box ?? null,
@@ -379,12 +414,14 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
     computed: input.computed === true,
     computed_id: input.computed_id ?? null,
     ...(input.sweep_of ? { sweep_of: input.sweep_of } : {}),
+    ...(input.sweep_of_uid ? { sweep_of_uid: input.sweep_of_uid } : {}),
     kind,
     created_at: ts,
   };
 
-  putFindings(run.id, review.id, [...items, finding]);
-  putLedger(ledger);
+  const ops: Op[] = [...findingOps(run.id, review.id, finding, rk), ledgerEntryPut(run.id, entry)];
+  if (extra) ops.push(...extra(finding));
+  commitWrites(run.id, `finding ${lid}`, ops);
   if (withdrawn) {
     roomSystemPost(run, lid, `${review.label} found ${lid} again, so the pending resolution ${withdrawn} is withdrawn.`);
   }
@@ -410,6 +447,62 @@ export function recordFinding(run: Run, review: Review, input: FindingInput): Fi
   );
   return finding;
 }
+
+/// A reviewer confirms computed findings of its own role in `sbr_report`
+/// (`confirmed`: ledger ids, uids or aliases). Each confirmed entry gets that
+/// reviewer's session as its originator and `confirmed_by`, so a later
+/// resolution is asked of THAT session. Only the role that owns the entry,
+/// and only its own session, can confirm; never assigned by role name alone.
+export function confirmComputed(
+  run: Run,
+  review: Review,
+  role: string,
+  sid: string,
+  refs: string[],
+): { confirmed: string[]; refused: { ref: string; why: string }[] } {
+  const confirmed: string[] = [];
+  const refused: { ref: string; why: string }[] = [];
+  const state = review.roles[role];
+  if (!state || !sid || state.session_id !== sid) {
+    return { confirmed, refused: refs.map((ref) => ({ ref, why: `this session is not ${review.label}'s ${role} reviewer` })) };
+  }
+  const ledger = getLedger(run.id);
+  const entries = Object.values(ledger.entries);
+  for (const ref of refs) {
+    // A ledger id (or uid, or alias), or the engine's id of the check (what
+    // the brief's geo block shows before the ledger is shown).
+    const byCheck = getFindings(run.id, review.id).find((f) => f.computed && f.computed_id === ref);
+    const e = matchLedger(entries, { role, pane: 0, message: "", ledger_id: byCheck ? (byCheck.ledger_uid ?? byCheck.ledger_id) : ref });
+    if (!e) {
+      refused.push({ ref, why: "not in this run's ledger" });
+      continue;
+    }
+    if (e.provenance !== "computed") {
+      refused.push({ ref, why: `${e.id} is not a computed finding; it already has its originator` });
+      continue;
+    }
+    if (e.role !== role) {
+      refused.push({ ref, why: `${e.id} is the ${e.role} reviewer's to confirm, not yours` });
+      continue;
+    }
+    if (e.originator?.session_id) {
+      if (e.originator.session_id !== sid) refused.push({ ref, why: `${e.id} was already confirmed by another session` });
+      else confirmed.push(e.id);
+      continue;
+    }
+    const at = nowIso();
+    e.originator = { role, session_id: sid, review_id: e.originator?.review_id ?? e.first_review };
+    e.confirmed_by = { session_id: sid, role, review_id: review.id, at };
+    e.updated_at = at;
+    confirmed.push(e.id);
+  }
+  if (confirmed.length) {
+    putLedger(ledger);
+    appendActivity(run.id, clip(`${role} confirmed computed ${confirmed.join(", ")}`, LIMITS.activityLine), "info");
+  }
+  return { confirmed, refused };
+}
+
 /// Run the geometry engine on the revisions a review froze and record every
 /// problem it finds as a COMPUTED finding (PLAN.md, Geometry Engine). Called
 /// when a review starts and on every environment commit.
@@ -431,7 +524,9 @@ export function recordComputedFindings(run: Run, review: Review): Finding[] {
     have.add(input.computed_id);
     try {
       written.push(recordFinding(run, review, input));
-    } catch (_e) {
+    } catch (e) {
+      // A storage failure is loud (the run pauses for the owner).
+      if (isStorageError(e)) throw e;
       // The findings limit for one review: the rest wait for the next round
       // rather than failing the call that started the review.
       break;
@@ -868,6 +963,12 @@ export function submitChange(
 /// review.
 export function tick(run: Run): { started: string[]; closed: boolean } {
   const started: string[] = [];
+  // A run in the old storage layout is read-only until the owner migrates
+  // it (legacy.ts): nothing is due, nothing is repaired.
+  if (isFrozen(run.id)) return { started, closed: false };
+  // A multi-record write an earlier call left half-done is finished first
+  // (records.ts), so nothing below reads a torn state.
+  repairIntents(run.id);
   if (!isLive(run) && run.status !== "needs-owner") return { started, closed: false };
 
   // A review whose roles all finished while nothing else happened (the last

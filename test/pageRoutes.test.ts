@@ -49,6 +49,8 @@ describe("the declared routes", () => {
       `POST ${API}/room/decide`,
       `POST ${API}/cancel`,
       `POST ${API}/resume`,
+      `POST ${API}/migrate`,
+      `GET ${API}/migrate-report`,
     ]);
   });
 });

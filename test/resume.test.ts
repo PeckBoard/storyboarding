@@ -24,8 +24,13 @@ function post(path: string, body: any, user: string | null = "u1", extra: Record
   return { status: out.payload.status as number, json: JSON.parse(out.payload.body) };
 }
 
+/// Every ledger document of the run (head, index shards, entry records),
+/// in key order: the ledger is per-item records since 1.8.0 (records.ts).
 function ledgerJson(host: Host, runId: string): string {
-  return JSON.stringify(host.docs[`ledger/${runId}`] ?? null);
+  const keys = Object.keys(host.docs)
+    .filter((k) => k === `ledger/${runId}` || k.startsWith(`ledger/${runId}:`) || k.startsWith(`ledger/${runId}/`))
+    .sort();
+  return JSON.stringify(keys.map((k) => [k, host.docs[k]]));
 }
 
 /// Make sends to the named sessions fail, as a session that is gone does.

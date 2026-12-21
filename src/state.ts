@@ -18,6 +18,7 @@ import { type Folder, type ModelChoice, listFolders } from "./host";
 import { envAnswer, placeShotPlan } from "./env";
 import { type GeoFact } from "./geometry";
 import { geoForReview, geoForRevision } from "./geo";
+import { isLegacyRun } from "./legacy";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
 import { type Thread, threadsView } from "./threads";
@@ -97,10 +98,14 @@ export function roleInfos(): RoleInfo[] {
 
 export interface RunSummary extends Run {
   live: boolean;
+  /// The run is still in the old storage layout: read-only until the owner
+  /// migrates it (`POST migrate`, dry run first). Its status is shown as
+  /// stored.
+  needs_migration: boolean;
 }
 
 export function runSummary(run: Run): RunSummary {
-  return { ...run, live: isLive(run) };
+  return { ...run, live: isLive(run), needs_migration: isLegacyRun(run.id) };
 }
 
 export function pageState(scope: string | null = null): {

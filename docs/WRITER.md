@@ -526,10 +526,14 @@ draw. The fix desk (`src/fixdesk.ts`) paints area-only fix images.
   its room channel, with the rationale "the owner accepted fix …"). No
   session can accept (`sbr_fix_accept` is refused to all). Tickets skip an
   entry with a pending resolution.
-- **Store.** `fixdesk/<run>` `{review_ids}`, `fixdesk/<run>:<review>`
-  `FixRound {status: working|done|stalled|skipped, model, session_id,
-  current, tickets, notes, change_id}`; ticket status queued → briefed →
-  proposed → accepted | rejected, or conflict.
+- **Store.** `fixdesk/<run>` `{review_ids}`; per round a head
+  `fixdesk/<run>:<review>` (`FixRound` without its tickets: `{status:
+  working|done|stalled|skipped, model, session_id, current, notes, change_id,
+  layout: 2, shards}`), index shards `fixdesk/<run>:<review>:idx:<n>` `{rows:
+  {tid}[]}` and one record per ticket `fixdesk/<run>:<review>/<tid>`;
+  `getRound` answers the same `FixRound` with `tickets` (Storage and
+  Identity). Ticket status queued → briefed → proposed → accepted | rejected,
+  or conflict.
 - **GET run** adds `fix_desk: { rounds, model }`. Roles list adds `fix_desk`
   ("Fix desk", "FX").
 - **Page.** Pane view: a "Proposed fix" chip ("Fix ticket" before a
@@ -797,6 +801,167 @@ The page shows the paused / stopped banner above the tiles with a
 limit, failed, gone, idle) with counts, and a `minmax(300px, 1fr)` grid; a
 clicked tile goes full width with its last 50 events. It polls every 2 s only
 while the tab is open and the document visible, and stops on tab change.
+
+## Storage and Identity (1.8.0)
+
+The ledger, the findings, the issue sweeps and the fix desk rounds are
+per-item records with small index documents (`records.ts`, `fixdesk.ts`); no
+document grows with the run. Before 1.8.0 each was ONE document, so the ledger
+filled at roughly 300–350 entries, and a finding whose ledger write failed
+kept an `SB-Fnnn` that was later reused.
+
+```
+ledger/<run>                     head { run_id, layout: 2, next, shards }
+ledger/<run>:idx:<n>             { rows: { uid, id, rk?, aliases? }[] }
+ledger/<run>/<uid>               LedgerEntry
+findings/<run>:<review>          head { run_id, review_id, layout: 2, shards }
+findings/<run>:<review>:idx:<n>  { rows: { fid, rk?, lid? }[] }
+findings/<run>/<fid>             Finding (ledger_id, ledger_uid, ledger_alias?)
+sweep/<run>:<review>             head; sweep/<run>:<review>:idx:<n> { rows: { fid }[] }
+sweep/<run>:<review>/<fid>       SweepItem (ledger_id, ledger_uid)
+fixdesk/<run>:<review>           round head; :idx:<n> { rows: { tid }[] }
+fixdesk/<run>:<review>/<tid>     FixTicket
+intent/<run>/<id>                { ops } of a multi-record write in progress
+room/<run>:<uid>                 a finding channel's posts (named by display id)
+backup/<run>/<stamp>             the migration's backup header { docs: { c, k }[] }
+backup/<run>/<stamp>/<c>/<k>     one old document { parts, bytes }, its JSON in
+                                 parts `…#<n>` { data } of 60,000 characters
+quarantine/<run>                 head { run_id, layout, count, parts } of the
+                                 links the migration could not resolve
+quarantine/<run>:part:<n>        { run_id, part, parts, items }, < 150 KB
+migration/<run>                  the migration's marker { state, cursor, total,
+                                 stamp, backup, counts so far, tally, aborted,
+                                 report_parts, error, summary }
+migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
+```
+
+- **Shards.** An index shard is cut at 48 KB (`INDEX_SHARD_BYTES`); readers
+  also probe one shard past the head's count, so a shard written before its
+  head update is never lost. `LIMITS.ledger` is 2000 per run and
+  `LIMITS.findings` 1200 per review (tested at 1,050 entries and findings
+  with maximum-length text).
+- **Identity.** Every entry has a permanent `uid` (`le_…`). `SB-Fnnn` is a
+  display label: unique, never reused, and the entry may keep old display ids
+  as `aliases`. Findings carry `ledger_uid`, sweep items `ledger_uid`, linked
+  findings `sweep_of_uid`; room channels are stored under the uid. Lookups
+  (`findEntryRef`, `getLedgerEntry`) accept a display id, a uid or an alias,
+  in that order.
+- **Allocate first.** A new entry's uid and display id are reserved by ONE
+  index write keyed by `(review, role, fingerprint[, computed id])` before
+  anything else is written; a retry with the same key returns the finding
+  already recorded (or reuses the reservation), so there is never a second
+  row or a new id. The finding, its index row, the entry and the sweep item it
+  opens are then written as one INTENT: the intent is stored, the operations
+  run, the intent is deleted. `repairIntents(run)` runs on every tick, before
+  every finding and on resume: it rolls a well-formed intent forward (each
+  operation is idempotent; a record changed since is left alone) and drops a
+  malformed one. `putLedger` writes only the entries the caller changed.
+- **Storage errors are loud.** A document over the budget or a refused store
+  write is a `StorageError` (`storage: …`). The tool answers with it (plus
+  `storage: true`), and the run pauses as `needs-owner` with pause kind
+  `storage` and the reason; the watchdog neither nudges nor fails a role while
+  it is paused, and a session's progress does not lift it. Only the owner's
+  resume does.
+- **Computed findings.** They are created with `provenance: "computed"` and
+  `originator.session_id: null`. The reviewer of the owning role confirms them
+  in `sbr_report` (`confirmed`: check ids, ledger ids, uids or aliases); that
+  session then becomes the originator and `confirmed_by` is recorded. Another
+  role or another session cannot confirm. An unconfirmed computed entry's
+  proposals go to the owner ("no authorised originator").
+- **Legacy runs are read-only** (`legacy.ts`). A run whose ledger, findings,
+  sweeps, fix desk rounds or room channels are still in the old layout — or
+  whose migration is under way — is NEVER written by this code: there is no
+  lazy migration. Every state-changing `sbr_*` call for it returns `storage:
+  this run uses the old storage layout; the owner must migrate it (dry run
+  first) on the Storyboards page` (plus `storage: true`) and changes nothing;
+  `tick` does nothing for it; the watchdog skips it; a page write route gets
+  the same message. The guard sits under every store write (`setWriteGuard`
+  in `host.ts`): a write to any document keyed by the run, or carrying its
+  `run_id`, is refused. The run's status is never written: it shows as
+  stored, with `needs_migration: true` on `GET run` and `GET state`. Reads
+  work through read-only legacy readers: `GET run`, `GET state`, `GET
+  sessions`, `GET room`, `sbr_get`, `sbr_list` and the other read tools
+  (`READ_ONLY_TOOLS` in `lib.ts`).
+- **Migration** (`migrate.ts`), only by the owner's `POST migrate { id,
+  dry_run, abort }` (owner only, 401 for a session). `dry_run: true` answers
+  the report and writes nothing. `dry_run: false` does ONE STEP — at most
+  `STEP_ITEMS` (150) store writes or verification reads, or `STEP_MS` (8 s),
+  whichever comes first — records its place in `migration/<run>` and answers
+  `{ report, done, progress: { phase, cursor, total, backed_up, written,
+  checked, restored, calls } }`; the caller calls again until `done` is true.
+  The phases: `backup` (every old document the migration will overwrite or
+  delete is copied, in parts, and the backup header written last), `write`
+  (the report parts, new records, then index shards, then the old heads are
+  overwritten, then the moved room channels' old documents deleted),
+  `verify`, then `migrated` — or, on a mismatch, `restore` (every old
+  document put back byte for byte, every new one removed) and `rolled_back`.
+  VERIFY goes in steps under the same budget: one check per record (one
+  read) and per index (its head, shards and one probe), its cursor and
+  running tallies (entries, findings, sweeps, tickets, moved channels,
+  pending proposals, the first 50 problems) kept in the marker; the last step
+  compares the tallies with the plan and goes to `migrated` or `restore`. A
+  read that fails stops the step (resumable), it is not a mismatch. The plan
+  is deterministic (uids and timestamps derive from the run and the
+  migration's start) and, once the backup is complete, read from the backup;
+  every write is idempotent. So a crash or a failed write or read inside a
+  step leaves the marker at its last cursor and the next call resumes there.
+  A rolled-back run stays legacy and read-only until the owner migrates again
+  (a fresh backup). Migrating a migrated run is a no-op (`state:
+  "current"`).
+  **Abort.** `abort: true` (never with `dry_run: true`) forces `restore` from
+  `backup`, `write` or `verify`, in steps like the rest (call again while
+  `done` is false), and ends `rolled_back` with every old document
+  byte-identical, `error: "aborted by the owner"` and `aborted: true` on the
+  marker. Before the backup header exists nothing but backup parts has been
+  written: the abort goes to `discard` instead, deletes those parts in steps,
+  then removes the marker (the store is as it was; `report.state: "legacy"`,
+  `progress: null`). Refused (400) when the run is already `migrated` ("already
+  migrated"), already `rolled_back`, or has no migration under way.
+  What it does: every existing entry keeps its display id and gets a uid;
+  findings are linked by uid; a finding whose id the ledger holds for a
+  different finding (same id, another fingerprint: a `new` finding, a sweep
+  hit, or another role) or whose id has no entry at all becomes an entry of
+  its own under a NEW display id, keeping the old one as an alias (grouped by
+  old id, role and fingerprint); sweep items, sweep answers and `sweep_of` are
+  re-pointed; fix desk rounds become a head plus one record per ticket; room
+  channel documents and read marks move to uid keys; ambiguous links go to
+  `quarantine/<run>`. Verification checks counts, order and references
+  against the plan. The report: `{ state: legacy | migrating | migrated |
+  rolled_back | current, counts, after (entries, findings, sweeps, tickets,
+  channels, proposals, seen), references { resolved, unresolved }, collisions
+  [{ display_id, claims }], orphans, renames [{ old_id, new_id, uid, reason,
+  finding_ids }], ambiguous, truncated { collisions, orphans, renames,
+  ambiguous }, report_parts, backup, verified, error }`.
+  **Report parts.** An answer holds at most `REPORT_LIST_CAP` (200) items per
+  list; `truncated` counts the items each list left out. The full lists are
+  split into `migration/<run>:report:<n>` documents of under
+  `REPORT_PART_BYTES` (150 KB) each, written first in the `write` phase and
+  kept after a rollback. `GET migrate-report?id=&part=` (owner only, 401 for
+  a session; `part` defaults to 0) answers one part `{ run_id, part, parts,
+  collisions, orphans, renames, ambiguous }`: the stored part once the write
+  phase has begun, else computed from a dry run (nothing written); a part out
+  of range is a 400.
+  **Quarantine.** Its items (any earlier ones first) are split into
+  `quarantine/<run>:part:<n>` documents of under `QUARANTINE_PART_BYTES`
+  (150 KB); the head `quarantine/<run>` holds `count` and `parts`. An old
+  single `{ items }` document is read, backed up and replaced by a head;
+  `readQuarantine(run)` reads either shape.
+  **`sbr_migrate_dry_run({ run_id, part? })`** (MCP tool) lets the owner's
+  own chat session look before migrating: refused to every run session
+  (orchestrator, reviewers, builder), in `READ_ONLY_TOOLS` so it answers for
+  a legacy run. Without `part` it answers `{ run_id, report, report_parts,
+  progress, next }` — the same capped report as `POST migrate { dry_run: true
+  }`; with `part: n` it answers `{ run_id, part, next }` with the same part
+  `GET migrate-report` serves. STRICTLY READ-ONLY: it writes no report part,
+  marker, activity, Sessions-feed record (lib.ts `NO_WRITE_TOOLS`) or storage
+  pause. It works on a legacy, mid-migration, migrated (`state: "current"`)
+  or rolled-back run; a missing run is `run <id> not found; call sbr_list for
+  run ids`. There is no MCP tool that migrates: the real migration is the
+  owner's `POST migrate` on the page.
+- **Resume.** A `reviewing` run with a failed role can be resumed (the role
+  goes back to work in its original session). A run in the old layout is
+  refused until the owner has migrated it; every resume finishes any
+  half-done write first and is refused with the reason if that fails.
 
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`

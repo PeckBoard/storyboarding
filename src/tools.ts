@@ -1,13 +1,15 @@
 // Run-control MCP tools (PLAN.md, MCP Tools): `sbr_start`, `sbr_list`,
-// `sbr_get`, `sbr_cancel`. Any Peckboard session may call them EXCEPT a
-// session of a run (orchestrator, reviewer, environment builder): a run
-// session has a `session_index` entry and is refused, so runs never recurse.
+// `sbr_get`, `sbr_cancel`, `sbr_migrate_dry_run`. Any Peckboard session may
+// call them EXCEPT a session of a run (orchestrator, reviewer, environment
+// builder): a run session has a `session_index` entry and is refused, so runs
+// never recurse.
 //
 // Validation is strict and every error names the JSON path, the id or the
 // limit, so the model can correct its call. The tools a run's own sessions
 // report through are in `sessionTools.ts`.
 // card 2.
 
+import { migrateDryRun } from "./migrate";
 import { cancelRun, requireRun, startRun } from "./runs";
 import { runDetail, runSummary } from "./state";
 import { getSessionIndex, listRuns } from "./store";
@@ -180,6 +182,28 @@ export function toolCancel(args: any, context: any): unknown {
   return { run: runSummary(after), page_hint: pageHint(after.id) };
 }
 
+// ── sbr_migrate_dry_run ────────────────────────────────────────────────────────
+
+/// The storage migration's dry run, for the owner's own chat session.
+/// STRICTLY READ-ONLY: nothing is written (lib.ts does not log it to the
+/// Sessions feed either). The real migration is the owner's, on the page.
+export function toolMigrateDryRun(args: any, context: any): unknown {
+  refuseRunSession(context, "run a migration dry run");
+  const a = argsOf(args, ["run_id", "part"]);
+  const id = str(a.run_id);
+  if (!id) throw new Error("run_id is required; call sbr_list for run ids");
+  const part = a.part === undefined || a.part === null ? null : intArg(a, "part", 0, 0, 100000);
+  try {
+    return {
+      ...migrateDryRun(id, part),
+      next: "A dry run writes nothing. The real migration is the owner's: Migrate on the run's Storyboards page.",
+    };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(/not found$/.test(msg) ? `${msg}; call sbr_list for run ids` : msg);
+  }
+}
+
 // ── Registry and schemas ────────────────────────────────────────────────────
 
 export const RUN_TOOLS: Record<string, (args: any, context: any) => unknown> = {
@@ -187,6 +211,7 @@ export const RUN_TOOLS: Record<string, (args: any, context: any) => unknown> = {
   sbr_list: toolList,
   sbr_get: toolGet,
   sbr_cancel: toolCancel,
+  sbr_migrate_dry_run: toolMigrateDryRun,
 };
 
 const NOT_RUN_SESSIONS =
@@ -351,6 +376,29 @@ export const RUN_TOOL_SCHEMAS = [
         reason: { type: "string", description: `Why it is cancelled (max ${LIMITS.note} characters).` },
       },
       required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_migrate_dry_run",
+    description:
+      "Dry-run the storage migration of a run still in the old (pre-1.8.0) storage layout and read its " +
+      "report: counts before and after, display-id collisions, orphan findings, renames and links that " +
+      "would be quarantined (each list capped at 200 items; truncated counts the rest, report_parts the " +
+      "parts holding the full lists). Pass part to read one part of the full lists instead. Strictly " +
+      "read-only: it writes nothing. The real migration is the owner's, on the Storyboards page." +
+      NOT_RUN_SESSIONS,
+    input_schema: {
+      type: "object",
+      properties: {
+        run_id: { type: "string", description: "Run id from sbr_list." },
+        part: {
+          type: "integer",
+          minimum: 0,
+          description: "Optional: return part n (0 to report_parts - 1) of the report's full lists.",
+        },
+      },
+      required: ["run_id"],
       additionalProperties: false,
     },
   },

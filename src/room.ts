@@ -25,12 +25,19 @@
 // — or at once when the proposer is the plugin or cannot be reached — the
 // entry escalates to needs-decision ("PR-n disputed: <counter>").
 //
-//   room/<run>             { counts: channel → posts, next_pr }
-//   room/<run>:<channel>   { posts: RoomPost[] }
-//   room_seen/<run>:<who>  { seen: channel → last read post n } (who = session id or "owner")
+//   room/<run>             { counts: channel key → posts, next_pr }
+//   room/<run>:<key>       { posts: RoomPost[] }
+//   room_seen/<run>:<who>  { seen: channel key → last read post n } (who = session id or "owner")
+//
+// A finding channel is NAMED by its display id (`SB-F010`, what sessions and
+// the page see) but STORED under the entry's permanent uid (`le_…`), so a
+// display id can never point a channel at another entry. `chanKey` maps one
+// to the other through the ledger index; a migrated run's old `SB-F` channel
+// documents were moved to their uid keys (migrate.ts).
 
 import { orchestrateSend, storeList } from "./host";
 import { tick, writeLedgerStatus } from "./flow";
+import { getLedgerEntry, resolveUid } from "./records";
 import { callerOf } from "./sessionTools";
 import {
   SESSION_INDEX,
@@ -103,15 +110,24 @@ const HIDDEN =
   "the room is shown to you after your first sbr_report, so your first look at the panes in your scope is your own " +
   "(as with the ledger). Report first, then read the room";
 
-// ── Store ───────────────────────────────────────────────────────────────────
-
+// ── Store ───────────────────────────────────────────────────────────────────────────
 function roomIndex(runId: string): RoomIndex {
   const v = getDoc(ROOM, runId);
   return v && typeof v === "object" && isObj(v.counts) ? (v as RoomIndex) : { counts: {}, next_pr: 1 };
 }
 
+/// The store key of a channel: `general`, or its entry's uid.
+export function chanKey(runId: string, channel: string): string {
+  if (channel === GENERAL) return GENERAL;
+  return resolveUid(runId, channel) ?? channel;
+}
+
+function countOf(idx: RoomIndex, runId: string, channel: string): number {
+  return Number(idx.counts[chanKey(runId, channel)]) || 0;
+}
+
 export function channelPosts(runId: string, channel: string): RoomPost[] {
-  const v = getDoc(ROOM, `${runId}:${channel}`);
+  const v = getDoc(ROOM, `${runId}:${chanKey(runId, channel)}`);
   return v && Array.isArray(v.posts) ? (v.posts as RoomPost[]) : [];
 }
 
@@ -122,8 +138,9 @@ function seenOf(runId: string, who: string): Record<string, number> {
 
 function markSeen(runId: string, who: string, channel: string, n: number): void {
   const seen = seenOf(runId, who);
-  if ((Number(seen[channel]) || 0) >= n) return;
-  seen[channel] = n;
+  const key = chanKey(runId, channel);
+  if ((Number(seen[key]) || 0) >= n) return;
+  seen[key] = n;
   putDoc(ROOM_SEEN, `${runId}:${who}`, { seen });
 }
 
@@ -153,7 +170,8 @@ function appendPost(run: Run, channel: string, p: NewPost): RoomPost {
     throw new Error(`channel ${channel} already holds ${ROOM_LIMITS.posts} posts, the limit; ask the owner to decide it`);
   }
   const idx = roomIndex(run.id);
-  const n = (Number(idx.counts[channel]) || 0) + 1;
+  const key = chanKey(run.id, channel);
+  const n = (Number(idx.counts[key]) || 0) + 1;
   const pane = channel === GENERAL ? null : (getLedger(run.id).entries[channel]?.pane ?? null);
   const post: RoomPost = {
     n,
@@ -170,8 +188,8 @@ function appendPost(run: Run, channel: string, p: NewPost): RoomPost {
     at: nowIso(),
   };
   const next = [...posts, post];
-  putDoc(ROOM, `${run.id}:${channel}`, { posts: next.length > ROOM_LIMITS.posts ? next.slice(next.length - ROOM_LIMITS.posts) : next });
-  idx.counts[channel] = n;
+  putDoc(ROOM, `${run.id}:${key}`, { posts: next.length > ROOM_LIMITS.posts ? next.slice(next.length - ROOM_LIMITS.posts) : next });
+  idx.counts[key] = n;
   putDoc(ROOM, run.id, idx);
   return post;
 }
@@ -247,10 +265,13 @@ function requireChannel(run: Run, raw: unknown): string {
   const ch = str(raw);
   if (!ch) throw new Error(`channel is required: "${GENERAL}" or a ledger id (SB-F010, …)`);
   if (ch === GENERAL) return ch;
-  if (!getLedger(run.id).entries[ch]) {
+  // A display id, a uid or an old display id (alias): always answered with
+  // the entry's current display id.
+  const e = getLedgerEntry(run.id, ch);
+  if (!e) {
     throw new Error(`channel '${ch}' is not "${GENERAL}" or a ledger id of run ${run.id}`);
   }
-  return ch;
+  return e.id;
 }
 
 function roomCaller(a: Record<string, any>, context: any, action: string): { run: Run; sid: string; role: string } {
@@ -372,17 +393,20 @@ function saveEntry(runId: string, id: string, mutate: (e: LedgerEntry) => void):
 /// channel and messages the originator. Waived stays the owner's (waive route).
 export function requestLedgerStatus(
   run: Run,
-  id: string,
+  ref: string,
   status: LedgerStatus,
   actor: Actor,
   rationale: string,
   evidenceText = "",
 ): GateResult {
-  const entry = getLedger(run.id).entries[id];
+  // A display id, a uid or an alias names the entry; its display id is used
+  // from here on.
+  const entry = getLedgerEntry(run.id, ref);
   if (!entry) {
     const ids = Object.keys(getLedger(run.id).entries);
-    throw new Error(`ledger_id '${id}' is not in run ${run.id}'s ledger; ids: ${ids.slice(0, 20).join(", ") || "none"}`);
+    throw new Error(`ledger_id '${ref}' is not in run ${run.id}'s ledger; ids: ${ids.slice(0, 20).join(", ") || "none"}`);
   }
+  const id = entry.id;
   if (actor.kind === "session" && actor.role === "orchestrator") throw new Error(`the orchestrator cannot change ${id}: ${MEDIATOR}`);
   if (entry.status === "waived" && status !== "waived") throw new Error(`${id} was waived by the owner; only the owner can change that`);
   if (status === "waived") throw new Error("only the owner waives, and only a MINOR finding, on the Storyboards page");
@@ -463,7 +487,15 @@ function propose(
   );
   const reached = !!orig.session_id && !!getSessionIndex(orig.session_id) && send(orig.session_id, proposalMessage(run, entry, pending));
   if (!reached) {
-    escalate(run, entry.id, orig.session_id ? "the originating session cannot be reached" : "the originating session is not known");
+    escalate(
+      run,
+      entry.id,
+      orig.session_id
+        ? "the originating session cannot be reached"
+        : entry.provenance === "computed"
+          ? "no authorised originator: the computed finding was not confirmed by its reviewer (sbr_report confirmed)"
+          : "the originating session is not known",
+    );
   } else {
     saveEntry(run.id, entry.id, (x) => {
       if (x.pending_resolution?.id === pid) x.pending_resolution.notified = true;
@@ -722,8 +754,8 @@ function unreadOf(run: Run, whoKey: string, channels: string[]): Record<string, 
   const seen = seenOf(run.id, whoKey);
   const out: Record<string, number> = {};
   for (const ch of channels) {
-    const count = Number(idx.counts[ch]) || 0;
-    const last = Number(seen[ch]) || 0;
+    const count = countOf(idx, run.id, ch);
+    const last = Number(seen[chanKey(run.id, ch)]) || 0;
     if (count <= last) continue;
     const mine = (p: RoomPost) => (whoKey === OWNER ? p.author_role === OWNER : p.author_session === whoKey);
     const n = channelPosts(run.id, ch).filter((p) => p.n > last && !mine(p)).length;
@@ -740,7 +772,7 @@ function listedChannels(run: Run): string[] {
   return [
     GENERAL,
     ...entries
-      .filter((e) => (Number(idx.counts[e.id]) || 0) > 0 || e.pending_resolution || !isLedgerSettled(e.status))
+      .filter((e) => (Number(idx.counts[e.uid ?? e.id]) || Number(idx.counts[e.id]) || 0) > 0 || e.pending_resolution || !isLedgerSettled(e.status))
       .map((e) => e.id),
   ];
 }
@@ -757,7 +789,7 @@ export function roomView(run: Run): Record<string, unknown> {
     channels: channels.map((ch) => ({
       id: ch,
       kind: ch === GENERAL ? "general" : "finding",
-      count: Number(idx.counts[ch]) || 0,
+      count: countOf(idx, run.id, ch),
       unread: ownerUnread[ch] ?? 0,
       header: ch === GENERAL ? null : channelHeader(run, ledger[ch]),
     })),
@@ -960,7 +992,7 @@ export function toolRoomRead(args: any, context: any): unknown {
   return {
     channels: visible.map((ch) => ({
       channel: ch,
-      posts: Number(idx.counts[ch]) || 0,
+      posts: countOf(idx, run.id, ch),
       unread: unread[ch] ?? 0,
       ...(ch === GENERAL ? {} : { header: channelHeader(run, ledger[ch]) }),
     })),
@@ -982,7 +1014,7 @@ export function roomReadRoute(body: any): Record<string, unknown> {
   const a = argsOf(body ?? {}, ["id", "channel"]);
   const run = requireRun(reqString(a, "id", 80));
   const channel = requireChannel(run, a.channel);
-  const n = Number(roomIndex(run.id).counts[channel]) || 0;
+  const n = countOf(roomIndex(run.id), run.id, channel);
   if (n) markSeen(run.id, OWNER, channel, n);
   return { channel, seen: n };
 }

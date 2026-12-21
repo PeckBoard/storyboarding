@@ -17,6 +17,7 @@ import { threadDecideRoute } from "./threads";
 import { roomChannelRoute, roomDecideRoute, roomPostRoute, roomReadRoute } from "./room";
 import { resumeRun } from "./resume";
 import { sessionsRoute } from "./sessionsView";
+import { migrateReportRoute, migrateRoute } from "./migrate";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -129,6 +130,16 @@ const ROUTES: Record<string, Handler> = {
     const out = resumeRun(body ?? {}, userOf(payload));
     return { run: runSummary(out.run), stock: out.stock, sessions: out.sessions };
   },
+  // The storage migration (migrate.ts), owner only: `dry_run: true` answers
+  // the report and writes nothing; `dry_run: false` does ONE step (at most
+  // ~150 writes or verification reads, or ~8 s) and answers
+  // `{report, done, progress}`; call again until `done`. `abort: true` rolls
+  // a migration under way back, in steps the same way. A legacy run is
+  // read-only until this finishes.
+  [`POST ${API}/migrate`]: (body) => migrateRoute(body ?? {}),
+  // The migration report's full lists, one part at a time (an answer of
+  // POST migrate caps each list at 200 items).
+  [`GET ${API}/migrate-report`]: (_body, query) => migrateReportRoute(queryParam(query, "id"), queryParam(query, "part")),
 };
 
 /// The ui_routes declared in the manifest, derived from ROUTES so the two
@@ -138,7 +149,7 @@ export const UI_ROUTES = Object.keys(ROUTES);
 /// Routes only the signed-in owner may call: a request without a verified
 /// user, or one made with a session's MCP token, gets 401. (Core already
 /// refuses a session token on /api/*; this keeps the plugin from relying on it.)
-const OWNER_ONLY = new Set([`POST ${API}/resume`, `GET ${API}/sessions`]);
+const OWNER_ONLY = new Set([`POST ${API}/resume`, `GET ${API}/sessions`, `POST ${API}/migrate`, `GET ${API}/migrate-report`]);
 
 function ownerRequest(payload: any): boolean {
   const id = payload?.user?.id;

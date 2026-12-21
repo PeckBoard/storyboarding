@@ -23,8 +23,15 @@
 // fixed panes ± 1 as normal. A reject closes the ticket; its findings stay
 // open.
 //
-//   fixdesk/<run>            { review_ids }: the rounds, oldest first
-//   fixdesk/<run>:<review>   FixRound
+//   fixdesk/<run>                    { review_ids }: the rounds, oldest first
+//   fixdesk/<run>:<review>           round head: FixRound without its tickets,
+//                                    plus { layout: 2, shards }
+//   fixdesk/<run>:<review>:idx:<n>   { rows: { tid }[] }: ticket order
+//   fixdesk/<run>:<review>/<tid>     one FixTicket
+//
+// A round written before 1.8.0 is ONE document holding every ticket: it is
+// read as it is, and its run is read-only until the owner migrates it
+// (legacy.ts, migrate.ts).
 
 import { envScope, submitChange, tick } from "./flow";
 import { decidedArtFix } from "./threads";
@@ -57,10 +64,13 @@ import {
   putRun,
   putSessionIndex,
   requireRun,
+  StorageError,
 } from "./store";
 import { requestLedgerStatus } from "./room";
 import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, isLive, runMode } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
+import { LAYOUT, type Op, commitOrdered, readShards, rget } from "./records";
+import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { errMsg } from "./verdict";
 
 export const FIXDESK = "fixdesk";
@@ -142,8 +152,12 @@ export interface FixRound {
 
 // ── Store ───────────────────────────────────────────────────────────────────
 
-function roundKey(runId: string, reviewId: string): string {
+export function roundKey(runId: string, reviewId: string): string {
   return `${runId}:${reviewId}`;
+}
+
+export function ticketKey(runId: string, reviewId: string, ticketId: string): string {
+  return `${runId}:${reviewId}/${ticketId}`;
 }
 
 export function roundIds(runId: string): string[] {
@@ -151,16 +165,60 @@ export function roundIds(runId: string): string[] {
   return v && Array.isArray(v.review_ids) ? (v.review_ids as string[]) : [];
 }
 
+/// What `getRound` read, per ticket, so `putRound` writes only what changed.
+const ROUND_BASE = Symbol("fixdesk.base");
+
+/// A round with its tickets in order: the same shape in either layout.
 export function getRound(runId: string, reviewId: string): FixRound | null {
-  const v = getDoc(FIXDESK, roundKey(runId, reviewId));
-  return v && typeof v === "object" && Array.isArray(v.tickets) ? (v as FixRound) : null;
+  const key = roundKey(runId, reviewId);
+  const head = rget(FIXDESK, key);
+  if (!head || typeof head !== "object" || Array.isArray(head)) return null;
+  if (isLegacyRound(head)) return head as FixRound;
+  if (Number(head.layout) !== LAYOUT) return null;
+  const base = new Map<string, string>();
+  const tickets: FixTicket[] = [];
+  for (const r of readShards(FIXDESK, key).rows.flat()) {
+    if (!r || typeof r.tid !== "string") continue;
+    const t = rget(FIXDESK, ticketKey(runId, reviewId, r.tid));
+    if (!t || typeof t !== "object") continue;
+    tickets.push(t as FixTicket);
+    base.set(r.tid, JSON.stringify(t));
+  }
+  const { layout: _layout, shards: _shards, ...fields } = head;
+  const round = { ...fields, tickets } as FixRound;
+  Object.defineProperty(round, ROUND_BASE, { value: base, enumerable: false });
+  return round;
 }
 
+/// Write a round: each changed or new ticket record, the head, then an index
+/// row for each new ticket. One intent when it fits, else in that order (a
+/// ticket is stored before the row that announces it).
 export function putRound(round: FixRound): void {
   round.updated_at = nowIso();
-  putDoc(FIXDESK, roundKey(round.run_id, round.review_id), round);
-  const ids = roundIds(round.run_id);
-  if (!ids.includes(round.review_id)) putDoc(FIXDESK, round.run_id, { review_ids: [...ids, round.review_id] });
+  const key = roundKey(round.run_id, round.review_id);
+  const sh = readShards(FIXDESK, key);
+  if (isLegacyRound(sh.head)) throw new StorageError(LEGACY_MESSAGE);
+  const indexed = new Set<string>();
+  for (const r of sh.rows.flat()) if (r && typeof r.tid === "string") indexed.add(r.tid);
+  const base: Map<string, string> | undefined = (round as any)[ROUND_BASE];
+  const ids = new Set<string>();
+  const ops: Op[] = [];
+  for (const t of round.tickets) {
+    if (ids.has(t.id)) throw new Error(`fix ticket ${t.id} appears twice in the round for ${round.review_id}`);
+    ids.add(t.id);
+    if (indexed.has(t.id) && base?.get(t.id) === JSON.stringify(t)) continue;
+    ops.push({ op: "put", c: FIXDESK, k: ticketKey(round.run_id, round.review_id, t.id), d: t });
+  }
+  const { tickets: _tickets, ...fields } = round;
+  ops.push({ op: "put", c: FIXDESK, k: key, d: { ...fields, layout: LAYOUT, shards: sh.rows.length } });
+  const rowHead = { run_id: round.run_id, review_id: round.review_id, layout: LAYOUT, shards: 0 };
+  for (const t of round.tickets) {
+    if (!indexed.has(t.id)) ops.push({ op: "append", c: FIXDESK, base: key, field: "tid", row: { tid: t.id }, head: rowHead });
+  }
+  commitOrdered(round.run_id, `fix desk round ${round.review_id}`, ops);
+  if (base) for (const t of round.tickets) base.set(t.id, JSON.stringify(t));
+  const rounds = roundIds(round.run_id);
+  if (!rounds.includes(round.review_id)) putDoc(FIXDESK, round.run_id, { review_ids: [...rounds, round.review_id] });
 }
 
 export function listRounds(runId: string): FixRound[] {

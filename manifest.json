@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -211,6 +211,28 @@
         },
         "required": [
           "id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_migrate_dry_run",
+      "description": "Dry-run the storage migration of a run still in the old (pre-1.8.0) storage layout and read its report: counts before and after, display-id collisions, orphan findings, renames and links that would be quarantined (each list capped at 200 items; truncated counts the rest, report_parts the parts holding the full lists). Pass part to read one part of the full lists instead. Strictly read-only: it writes nothing. The real migration is the owner's, on the Storyboards page. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Run id from sbr_list."
+          },
+          "part": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Optional: return part n (0 to report_parts - 1) of the report's full lists."
+          }
+        },
+        "required": [
+          "run_id"
         ],
         "additionalProperties": false
       }
@@ -574,6 +596,13 @@
           "data": {
             "type": "object",
             "description": "The role's view data, in the shape your brief gave you."
+          },
+          "confirmed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ledger ids of COMPUTED findings of your own role that you checked against the drawing and confirm. You become their originator: a later resolution of them needs your agreement."
           }
         },
         "required": [
@@ -1863,6 +1892,14 @@
       {
         "method": "POST",
         "path": "/api/plugin-ui/storyboarding/resume"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/migrate"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/migrate-report"
       }
     ]
   },

@@ -229,7 +229,7 @@ export function geoBlock(
         "finding: confirm it against the drawings."
       : problems.length
         ? "Each problem below is ALREADY recorded as a computed finding of this review. Confirm it " +
-          "against the drawing: say so in your report, and report a finding of your own only for " +
+          "against the drawing: list its check id (or ledger id) in sbr_report's `confirmed`, and report a finding of your own only for " +
           "something the drawing shows that the model does not."
         : "Nothing is wrong in the model for your panes. Check what the drawings themselves show " +
           "and report only what you can see.",

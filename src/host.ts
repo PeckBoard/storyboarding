@@ -15,7 +15,18 @@ import { hostCall } from "peckboard-plugin-sdk";
 // One document is capped at 256 KiB by core (PLUGIN_DOC_MAX_BYTES); this
 // plugin keeps every document under 250,000 bytes (store.ts, DOC_BUDGET_BYTES).
 
+/// A check every store write passes first (legacy.ts installs it: a run in
+/// the old storage layout is never written until the owner migrates it).
+/// It throws to refuse the write.
+export type WriteGuard = (op: "put" | "delete", collection: string, key: string, data: unknown) => void;
+let writeGuard: WriteGuard | null = null;
+
+export function setWriteGuard(guard: WriteGuard | null): void {
+  writeGuard = guard;
+}
+
 export function storePut(collection: string, key: string, data: unknown): void {
+  writeGuard?.("put", collection, key, data);
   hostCall("peckboard_store_put", { collection, key, data });
 }
 
@@ -30,6 +41,7 @@ export function storeList(collection: string): { key: string; value: any }[] {
 }
 
 export function storeDelete(collection: string, key: string): void {
+  writeGuard?.("delete", collection, key, undefined);
   hostCall("peckboard_store_delete", { collection, key });
 }
 
