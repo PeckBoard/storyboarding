@@ -7,7 +7,13 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|resume|write-plan|write-drawing|write-review`
+// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|resume|write-plan|write-drawing|write-review|migrate-legacy|migrate-running|migrate-done|migrate-rollback`
+// (`migrate-*`: a run in the old storage layout, read-only, with POST migrate
+// answered by a stepping stand-in (airlockMigrationStub), one step every
+// `step_ms` ms (default 400; 1500 for migrate-running): `migrate-legacy` has
+// no migration yet, `migrate-running` is mid-rewrite, `migrate-done` /
+// `migrate-rollback` are near the end of the check, the rollback one finds a
+// mismatch. Loading the host page starts the moment over.)
 // (`sessions-live` / `sessions-blocked`: the Sessions tab with the change
 // review working, or paused for a usage limit with blocked sessions; the host
 // page counts the tab's polls in `window.sessionPolls`)
@@ -25,7 +31,15 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { airlockRoom, airlockRun, airlockSessions, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
+import { airlockMigrationStub, airlockRoom, airlockRun, airlockSessions, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
+
+/// The migration stand-ins, one per moment; loading the host page resets it.
+const migrations = new Map();
+const migrationOf = (at) => {
+  if (!migrations.has(at)) migrations.set(at, airlockMigrationStub(at));
+  return migrations.get(at);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 /// Read the built page on every request, so a rebuild needs no restart.
@@ -66,7 +80,7 @@ window.addEventListener("message",async e=>{const m=e.data;if(!m||e.source!==f.c
  if(m.type==="plugin-ui-open-session"){window.opened.push(m.sessionId);return}
  if(m.type!=="plugin-ui-fetch")return;
  if(String(m.path||"").indexOf("/sessions?")>=0)window.sessionPolls=(window.sessionPolls||0)+1;
- const r=await fetch("/bridge?at="+encodeURIComponent(at),{method:"POST",body:JSON.stringify({method:m.method,path:m.path,body:m.body})});
+ const r=await fetch("/bridge?at="+encodeURIComponent(at)+(q.get("step_ms")?"&step_ms="+encodeURIComponent(q.get("step_ms")):""),{method:"POST",body:JSON.stringify({method:m.method,path:m.path,body:m.body})});
  f.contentWindow.postMessage({type:"plugin-ui-fetch-result",requestId:m.requestId,status:r.status,body:await r.text()},"*")});
 </script></body></html>`;
 
@@ -76,6 +90,22 @@ function answer(at, method, p, body) {
   const u = new URL("http://x" + p);
   const route = method + " " + u.pathname.replace("/api/plugin-ui/storyboarding", "");
   const data = airlockRun(at);
+  const mig = String(at).startsWith("migrate-") ? migrationOf(at) : null;
+  if (mig && !mig.needsMigration) data.run = { ...data.run, needs_migration: false, owner_reason: null };
+  if (route === "POST /migrate" && mig) {
+    try {
+      return mig.step(body ? JSON.parse(body) : {});
+    } catch (e) {
+      return [400, { error: e.message }];
+    }
+  }
+  if (route === "GET /migrate-report" && mig) {
+    try {
+      return mig.part(u.searchParams.get("part") || 0);
+    } catch (e) {
+      return [400, { error: e.message }];
+    }
+  }
   if (route === "GET /state") {
     return {
       runs: [data.run],
@@ -94,7 +124,8 @@ function answer(at, method, p, body) {
   }
   if (route === "GET /run") {
     try {
-      return airlockRun(at, u.searchParams.get("review"));
+      const d = airlockRun(at, u.searchParams.get("review"));
+      return mig ? { ...d, run: data.run } : d;
     } catch (e) {
       return [400, { error: e.message }];
     }
@@ -176,6 +207,8 @@ function answer(at, method, p, body) {
 const srv = http.createServer((req, res) => {
   const u = new URL(req.url, "http://x");
   if (u.pathname === "/") {
+    // A fresh host page starts its migration moment over.
+    migrations.delete(u.searchParams.get("at") || "change");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     return res.end(HOST);
   }
@@ -187,9 +220,14 @@ const srv = http.createServer((req, res) => {
   if (u.pathname === "/bridge" && req.method === "POST") {
     let raw = "";
     req.on("data", (c) => (raw += c));
-    req.on("end", () => {
+    req.on("end", async () => {
       const { method, path: p, body } = JSON.parse(raw);
-      let out = answer(u.searchParams.get("at") || "change", method, p, body);
+      const at = u.searchParams.get("at") || "change";
+      // A migration step takes a moment, as on a real instance.
+      if (String(p).includes("/migrate") && method === "POST" && !String(body || "").includes('"dry_run":true')) {
+        await sleep(Number(u.searchParams.get("step_ms")) || (at === "migrate-running" ? 1500 : 400));
+      }
+      let out = answer(at, method, p, body);
       let status = 200;
       if (Array.isArray(out)) [status, out] = out;
       res.writeHead(status, { "content-type": "application/json" });

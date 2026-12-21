@@ -24,6 +24,7 @@ import { threadsView } from "./threads.js";
 import { roomView } from "./room.js";
 import { createSessionsView } from "./sessions.js";
 import { isResumable, resumeDialog } from "./resume.js";
+import { LEGACY_TIP, migrateDialog } from "./migrate.js";
 import {
   ago,
   countSeverity,
@@ -88,6 +89,23 @@ export function createRunView(actions) {
   // cancelled runs.
   const resumeBtn = h("button", { class: "btn pri", type: "button", testid: "sb-resume-open", onclick: () => openResume() }, "Resume run…");
   resumeBtn.hidden = true;
+  // A run in the old storage layout is read-only until the owner migrates it
+  // (migrate.js): a header button and a banner open the Migrate dialog.
+  const migrateBtn = h("button", { class: "btn pri", type: "button", testid: "sb-migrate-open", onclick: () => openMigrate() }, "Migrate…");
+  migrateBtn.hidden = true;
+  const migBanner = h(
+    "div",
+    { class: "migban", role: "status", testid: "sb-legacy-banner" },
+    icon("alert"),
+    h(
+      "div",
+      {},
+      h("b", { text: "This run uses the old storage format and is read-only." }),
+      h("p", { text: "Everything is visible, but nothing can change until you migrate it. Nothing has been lost. Start with a dry run — it only reads." }),
+    ),
+    h("button", { class: "btn pri", type: "button", testid: "sb-legacy-migrate", onclick: () => openMigrate() }, "Migrate…"),
+  );
+  migBanner.hidden = true;
   // Export the run's references as a library for later chapters (library.ts):
   // a name input under the header, then the answer's path.
   const expName = h("input", { class: "inp", type: "text", maxlength: "64", placeholder: "book-1", "aria-label": "Library name", testid: "sb-export-name", autocomplete: "off", spellcheck: "false" });
@@ -124,7 +142,7 @@ export function createRunView(actions) {
     h("div", { class: "title" }, titleEl, subEl),
     pills,
     phasesEl,
-    h("div", { class: "tacts" }, orcBtn, resumeBtn, chgBtn, expBtn, cancelBtn),
+    h("div", { class: "tacts" }, orcBtn, migrateBtn, resumeBtn, chgBtn, expBtn, cancelBtn),
   );
   const banner = h("div", { class: "banner", role: "status", testid: "sb-banner" });
   banner.hidden = true;
@@ -201,7 +219,7 @@ export function createRunView(actions) {
   );
 
   const overlay = h("div", { class: "overlay" });
-  const el = h("div", { class: "app run" }, top, banner, expBox, h("div", { class: "wrap" }, left, centre, right), overlay);
+  const el = h("div", { class: "app run" }, top, migBanner, banner, expBox, h("div", { class: "wrap" }, left, centre, right), overlay);
 
   // Persistent 3D canvas with orbit controls (the design keeps one canvas so a
   // drag survives redraws).
@@ -354,6 +372,7 @@ export function createRunView(actions) {
   // ── header ─────────────────────────────────────────────────────────────────
   function renderHeader() {
     const { run, review } = ctx;
+    const legacy = !!run.needs_migration;
     titleEl.textContent = run.title || run.id;
     subEl.textContent = `${ctx.write ? "Storyboard Writer" : "Storyboard Review"} · ${run.id}`;
     const sbRev = review && review.sb_rev ? review.sb_rev : ctx.d.panes_sb_rev || run.sb_rev;
@@ -370,6 +389,7 @@ export function createRunView(actions) {
       // The phase bar says a live run is running; the pill only names the
       // states the bar cannot (closed, paused, failed, cancelled).
       isLive(run) ? null : h("span", { class: "pill " + runTone(run), testid: "sb-pill-status", text: runStatusLabel(run) }),
+      legacy ? h("span", { class: "pill warn", testid: "sb-pill-legacy", title: LEGACY_TIP, text: "Read-only · old storage" }) : null,
     );
     const live = ctx.liveReview;
     const width = (p) => {
@@ -389,12 +409,28 @@ export function createRunView(actions) {
       ),
     );
     orcBtn.disabled = !run.session_id;
-    chgBtn.disabled = !ctx.panes.length || !isLive(run) && run.status !== "needs-owner";
-    cancelBtn.disabled = !isLive(run) && run.status !== "needs-owner";
+    // A legacy run takes no writes (the plugin refuses them): its writing
+    // actions are disabled with the reason, and Migrate… is the one primary.
+    const tip = legacy ? LEGACY_TIP : null;
+    chgBtn.disabled = legacy || !ctx.panes.length || !isLive(run) && run.status !== "needs-owner";
+    cancelBtn.disabled = legacy || !isLive(run) && run.status !== "needs-owner";
+    if (legacy) ui.cancelArm = false;
     setChildren(cancelBtn, icon("stop"), ui.cancelArm ? "Confirm cancel" : "Cancel run");
     cancelBtn.classList.toggle("danger", ui.cancelArm);
     resumeBtn.hidden = !isResumable(run) || !actions.onResume;
-    const msg = run.status === "needs-owner" ? "Paused for you: " + (run.owner_reason || "the round cap was reached") : run.error ? run.error : "";
+    resumeBtn.disabled = legacy;
+    for (const b of [chgBtn, cancelBtn, resumeBtn]) {
+      if (tip) b.title = tip;
+      else b.removeAttribute("title");
+    }
+    chgBtn.className = "btn " + (legacy ? "ghost" : "pri");
+    resumeBtn.className = "btn " + (legacy ? "ghost" : "pri");
+    migrateBtn.hidden = !legacy || !actions.onMigrate;
+    migBanner.hidden = !legacy;
+    migBanner.querySelector("button").hidden = !actions.onMigrate;
+    // The legacy banner says why the run is stopped; the paused one would
+    // only repeat the storage message.
+    const msg = legacy ? "" : run.status === "needs-owner" ? "Paused for you: " + (run.owner_reason || "the round cap was reached") : run.error ? run.error : "";
     banner.textContent = msg;
     banner.hidden = !msg;
     banner.className = "banner" + (run.status === "failed" ? " bad" : "");
@@ -965,7 +1001,8 @@ export function createRunView(actions) {
     const busy = !!ctx.liveReview;
     const btns = h("div", { class: "ovl" });
     if (!adj) {
-      const b = h("button", { class: "chip", type: "button", testid: "sb-adjust", disabled: busy, title: busy ? "A review is batching or running: record a change instead" : null }, "Adjust pane boxes");
+      const legacy = !!ctx.run.needs_migration;
+      const b = h("button", { class: "chip", type: "button", testid: "sb-adjust", disabled: busy || legacy, title: legacy ? LEGACY_TIP : busy ? "A review is batching or running: record a change instead" : null }, "Adjust pane boxes");
       b.addEventListener("click", () => {
         ui.adjust = { boxes: new Map(), saving: false, error: "" };
         ui.follow = false;
@@ -1346,6 +1383,22 @@ export function createRunView(actions) {
     );
   }
 
+  // ── Migrate (old storage layout) ───────────────────────────────────────────────
+  function openMigrate() {
+    if (!data || !actions.onMigrate) return;
+    const run = data.run;
+    const close = () => overlay.replaceChildren();
+    overlay.replaceChildren(
+      migrateDialog({
+        run,
+        migrate: (body) => actions.onMigrate(run.id, body),
+        loadReport: (part) => actions.onMigrateReport(run.id, part),
+        onClose: close,
+        onDone: () => actions.onMigrated && actions.onMigrated(run.id),
+      }),
+    );
+  }
+
   // ── scroll keeping ─────────────────────────────────────────────────────────
   function keepScroll(root) {
     const out = {};
@@ -1425,6 +1478,7 @@ export function createRunView(actions) {
       render();
     },
     redraw: render,
+    openMigrate,
   };
   window.addEventListener("resize", () => {
     if (data) render();

@@ -22,11 +22,14 @@ import { createRunView } from "./run.js";
 import { createImages } from "./images.js";
 import { newRunForm } from "./forms.js";
 import { RESUME_CSS, resumeDialog } from "./resume.js";
+import { MIGRATE_CSS } from "./migrate.js";
 
 const P = "/api/plugin-ui/storyboarding";
 const LIVE_POLL_MS = 5000;
 const IDLE_POLL_MS = 30000;
 const RETRY_MS = 1000;
+// One migration step takes up to ~8 s on the plugin side.
+const MIGRATE_TIMEOUT_MS = 30000;
 const THROTTLE_MS = 300;
 // `?sb_events=off` ignores `plugin-data` events, so the poll fallback can be
 // checked in a real browser as if the event stream were blocked.
@@ -83,7 +86,11 @@ function api(method, path, body, timeoutMs) {
         // non-JSON error body; fall through to the status check
       }
       if (m.status >= 200 && m.status < 300) resolve(data || {});
-      else reject(new Error((data && data.error) || "request failed (HTTP " + m.status + ")"));
+      else {
+        const err = new Error((data && data.error) || "request failed (HTTP " + m.status + ")");
+        err.status = m.status;
+        reject(err);
+      }
     });
     parent.postMessage(
       { type: "plugin-ui-fetch", requestId, method, path, body: body === undefined ? undefined : JSON.stringify(body) },
@@ -115,7 +122,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -310,6 +317,11 @@ function runActions() {
       await api("POST", P + "/panes", { id, boxes });
       throttle.trigger();
     },
+    // The storage migration (migrate.js): one dry run or step per call, and
+    // the report's full lists part by part. Owner only (401 otherwise).
+    onMigrate: (rid, b) => api("POST", P + "/migrate", { id: rid, ...b }, MIGRATE_TIMEOUT_MS),
+    onMigrateReport: (rid, part) => api("GET", P + "/migrate-report?id=" + encodeURIComponent(rid) + "&part=" + encodeURIComponent(part), undefined, MIGRATE_TIMEOUT_MS),
+    onMigrated: () => throttle.trigger(),
   };
 }
 

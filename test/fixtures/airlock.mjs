@@ -420,6 +420,22 @@ export function airlockRun(at = "change", pick = null) {
     }
     return d;
   }
+  // A run still in the old storage layout (legacy.ts): read-only until the
+  // owner migrates it (page/migrate.js). The preview answers POST migrate
+  // from a small state machine (airlockMigrationReport).
+  if (String(at).startsWith("migrate-")) {
+    const d = airlockRun("change", pick);
+    return {
+      ...d,
+      run: {
+        ...d.run,
+        status: "needs-owner",
+        live: false,
+        owner_reason: "storage: this run uses the old storage layout; the owner must migrate it (dry run first) on the Storyboards page",
+        needs_migration: true,
+      },
+    };
+  }
   // A failed run the owner can resume (resume.ts): the change moment, stopped.
   if (at === "resume") {
     const d = airlockRun("change", pick);
@@ -825,5 +841,110 @@ export function airlockSessions(at = "sessions-live", full = null) {
     full,
     events_source: "core",
     at: new Date().toISOString(),
+  };
+}
+
+// ── storage migration (page/migrate.js) ──────────────────────────────────────
+
+/// A migration report (src/migrate.ts MigrationReport) for the legacy run:
+/// the design's numbers, two ID clashes renamed.
+export function airlockMigrationReport(state = "legacy", extra = {}) {
+  const counts = { entries: 323, findings: 390, sweeps: 56, tickets: 12, channels: 322, proposals: 4, seen: 9 };
+  return {
+    run_id: "sb18",
+    dry_run: state === "legacy",
+    state,
+    counts,
+    after: { ...counts, entries: 325 },
+    references: { resolved: 1055, unresolved: 0 },
+    collisions: [
+      { display_id: "SB-F152", claims: [{ kind: "entry", role: "framing", pane: 41, uid: "u152" }, { kind: "finding", role: "geospatial", pane: 56, finding_id: "F-a1", review_id: "rv1" }] },
+      { display_id: "SB-F216", claims: [{ kind: "entry", role: "framing", pane: 34, uid: "u216" }, { kind: "finding", role: "inventory", pane: 53, finding_id: "F-b2", review_id: "rv1" }] },
+    ],
+    orphans: [],
+    renames: [
+      { old_id: "SB-F152", new_id: "SB-F324", uid: "u324", reason: "collision", finding_ids: ["F-a1"] },
+      { old_id: "SB-F216", new_id: "SB-F325", uid: "u325", reason: "collision", finding_ids: ["F-b2"] },
+    ],
+    ambiguous: [],
+    backup: null,
+    verified: null,
+    error: null,
+    truncated: { collisions: 0, orphans: 0, renames: 0, ambiguous: 0 },
+    report_parts: 1,
+    ...extra,
+  };
+}
+
+/// A stand-in for POST migrate / GET migrate-report: the marker's phases
+/// backup → write → verify → migrated (or restore → rolled_back), 150
+/// operations a step over 1,108 documents. `at` picks where it starts:
+/// `migrate-running` mid-write, `migrate-done` / `migrate-rollback` near the
+/// end of the check (the rollback one finds a mismatch), else no marker.
+export function airlockMigrationStub(at = "migrate-legacy") {
+  const TOTAL = 1108;
+  const STEP = 150;
+  const base = { cursor: 0, total: TOTAL, backed_up: 0, written: 0, checked: 0, restored: 0, calls: 0, error: null };
+  let m = null;
+  if (at === "migrate-running") m = { ...base, state: "write", cursor: 612, backed_up: TOTAL, written: 612, calls: 9 };
+  if (at === "migrate-done" || at === "migrate-rollback") m = { ...base, state: "verify", cursor: 1050, backed_up: TOTAL, written: TOTAL, checked: 1050, calls: 23 };
+  const fail = at === "migrate-rollback";
+  const live = () => !!m && ["backup", "write", "verify", "restore", "discard"].includes(m.state);
+  const progress = () => (m ? { phase: m.state, cursor: m.cursor, total: m.total, backed_up: m.backed_up, written: m.written, checked: m.checked, restored: m.restored, calls: m.calls } : null);
+  const rep = (state, extra) => airlockMigrationReport(state, extra);
+  const adv = (key) => {
+    const k = Math.min(STEP, m.total - m.cursor);
+    m.cursor += k;
+    m[key] += k;
+    return m.cursor >= m.total;
+  };
+  return {
+    calls: [],
+    get needsMigration() {
+      return !m || m.state !== "migrated";
+    },
+    step(body = {}) {
+      this.calls.push(body);
+      if (body.dry_run) return { report: rep(live() ? "migrating" : m && m.state === "migrated" ? "current" : "legacy"), done: true, progress: progress() };
+      if (body.abort) {
+        if (!live()) throw new Error("run sb18 has no migration under way; there is nothing to abort");
+        if (m.state === "backup") Object.assign(m, { state: "discard", cursor: 0, total: m.backed_up, error: "aborted by the owner before the backup was complete; nothing but backup parts had been written" });
+        else if (m.state !== "restore" && m.state !== "discard") Object.assign(m, { state: "restore", cursor: 0, total: TOTAL, error: "aborted by the owner" });
+      } else if (!live()) {
+        if (m && m.state === "migrated") return { report: rep("current", { verified: true }), done: true, progress: progress() };
+        m = { ...base, state: "backup" };
+      }
+      m.calls++;
+      if (m.state === "backup") {
+        if (adv("backed_up")) Object.assign(m, { state: "write", cursor: 0 });
+      } else if (m.state === "write") {
+        if (adv("written")) Object.assign(m, { state: "verify", cursor: 0 });
+      } else if (m.state === "verify") {
+        if (adv("checked")) {
+          if (fail) Object.assign(m, { state: "restore", cursor: 0, error: "finding records: 389 written, 390 planned; SB-F216's sweep answer points at no finding" });
+          else {
+            Object.assign(m, { state: "migrated", cursor: 0, total: 0 });
+            return { report: rep("migrated", { dry_run: false, verified: true, backup: "backup/sb18/2026-12-21T10-00-00-000Z" }), done: true, progress: progress() };
+          }
+        }
+      } else if (m.state === "restore") {
+        if (adv("restored")) {
+          m.state = "rolled_back";
+          return { report: rep("rolled_back", { dry_run: false, verified: false, error: m.error }), done: true, progress: progress() };
+        }
+      } else if (m.state === "discard") {
+        if (adv("restored")) {
+          const error = m.error;
+          m = null;
+          return { report: rep("legacy", { error }), done: true, progress: null };
+        }
+      }
+      return { report: rep("migrating", { dry_run: false }), done: false, progress: progress() };
+    },
+    part(n) {
+      if (Number(n) !== 0) throw new Error("run sb18's migration report has 1 part(s): 0 to 0");
+      const r = airlockMigrationReport();
+      return { part: 0, parts: 1, collisions: r.collisions, orphans: r.orphans, renames: r.renames, ambiguous: r.ambiguous };
+    },
   };
 }

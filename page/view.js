@@ -35,6 +35,7 @@ export function runsList(runs, now, onOpen, onNew, onResume) {
         "button",
         { class: "run", type: "button", "data-run": r.id, testid: "sb-run", onclick: () => onOpen(r.id) },
         h("span", { class: "pill " + runTone(r), text: runStatusLabel(r) }),
+        r.needs_migration ? h("span", { class: "pill warn sm", testid: "sb-run-legacy", title: "Read-only until migrated: open the run to migrate it", text: "old storage" }) : null,
         h("span", { class: "who" }, h("b", { text: r.title }), h("small", { text: runLine(r) })),
         h("span", { class: "when", text: relTime(toMs(r.created_at), now) }),
         icon("chevRight"),
@@ -44,7 +45,7 @@ export function runsList(runs, now, onOpen, onNew, onResume) {
         "div",
         { class: "run-wrap" },
         row,
-        h("button", { class: "btn ghost rsm-btn", type: "button", testid: "sb-run-resume", "aria-label": "Resume run " + r.title, onclick: () => onResume(r) }, "Resume…"),
+        h("button", { class: "btn ghost rsm-btn", type: "button", testid: "sb-run-resume", "aria-label": "Resume run " + r.title, disabled: !!r.needs_migration, title: r.needs_migration ? "Read-only: this run uses the old storage format. Migrate it first." : null, onclick: () => onResume(r) }, "Resume…"),
       );
     }),
   );
