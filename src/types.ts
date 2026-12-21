@@ -398,6 +398,9 @@ export interface Run {
   /// The reference library the run inherited its cast, looks and environment
   /// from (`sbr_start` inherit, library.ts).
   inherited_from?: string | null;
+  /// A repair the owner must make before the run may be resumed (resume.ts
+  /// refuses while it is set). Nothing sets it yet; storage repairs will.
+  repair_required?: { reason: string } | null;
   /// Every time the owner resumed the run (resume.ts), oldest first.
   resumes?: ResumeRecord[];
   created_at: string;

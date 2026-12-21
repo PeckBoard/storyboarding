@@ -32,11 +32,13 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "sbr_thread_get",
   "sbr_geo_checks",
   "sbr_migrate_dry_run",
+  "sbr_audit",
 ]);
 
 /// Tools that write NOTHING at all: not the Sessions feed's call log, not a
-/// storage pause. The migration dry run is the owner's look before migrating.
-export const NO_WRITE_TOOLS: ReadonlySet<string> = new Set(["sbr_migrate_dry_run"]);
+/// storage pause. The migration dry run is the owner's look before migrating;
+/// the audit is the owner's look at what a migration did with one finding.
+export const NO_WRITE_TOOLS: ReadonlySet<string> = new Set(["sbr_migrate_dry_run", "sbr_audit"]);
 
 /// The run a tool call is about: the calling session's run, or a run named
 /// by `run_id` / `id`. Never throws.

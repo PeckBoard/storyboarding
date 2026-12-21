@@ -19,6 +19,7 @@ import { envAnswer, placeShotPlan } from "./env";
 import { type GeoFact } from "./geometry";
 import { geoForReview, geoForRevision } from "./geo";
 import { isLegacyRun } from "./legacy";
+import { failedRoles } from "./resume";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
 import { type Thread, threadsView } from "./threads";
@@ -100,12 +101,22 @@ export interface RunSummary extends Run {
   live: boolean;
   /// The run is still in the old storage layout: read-only until the owner
   /// migrates it (`POST migrate`, dry run first). Its status is shown as
-  /// stored.
   needs_migration: boolean;
+  /// Reviewer roles the watchdog failed in a `reviewing` run's running
+  /// review: such a run can be resumed (resume.ts `failedRoles`).
+  failed_roles: string[];
 }
 
 export function runSummary(run: Run): RunSummary {
-  return { ...run, live: isLive(run), needs_migration: isLegacyRun(run.id) };
+  let failed: string[] = [];
+  if (run.status === "reviewing") {
+    try {
+      failed = failedRoles(run);
+    } catch (_e) {
+      failed = [];
+    }
+  }
+  return { ...run, live: isLive(run), needs_migration: isLegacyRun(run.id), failed_roles: failed };
 }
 
 export function pageState(scope: string | null = null): {

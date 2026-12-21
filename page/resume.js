@@ -12,8 +12,24 @@ import { runStatusLabel, safeModels } from "./util.js";
 export const RESUMABLE = ["needs-owner", "failed", "cancelled"];
 const NOTE_MAX = 2000;
 
+/// Roles the watchdog failed in a reviewing run's running review (the
+/// backend's `failed_roles`).
+export function failedRoles(run) {
+  return run && Array.isArray(run.failed_roles) ? run.failed_roles.filter((r) => typeof r === "string") : [];
+}
+
+/// The backend's rule (resume.ts assertResumable): a stopped run, a
+/// `reviewing` run with a failed role, or a run paused on storage.
 export function isResumable(run) {
-  return !!run && RESUMABLE.includes(run.status);
+  if (!run) return false;
+  if (RESUMABLE.includes(run.status)) return true;
+  if (run.status === "reviewing" && failedRoles(run).length) return true;
+  return !!(run.owner_pause && run.owner_pause.kind === "storage" && run.status === "needs-owner");
+}
+
+function roleList(ids) {
+  const names = ids.map((r) => String(r).replace(/_/g, " "));
+  return names.length <= 1 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
 }
 
 /// Why the run stopped, in one line for the dialog.
@@ -22,6 +38,10 @@ export function stopReason(run) {
   if (run.status === "failed") return run.error || "The run failed.";
   if (run.status === "needs-owner") return run.owner_reason || "The round cap was reached.";
   if (run.status === "cancelled") return run.now || "The run was cancelled.";
+  const failed = failedRoles(run);
+  if (run.status === "reviewing" && failed.length) {
+    return "The watchdog failed the " + roleList(failed) + " reviewer" + (failed.length === 1 ? "" : "s") + "; the review cannot finish until " + (failed.length === 1 ? "it is" : "they are") + " put back to work.";
+  }
   return "";
 }
 
@@ -80,7 +100,7 @@ export function resumeDialog({ run, models, loadModels, onSubmit, onClose }) {
       { class: "pad fgrid one" },
       h(
         "div",
-        { class: "why" + (run.status === "failed" ? "" : " amb"), testid: "sb-resume-reason" },
+        { class: "why" + (run.status === "failed" || failedRoles(run).length ? "" : " amb"), testid: "sb-resume-reason" },
         h("b", { text: runStatusLabel(run) + (run.title ? " · " + run.title : "") }),
         h("span", { text: reason || "No reason recorded." }),
       ),

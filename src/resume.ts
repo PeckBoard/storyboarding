@@ -45,6 +45,32 @@ import { artistNextMessage, artistPending } from "./writeTools";
 import { type FixRound, type FixTicket, fixDeskNudge, listRounds, putRound, startFixDesk, ticketBrief, untriaged } from "./fixdesk";
 import { errMsg } from "./verdict";
 import { storageProblems } from "./migrate";
+import { migrationMarker } from "./legacy";
+import { audit } from "./audit";
+import { getFindings } from "./records";
+
+/// Repair required before a failed role is put back to work: each of its
+/// findings in the current review must be bound to its OWN ledger entry. A
+/// finding left unbound, or bound to another role's entry (the pre-1.8.4
+/// migration bound a `still` finding to whatever entry held its display id),
+/// would make the original reviewer's owed sweep land on the wrong entry.
+export function bindingProblems(run: Run): string[] {
+  const roles = failedRoles(run);
+  if (!roles.length || !run.active_review_id) return [];
+  const out: string[] = [];
+  for (const f of getFindings(run.id, run.active_review_id)) {
+    if (!roles.includes(f.role)) continue;
+    let verdict = "unknown";
+    try {
+      const m = (audit({ run_id: run.id, finding_id: f.id, review_id: run.active_review_id }) as any).mapping;
+      verdict = String(m?.verdict ?? "unknown");
+    } catch (e) {
+      verdict = `unreadable (${errMsg(e)})`;
+    }
+    if (verdict !== "bound_to_own_entry") out.push(`${f.role} finding ${f.id} (pane ${f.pane}) is ${verdict}`);
+  }
+  return out;
+}
 
 /// The statuses a run can be resumed from. `closed` never is: the closing
 /// rules were met.
@@ -204,6 +230,26 @@ export function assertResumable(run: Run): void {
   const storage = storageProblems(run.id);
   if (storage.length) {
     throw new Error(`run ${run.id} cannot be resumed until its storage is sound: ${storage.join("; ")}`);
+  }
+  // A run that went through the migration resumes only once it is verified
+  // (`migrated`); a run created in the new layout has no marker at all.
+  const marker = migrationMarker(run.id);
+  if (marker && marker.state !== "migrated") {
+    throw new Error(
+      `run ${run.id} cannot be resumed: its storage migration is ${String(marker.state)}, not migrated; finish (or re-run) the migration on the Storyboards page first`,
+    );
+  }
+  // A repair the owner must make first (set by storage repairs).
+  const repair = run.repair_required;
+  if (repair && typeof repair === "object") {
+    const why = typeof repair.reason === "string" && repair.reason.trim() ? repair.reason.trim() : "no reason recorded";
+    throw new Error(`run ${run.id} cannot be resumed until a repair is made: ${why}`);
+  }
+  const binding = bindingProblems(run);
+  if (binding.length) {
+    throw new Error(
+      `run ${run.id} cannot be resumed until a repair is made: ${binding.slice(0, 5).join("; ")}${binding.length > 5 ? ` (+${binding.length - 5} more)` : ""}. Run the audit (sbr_audit) and the owner's restore action first.`,
+    );
   }
   try {
     requireFolder(run.folder_id);

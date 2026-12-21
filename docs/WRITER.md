@@ -958,10 +958,41 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   or rolled-back run; a missing run is `run <id> not found; call sbr_list for
   run ids`. There is no MCP tool that migrates: the real migration is the
   owner's `POST migrate` on the page.
+  **`sbr_audit({ run_id, finding_id?, display_id?, uid?, role?, review_id? })`**
+  (MCP tool, audit.ts) shows exactly what the migration did with one finding
+  (`finding_id`) or one ledger entry (`display_id` or `uid`: the entry plus
+  every finding bound to it or carrying its label). Refused to every run
+  session; in `READ_ONLY_TOOLS` and `NO_WRITE_TOOLS` like the dry run:
+  STRICTLY READ-ONLY (raw reads only, no tick, no intent repair, no feed
+  record). It answers `{ run_id, current, backup, mapping, role, cut }`:
+  `current` holds the raw finding record(s) with their findings index rows,
+  the ledger entry they point at (uid, id, aliases, role, pane, status,
+  originator, provenance; `null` when unbound), the ledger index rows naming
+  them, the sweep items whose origin is the finding (answered panes with
+  `same` and `linked`, owed panes, `ledger_uid`) and the room channel(s);
+  `backup` holds the same read from the migration's backup documents (old
+  findings, ledger with `next`, sweep and room documents), raw, or
+  `{ present: false, note }` when there is no backup; `mapping` is the verdict
+  — `bound_to_own_entry` (its entry has the same role and pane),
+  `bound_to_other_role_entry` (its uid is another role's or pane's entry),
+  `unbound` (no entry), `orphan_label_only` (a display id the ledger gives to
+  someone else, and no uid) — with `display_id_owner`, `alias` and
+  `alias_owner` (who owns the id it carried before a rename) and a
+  plain-language `explanation`; `role` is the role's state in the review
+  (default the run's active review): state, session, panes done and total,
+  findings, owed sweep panes, the last refused `sbr_report` (from the Sessions
+  feed), and `failed_reason` / `failed_at` for a failed role. Lists are capped
+  (20 findings, sweeps and index rows; 120 sweep panes) and the answer stays
+  under 150 KB; `cut` names what was left out.
 - **Resume.** A `reviewing` run with a failed role can be resumed (the role
-  goes back to work in its original session). A run in the old layout is
+  goes back to work in its original session); the page shows Resume for it
+  too (the run summary's `failed_roles`) and the dialog names the failed
+  roles. A run in the old layout is
   refused until the owner has migrated it; every resume finishes any
-  half-done write first and is refused with the reason if that fails.
+  half-done write first and is refused with the reason if that fails. A run
+  with a `migration/<run>` marker resumes only once it is `migrated`, and a
+  run with `repair_required: { reason }` set is refused with that reason
+  until it is cleared.
 
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`

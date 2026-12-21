@@ -451,6 +451,21 @@ export function airlockRun(at = "change", pick = null) {
       },
     };
   }
+  // Round 1 still reviewing, but the watchdog failed the anatomy reviewer:
+  // the run can be resumed (resume.ts failedRoles) though it is not stopped.
+  if (at === "resume-failed-role") {
+    const d = airlockRun("running", pick);
+    const why = "ended 3 turns in a row without progress";
+    for (const rv of d.reviews) {
+      for (const s of rv.sessions || []) {
+        if (s.role !== "anatomy") continue;
+        s.status = "failed";
+        s.current_pane = null;
+        s.activity = "Failed: " + why;
+      }
+    }
+    return { ...d, run: { ...d.run, status: "reviewing", live: true, failed_roles: ["anatomy"], now: "Anatomy failed in Round 1: " + why } };
+  }
   if (String(at).startsWith("write-")) return writeRun(at, pick);
   const all = [...Array(N)].map((_, i) => i);
   const t0 = "2026-12-12T10:00:00.000Z";

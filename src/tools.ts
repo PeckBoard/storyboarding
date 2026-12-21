@@ -1,5 +1,5 @@
 // Run-control MCP tools (PLAN.md, MCP Tools): `sbr_start`, `sbr_list`,
-// `sbr_get`, `sbr_cancel`, `sbr_migrate_dry_run`. Any Peckboard session may
+// `sbr_get`, `sbr_cancel`, `sbr_migrate_dry_run`, `sbr_audit`. Any Peckboard session may
 // call them EXCEPT a session of a run (orchestrator, reviewer, environment
 // builder): a run session has a `session_index` entry and is refused, so runs
 // never recurse.
@@ -9,6 +9,7 @@
 // report through are in `sessionTools.ts`.
 // card 2.
 
+import { audit } from "./audit";
 import { migrateDryRun } from "./migrate";
 import { cancelRun, requireRun, startRun } from "./runs";
 import { runDetail, runSummary } from "./state";
@@ -204,6 +205,20 @@ export function toolMigrateDryRun(args: any, context: any): unknown {
   }
 }
 
+// ── sbr_audit ─────────────────────────────────────────────────────────────────
+
+/// What the storage migration did with one finding (or one ledger entry):
+/// the current records, the backup's old ones, a verdict and the role's
+/// state. STRICTLY READ-ONLY, like the dry run (lib.ts NO_WRITE_TOOLS).
+export function toolAudit(args: any, context: any): unknown {
+  refuseRunSession(context, "audit a run");
+  const a = argsOf(args, ["run_id", "finding_id", "display_id", "uid", "role", "review_id"]);
+  for (const k of ["run_id", "finding_id", "display_id", "uid", "role", "review_id"]) {
+    if (a[k] !== undefined && a[k] !== null && typeof a[k] !== "string") throw new Error(`${k} must be a string`);
+  }
+  return audit(a as any);
+}
+
 // ── Registry and schemas ────────────────────────────────────────────────────
 
 export const RUN_TOOLS: Record<string, (args: any, context: any) => unknown> = {
@@ -212,6 +227,7 @@ export const RUN_TOOLS: Record<string, (args: any, context: any) => unknown> = {
   sbr_get: toolGet,
   sbr_cancel: toolCancel,
   sbr_migrate_dry_run: toolMigrateDryRun,
+  sbr_audit: toolAudit,
 };
 
 const NOT_RUN_SESSIONS =
@@ -397,6 +413,31 @@ export const RUN_TOOL_SCHEMAS = [
           minimum: 0,
           description: "Optional: return part n (0 to report_parts - 1) of the report's full lists.",
         },
+      },
+      required: ["run_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_audit",
+    description:
+      "Audit what the storage migration did with one finding or one ledger entry. Give finding_id, or " +
+      "display_id or uid (then every finding bound to that entry is listed). Answers { current, backup, " +
+      "mapping, role }: the raw finding records, the ledger entry and index rows they point at, their " +
+      "sweep items and room channel; the same read from the migration's backup; a verdict " +
+      "(bound_to_own_entry, bound_to_other_role_entry, unbound, orphan_label_only) with the display id's " +
+      "real owner; and the role's state in the review (default the run's active review). Lists are " +
+      "capped (cut says what was left out). Strictly read-only: it writes nothing." +
+      NOT_RUN_SESSIONS,
+    input_schema: {
+      type: "object",
+      properties: {
+        run_id: { type: "string", description: "Run id from sbr_list." },
+        finding_id: { type: "string", description: "A finding id (fd…)." },
+        display_id: { type: "string", description: "A ledger display id (SB-Fnnn) or an alias." },
+        uid: { type: "string", description: "A ledger entry uid (le_…)." },
+        role: { type: "string", description: "Optional: the reviewer role for the role section (default the finding's role)." },
+        review_id: { type: "string", description: "Optional: the review for the role section (default the run's active review)." },
       },
       required: ["run_id"],
       additionalProperties: false,

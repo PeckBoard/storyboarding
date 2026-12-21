@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -229,6 +229,43 @@
             "type": "integer",
             "minimum": 0,
             "description": "Optional: return part n (0 to report_parts - 1) of the report's full lists."
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_audit",
+      "description": "Audit what the storage migration did with one finding or one ledger entry. Give finding_id, or display_id or uid (then every finding bound to that entry is listed). Answers { current, backup, mapping, role }: the raw finding records, the ledger entry and index rows they point at, their sweep items and room channel; the same read from the migration's backup; a verdict (bound_to_own_entry, bound_to_other_role_entry, unbound, orphan_label_only) with the display id's real owner; and the role's state in the review (default the run's active review). Lists are capped (cut says what was left out). Strictly read-only: it writes nothing. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Run id from sbr_list."
+          },
+          "finding_id": {
+            "type": "string",
+            "description": "A finding id (fd…)."
+          },
+          "display_id": {
+            "type": "string",
+            "description": "A ledger display id (SB-Fnnn) or an alias."
+          },
+          "uid": {
+            "type": "string",
+            "description": "A ledger entry uid (le_…)."
+          },
+          "role": {
+            "type": "string",
+            "description": "Optional: the reviewer role for the role section (default the finding's role)."
+          },
+          "review_id": {
+            "type": "string",
+            "description": "Optional: the review for the role section (default the run's active review)."
           }
         },
         "required": [

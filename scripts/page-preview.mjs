@@ -7,7 +7,7 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|resume|write-plan|write-drawing|write-review|migrate-legacy|migrate-running|migrate-done|migrate-rollback`
+// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|resume|resume-failed-role|write-plan|write-drawing|write-review|migrate-legacy|migrate-running|migrate-done|migrate-rollback`
 // (`migrate-*`: a run in the old storage layout, read-only, with POST migrate
 // answered by a stepping stand-in (airlockMigrationStub), one step every
 // `step_ms` ms (default 400; 1500 for migrate-running): `migrate-legacy` has
@@ -17,7 +17,9 @@
 // (`sessions-live` / `sessions-blocked`: the Sessions tab with the change
 // review working, or paused for a usage limit with blocked sessions; the host
 // page counts the tab's polls in `window.sessionPolls`)
-// (`resume`: the change moment as a failed run, for the Resume run dialog)
+// (`resume`: the change moment as a failed run, for the Resume run dialog;
+// `resume-failed-role`: round 1 still reviewing with the anatomy reviewer
+// failed by the watchdog, which the owner can also resume)
 // (`fix`: the change moment with a fix desk proposal on S4-07; `threads`: the
 // change moment with three issue threads, one waiting for the owner; `room*`:
 // the run chat room with SB-F010 open, pending its originator's agreement,
