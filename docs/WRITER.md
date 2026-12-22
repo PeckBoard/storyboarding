@@ -1005,7 +1005,7 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
 - **Restoring a missing origin (1.8.4).** `POST
   /api/plugin-ui/storyboarding/restore-origin` `{ id, finding_id, dry_run?,
   box?, evidence?, source? }` (restore.ts; owner only, 401 for a session or a
-  request without the signed-in user; no page button yet). It repairs a
+  request without the signed-in user; the run page's Restore finding…). It repairs a
   finding whose write failed while the sweep it opened was stored. `dry_run`
   defaults to `true` and writes nothing. The sweep item(s) naming
   `finding_id` (all reviews; they must agree on role and origin) give the
@@ -1038,8 +1038,18 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   Refused (nothing written) when the finding already has a record, no sweep
   item names it, the role has no session in that review, or an argument is
   invalid. Applying again once restored answers `{ applied: false,
+  already_restored: true }` and writes nothing, after checking that the
+  finding and its sweep are bound right. The verification reads only the
+  restored finding's records (never the migration's backup), so its cost does
+  not grow with the run (about 20 store reads); an apply first finishes a
+  write an earlier cut-off one left. When core gives up on the plugin (HTTP
+  5xx `plugin did not produce a response`: busy, or past its time limit) the
+  page tries a dry run again up to 3 times. After a cut-off apply (5xx, or no
+  answer within the page's 130 s) it re-reads the run, which finishes a
+  half-done write, then asks with a dry run whether the finding was
+  restored; it never claims that nothing changed. A rollback is one intent
+  too, so a kill at any write is completed by the next GET run or apply.
 
-  already_restored: true }` and writes nothing.
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`
 (Look Timeline) and `run.looks_rev`, `run.inherited_from`; `threads: Thread[]`

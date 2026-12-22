@@ -31,6 +31,9 @@ const IDLE_POLL_MS = 30000;
 const RETRY_MS = 1000;
 // One migration step takes up to ~8 s on the plugin side.
 const MIGRATE_TIMEOUT_MS = 30000;
+// A restore waits out the longest default plugin call (core: 120 s), so the
+// page never gives up on one that is still running.
+const RESTORE_TIMEOUT_MS = 130000;
 const THROTTLE_MS = 300;
 // `?sb_events=off` ignores `plugin-data` events, so the poll fallback can be
 // checked in a real browser as if the event stream were blocked.
@@ -325,13 +328,30 @@ function runActions() {
     onMigrated: () => throttle.trigger(),
     // Restore a missing origin finding (restore.js): a dry run, then apply.
     // Owner only (401 otherwise). Done reloads the run.
-    onRestore: (rid, b) => api("POST", P + "/restore-origin", { id: rid, ...b }, MIGRATE_TIMEOUT_MS),
+    // The page does not poll meanwhile: GET run is the heaviest call, and it
+    // would take the plugin's time from the restore.
+    onRestore: async (rid, b) => {
+      restoring++;
+      try {
+        return await api("POST", P + "/restore-origin", { id: rid, ...b }, RESTORE_TIMEOUT_MS);
+      } finally {
+        restoring--;
+      }
+    },
+    onReread: (rid) => api("GET", P + "/run?id=" + encodeURIComponent(rid), undefined, MIGRATE_TIMEOUT_MS),
     onRestored: () => throttle.trigger(),
   };
 }
 
+/// Restore calls under way (see onRestore).
+let restoring = 0;
+
 async function refresh() {
   clearTimeout(pollTimer);
+  if (restoring) {
+    pollTimer = setTimeout(() => throttle.trigger(), RETRY_MS);
+    return;
+  }
   const my = route;
   let next = IDLE_POLL_MS;
   try {

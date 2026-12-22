@@ -43,7 +43,7 @@ function runView(at: string, stub?: any) {
   return { v, el: v.el as HTMLElement, restored, calls };
 }
 
-function dialog(call: (b: any) => any, item = airlockRepair()) {
+function dialog(call: (b: any) => any, item = airlockRepair(), reread?: () => Promise<void>) {
   const closed: number[] = [];
   const done: number[] = [];
   const wrap = restoreDialog({
@@ -52,6 +52,8 @@ function dialog(call: (b: any) => any, item = airlockRepair()) {
     restore: async (b: any) => call(b),
     onClose: () => closed.push(1),
     onDone: () => done.push(1),
+    reread,
+    retryMs: 0,
   });
   document.body.replaceChildren(wrap);
   return { wrap: wrap as any, closed, done };
@@ -241,6 +243,102 @@ describe("Restore dialog", () => {
     expect(q(wrap, "sb-restore-already").textContent).toBe("✓Already restored as SB-F326 — nothing to do");
     expect(q(wrap, "sb-restore-apply")).toBeNull();
     expect(q(wrap, "sb-restore-done")).not.toBeNull();
+  });
+
+  // 1.8.5 on a busy instance: core answered HTTP 500 and the dialog gave up.
+  const cut = (status = 500, message = "plugin did not produce a response") => Object.assign(new Error(message), { status });
+
+  it("tries a cut-off dry run again by itself, then opens as usual", async () => {
+    const stub = airlockRestoreStub();
+    let n = 0;
+    const { wrap } = dialog((b) => {
+      if (++n < 3) throw cut();
+      return stub.call(b);
+    });
+    await wrap.ready;
+    expect(n).toBe(3);
+    expect(q(wrap, "sb-restore-title").textContent).toBe("Restore missing finding — dry run");
+  });
+
+  it("shows the server's full text and status once the tries are used up; a refusal is not tried again", async () => {
+    let n = 0;
+    const { wrap } = dialog(() => {
+      n++;
+      throw cut();
+    });
+    await wrap.ready;
+    expect(n).toBe(3);
+    expect(q(wrap, "sb-restore-error").textContent).toBe("plugin did not produce a response (HTTP 500)");
+    expect(q(wrap, "sb-restore-error-note").textContent).toBe("The plugin was busy or ran out of time. Nothing was changed: a dry run writes nothing.");
+    expect(q(wrap, "sb-restore-retry")).not.toBeNull();
+
+    let m = 0;
+    const refused = dialog(() => {
+      m++;
+      throw cut(400, "role anatomy has no session");
+    });
+    await refused.wrap.ready;
+    expect(m).toBe(1);
+    expect(q(refused.wrap, "sb-restore-error").textContent).toBe("role anatomy has no session (HTTP 400)");
+  });
+
+  it("asks after a cut-off apply whether the finding was restored: done, not yet, or unknown", async () => {
+    const run = async (check: () => any, error: () => Error = cut) => {
+      const stub = airlockRestoreStub();
+      let applied = false;
+      const { wrap } = dialog((b) => {
+        if (!b.dry_run) {
+          applied = true;
+          throw error();
+        }
+        return applied ? check() : stub.call(b);
+      });
+      await wrap.ready;
+      type(q(wrap, "sb-restore-box"), "0.58, 0.34, 0.07, 0.14");
+      type(q(wrap, "sb-restore-source"), "session ba6b069a");
+      q(wrap, "sb-restore-apply").click();
+      await wrap.idle();
+      return wrap;
+    };
+    const done = await run(() => ({ already_restored: true, display_id: "SB-F326" }));
+    expect(q(done, "sb-restore-already").textContent).toContain("SB-F326");
+    const not = await run(() => ({ dry_run: true }));
+    expect(q(not, "sb-restore-error-note").textContent).toContain("Checked: the finding is not restored yet.");
+    // The page's own timer (what the owner saw on 1.8.5): the same check, and
+    // never a claim that nothing was changed.
+    const late = await run(() => ({ dry_run: true }), () => Object.assign(new Error("Peckboard did not answer; retrying…"), { timeout: true }));
+    expect(q(late, "sb-restore-error").textContent).toBe("No answer from Peckboard in time.");
+    expect(q(late, "sb-restore-error-note").textContent).toContain("may still be running");
+    expect(q(late, "sb-restore-error-note").textContent).not.toContain("Nothing was changed");
+    const lateDone = await run(() => ({ already_restored: true, display_id: "SB-F326" }), () => Object.assign(new Error("x"), { timeout: true }));
+    expect(q(lateDone, "sb-restore-already").textContent).toContain("SB-F326");
+    const unknown = await run(() => {
+      throw cut();
+    });
+    expect(q(unknown, "sb-restore-error-note").textContent).toContain("It is not known whether the finding was restored");
+  });
+
+  it("re-reads the run after a cut-off apply, before it asks (that finishes a half-done write)", async () => {
+    const stub = airlockRestoreStub();
+    const order: string[] = [];
+    const { wrap } = dialog(
+      (b) => {
+        order.push(b.dry_run ? "dry" : "apply");
+        if (!b.dry_run) throw cut();
+        if (!order.includes("apply")) return stub.call(b);
+        if (!order.includes("reread")) throw cut(400, "finding already has a finding record");
+        return { already_restored: true, display_id: "SB-F326" };
+      },
+      undefined,
+      async () => void order.push("reread"),
+    );
+    await wrap.ready;
+    type(q(wrap, "sb-restore-box"), "0.58, 0.34, 0.07, 0.14");
+    type(q(wrap, "sb-restore-source"), "session ba6b069a");
+    q(wrap, "sb-restore-apply").click();
+    await wrap.idle();
+    expect(order).toEqual(["dry", "apply", "reread", "dry"]);
+    expect(q(wrap, "sb-restore-already").textContent).toContain("SB-F326");
   });
 
   it("answers a 401 with Owner only and no Try again", async () => {

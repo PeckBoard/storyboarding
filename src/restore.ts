@@ -38,6 +38,7 @@ import {
   LAYOUT,
   type Op,
   INTENT,
+  commitOrdered,
   commitWrites,
   findingKey,
   findingOps,
@@ -48,13 +49,12 @@ import {
   ledgerNext,
   ledgerRows,
   pendingIntents,
-  rdel,
   readShards,
+  repairIntents,
   readSweepItems,
   resolveUid,
   rget,
   rput,
-  rputRaw,
   shardKey,
   shortHash,
   sweepItemOps,
@@ -353,13 +353,18 @@ function backUp(p: Planned, stamp: string): { present: { c: string; k: string }[
 }
 
 /// Put every backed-up document back byte for byte, remove every document
-/// that did not exist, and drop the restore's intent if one is left.
+/// that did not exist, and drop the restore's intent if one is left. Done as
+/// ONE intent of its own, so a rollback cut off part-way is finished by
+/// `repairIntents` (which runs a leftover forward intent first, by key order,
+/// then this one), never left half-done.
 function rollBack(p: Planned, stamp: string, saved: { present: { c: string; k: string }[]; absent: { c: string; k: string }[] }): void {
+  const ops: Op[] = [];
   for (const it of pendingIntents(p.run.id)) {
-    if (isObj(it.value) && it.value.label === intentLabel(p.fid)) rdel(INTENT, it.key);
+    if (isObj(it.value) && it.value.label === intentLabel(p.fid)) ops.push({ op: "del", c: INTENT, k: it.key });
   }
-  for (const d of saved.present) rputRaw(d.c, d.k, readBackupDoc(p.run.id, stamp, d.c, d.k));
-  for (const d of saved.absent) if (rget(d.c, d.k) !== null) rdel(d.c, d.k);
+  for (const d of saved.present) ops.push({ op: "put", c: d.c, k: d.k, d: readBackupDoc(p.run.id, stamp, d.c, d.k) });
+  for (const d of saved.absent) ops.push({ op: "del", c: d.c, k: d.k });
+  commitOrdered(p.run.id, `restore-origin rollback ${p.fid}`, ops);
 }
 
 function intentLabel(fid: string): string {
@@ -373,6 +378,8 @@ interface Before {
   ownerRow: string | null;
   boundTo: Map<string, string | null>;
   entries: number;
+  /// The restored entry's index row was already there (an attempt cut short).
+  hadRow: boolean;
   findings: number;
   sweeps: Map<string, string>;
 }
@@ -396,9 +403,21 @@ function snapshot(p: Planned): Before {
     ownerRow: rowJson(runId, ownerUid),
     boundTo,
     entries: ledgerRows(runId).length,
+    hadRow: rowJson(runId, p.uid) !== null,
     findings: findingRows(runId, p.review_id).length,
     sweeps: new Map(p.origins.map((o) => [`${o.review_id}/${o.item.finding_id}`, JSON.stringify({ a: o.item.answers, l: o.item.left, r: o.item.right })])),
   };
+}
+
+/// The finding audits as bound to its own entry (the current records alone).
+function boundProblems(runId: string, fid: string, reviewId: string): string[] {
+  let verdict = "unknown";
+  try {
+    verdict = String((audit({ run_id: runId, finding_id: fid, review_id: reviewId }, { backup: false }) as any).mapping?.verdict ?? "unknown");
+  } catch (e) {
+    verdict = `unreadable (${e instanceof Error ? e.message : String(e)})`;
+  }
+  return verdict === "bound_to_own_entry" ? [] : [`the restored finding audits as ${verdict}`];
 }
 
 function verify(p: Planned, before: Before): string[] {
@@ -413,13 +432,7 @@ function verify(p: Planned, before: Before): string[] {
   for (const [u, json] of before.boundTo) {
     if (JSON.stringify(rget("ledger", ledgerEntryKey(runId, u))) !== json) out.push(`entry ${u} the sweep was bound to changed`);
   }
-  let verdict = "unknown";
-  try {
-    verdict = String((audit({ run_id: runId, finding_id: p.fid, review_id: p.review_id }) as any).mapping?.verdict ?? "unknown");
-  } catch (e) {
-    verdict = `unreadable (${e instanceof Error ? e.message : String(e)})`;
-  }
-  if (verdict !== "bound_to_own_entry") out.push(`the restored finding audits as ${verdict}`);
+  out.push(...boundProblems(runId, p.fid, p.review_id));
   for (const o of p.origins) {
     const cur = readSweepItems(runId, o.review_id).items.find((i: any) => i?.finding_id === p.fid);
     if (!cur) {
@@ -432,11 +445,12 @@ function verify(p: Planned, before: Before): string[] {
     }
   }
   const entries = ledgerRows(runId).length;
-  if (entries !== before.entries + 1) out.push(`the ledger holds ${entries} entries, expected ${before.entries + 1}`);
+  const want = before.entries + (before.hadRow ? 0 : 1);
+  if (entries !== want) out.push(`the ledger holds ${entries} entries, expected ${want}`);
   const findings = findingRows(runId, p.review_id).length;
   if (findings !== before.findings + 1) out.push(`the review holds ${findings} findings, expected ${before.findings + 1}`);
   for (const rv of new Set(p.origins.map((o) => o.review_id))) {
-    for (const problem of sweepBindingProblems(runId, rv)) if (problem.includes(`finding ${p.fid} `)) out.push(`resume guard: ${problem}`);
+    for (const problem of sweepBindingProblems(runId, rv, p.fid)) out.push(`resume guard: ${problem}`);
   }
   return out;
 }
@@ -488,12 +502,21 @@ export function restoreOriginRoute(body: any, by: string): Record<string, unknow
   const evidence = optString(a, "evidence", LIMITS.evidence);
   const source = optString(a, "source", RESTORE_SOURCE_MAX);
 
+  // An earlier apply cut short between its writes (the call's time ran out)
+  // left its intent: finish it before looking, never on a dry run.
+  if (!dryRun) repairIntents(run.id);
+
   const origins = originsOf(run, fid);
   const record = rget("findings", findingKey(run.id, fid));
   const indexedIn = (run.review_ids ?? []).filter((rv) => findingRows(run.id, rv).some((r) => r.fid === fid));
   if (isObj(record) || indexedIn.length) {
     const restored = isObj(record) && isObj(record.provenance) && record.provenance.kind === "restored";
     if (restored && origins.every((o) => o.item.ledger_uid === record.ledger_uid)) {
+      // The call that wrote it may have ended before its own checks: say it is
+      // restored only when it is bound right.
+      const wrong = boundProblems(run.id, fid, String(record.review_id || indexedIn[0] || ""));
+      for (const rv of new Set(origins.map((o) => o.review_id))) wrong.push(...sweepBindingProblems(run.id, rv, fid));
+      if (wrong.length) throw new Error(`finding ${fid} was restored as ${record.ledger_id}, but its records are not sound: ${wrong.join("; ")}`);
       return {
         run_id: run.id,
         finding_id: fid,

@@ -1411,6 +1411,7 @@ export function createRunView(actions) {
         run,
         item,
         restore: (body) => actions.onRestore(run.id, { finding_id: item.finding_id, ...body }),
+        reread: actions.onReread ? () => actions.onReread(run.id) : undefined,
         onClose: close,
         onDone: () => {
           close();

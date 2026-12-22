@@ -369,7 +369,12 @@ function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
-export function audit(a: AuditArgs): Record<string, unknown> {
+/// `backup: false` leaves the migration's backup documents unread, for a
+/// caller that only wants the verdict of a recorded finding (it comes from the
+/// current records alone): the backup is many large parts.
+export function audit(a: AuditArgs, opts: { backup?: boolean } = {}): Record<string, unknown> {
+  const backupView = (id: string): BackupView =>
+    opts.backup === false ? { present: false, note: "the backup was not read", marker_state: null, read: () => null } : backupOf(id);
   const runId = str(a.run_id);
   if (!runId) throw new Error("run_id is required; call sbr_list for run ids");
   const run = getRun(runId);
@@ -402,7 +407,7 @@ export function audit(a: AuditArgs): Record<string, unknown> {
     if (one) located = [one];
     else {
       missing = sweepsNaming(reviews, fid, (rv) => readSweepItems(runId, rv).items);
-      const Bm = backupOf(runId);
+      const Bm = backupView(runId);
       if (Bm.present) missingBackup = sweepsNaming(reviews, fid, (rv) => {
         const sw = Bm.read("sweep", `${runId}:${rv}`);
         return isObj(sw) && Array.isArray(sw.items) ? sw.items : [];
@@ -478,7 +483,7 @@ export function audit(a: AuditArgs): Record<string, unknown> {
   };
 
   // Backup.
-  const B = backupOf(runId);
+  const B = backupView(runId);
   let backup: Record<string, unknown>;
   if (!B.present) {
     backup = { present: false, note: B.note, marker_state: B.marker_state ?? null };

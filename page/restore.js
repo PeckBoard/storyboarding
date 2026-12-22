@@ -10,7 +10,12 @@
 //      the source (required) and the evidence (optional);
 //   2. Restore applies (`dry_run: false`, with box, evidence and source) and
 //      shows the backend's checks; Done reloads the run.
-// An error offers Try again (a fresh dry run, the inputs kept); a 401 is
+// A call the plugin had no time for (HTTP 5xx, or no answer) is not an answer
+// about the finding: a dry run is tried again by itself, and a cut-off apply
+// is followed by a dry run that says whether it was restored after all.
+// An error shows the server's full text and HTTP status, says what is known
+// about the stored state, and offers Try again (a fresh dry run, the inputs
+// kept); a 401 is
 // "Owner only"; `already_restored` goes straight to done.
 // All report strings go in with textContent.
 
@@ -151,21 +156,33 @@ export function parseBox(text) {
   return { box: v, error: null };
 }
 
+/// A dry run is tried this many times when the plugin was busy or cut off.
+export const DRY_TRIES = 3;
+/// Core gave up on the plugin (HTTP 5xx: busy, or past its time limit), or
+/// nothing answered: the call says nothing about the finding itself.
+const cutOff = (e) => !!(e && (e.timeout || Number(e.status) >= 500));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 /// The dialog, inside its scrim.
 ///   run              the run (`id`, `title`)
 ///   item             the repair (`finding_id`, `role`, `pane`, `pane_label`, `label`, `label_owner`, `owed`)
 ///   restore(body)    POST restore-origin with `{id, finding_id, ...body}`; resolves the answer
 ///   onClose()        closes the dialog
 ///   onDone()         Done after a restore (reload the run, close)
+///   reread()         re-reads the run (GET run, which also finishes a write
+///                    that was cut off part-way); used after a cut-off apply
+///   retryMs          the wait before a busy dry run is tried again
 /// Returns the scrim; `wrap.ready` resolves once the dry run is drawn,
 /// `wrap.idle()` once an apply under way has finished.
-export function restoreDialog({ run, item, restore, onClose, onDone }) {
+export function restoreDialog({ run, item, restore, onClose, onDone, reread, retryMs = 2000 }) {
   const st = {
     view: "loading", // loading | dry | applying | done | error
     dry: null,
     done: null,
     error: null,
     errorOwner: false,
+    errorNote: "",
+    attempt: 1,
     closed: false,
   };
   let applying = null;
@@ -204,10 +221,46 @@ export function restoreDialog({ run, item, restore, onClose, onDone }) {
   boxIn.addEventListener("input", valid);
   srcIn.addEventListener("input", valid);
 
-  function fail(e) {
+  /// `note`: what is known about the stored state after the error.
+  function fail(e, note) {
     st.view = "error";
     st.errorOwner = !!(e && e.status === 401);
-    st.error = String((e && e.message) || e);
+    const text = String((e && e.message) || e);
+    st.error = e && e.timeout ? "No answer from Peckboard in time." : e && e.status ? `${text} (HTTP ${e.status})` : text;
+    st.errorNote = (cutOff(e) ? "The plugin was busy or ran out of time. " : "") + note;
+    render();
+  }
+
+  /// The dry run, tried again while the plugin is busy (it writes nothing).
+  async function dryRun(onRetry) {
+    for (let n = 1; ; n++) {
+      try {
+        return await restore({ dry_run: true });
+      } catch (e) {
+        if (st.closed || !cutOff(e) || n >= DRY_TRIES) throw e;
+        if (onRetry) onRetry(n + 1);
+        await sleep(retryMs);
+      }
+    }
+  }
+
+  /// After a cut-off apply: re-read the run, then ask whether the finding was
+  /// restored after all. Never claims that nothing was changed.
+  async function settle(e) {
+    let out = null;
+    try {
+      if (reread) await reread();
+    } catch (_e) {
+      // the dry run below still answers, or says it is not known
+    }
+    try {
+      out = await dryRun();
+    } catch (_e) {
+      return fail(e, "It is not known whether the finding was restored: Try again checks first.");
+    }
+    if (!out || !out.already_restored) return fail(e, e.timeout ? "Checked: the finding is not restored yet, but the call may still be running. Wait a minute, then Try again." : "Checked: the finding is not restored yet.");
+    st.done = out;
+    st.view = "done";
     render();
   }
 
@@ -223,7 +276,8 @@ export function restoreDialog({ run, item, restore, onClose, onDone }) {
         st.view = "done";
       } catch (e) {
         if (st.closed) return;
-        fail(e);
+        if (cutOff(e)) await settle(e);
+        else fail(e, "Nothing was changed: a restore that fails its checks puts back everything it touched.");
         return;
       }
       render();
@@ -346,7 +400,7 @@ export function restoreDialog({ run, item, restore, onClose, onDone }) {
         "div",
         { class: "mb" },
         h("div", { class: "why", role: "alert", testid: "sb-restore-error", text: st.errorOwner ? "Only the owner can restore a finding. Sign in to Peckboard as the owner and open this page again." : st.error }),
-        st.errorOwner ? null : h("div", { class: "note", text: "Nothing was changed: a restore that fails its checks puts back everything it touched." }),
+        st.errorOwner ? null : h("div", { class: "note", testid: "sb-restore-error-note", text: st.errorNote }),
       ),
       h(
         "div",
@@ -366,7 +420,7 @@ export function restoreDialog({ run, item, restore, onClose, onDone }) {
   function render() {
     if (st.closed) return;
     let kids;
-    if (st.view === "loading") kids = [header("Restore missing finding — dry run"), h("div", { class: "mb" }, h("div", { class: "note", text: "Reading the sweep record… (nothing is written)" }))];
+    if (st.view === "loading") kids = [header("Restore missing finding — dry run"), h("div", { class: "mb" }, h("div", { class: "note", testid: "sb-restore-loading", text: st.attempt > 1 ? `The plugin is busy; trying again (${st.attempt} of ${DRY_TRIES})… (nothing is written)` : "Reading the sweep record… (nothing is written)" }))];
     else if (st.view === "dry" || st.view === "applying") {
       kids = dryView();
       valid();
@@ -382,12 +436,16 @@ export function restoreDialog({ run, item, restore, onClose, onDone }) {
   /// Open: the dry run (box and source empty).
   async function open() {
     st.view = "loading";
+    st.attempt = 1;
     render();
     let out;
     try {
-      out = await restore({ dry_run: true });
+      out = await dryRun((n) => {
+        st.attempt = n;
+        render();
+      });
     } catch (e) {
-      fail(e);
+      fail(e, "Nothing was changed: a dry run writes nothing.");
       return;
     }
     if (out && out.already_restored) {

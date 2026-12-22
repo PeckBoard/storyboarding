@@ -66,7 +66,7 @@ export function bindingProblems(run: Run): string[] {
     if (!roles.includes(f.role)) continue;
     let verdict = "unknown";
     try {
-      const m = (audit({ run_id: run.id, finding_id: f.id, review_id: run.active_review_id }) as any).mapping;
+      const m = (audit({ run_id: run.id, finding_id: f.id, review_id: run.active_review_id }, { backup: false }) as any).mapping;
       verdict = String(m?.verdict ?? "unknown");
     } catch (e) {
       verdict = `unreadable (${errMsg(e)})`;
@@ -121,8 +121,9 @@ function labelOwner(runId: string, label: string): SweepBindingIssue["label_owne
 /// The sweep items of one review whose origin is broken: the origin finding
 /// has no record (its write failed; restore it with the owner's
 /// `POST restore-origin`), or the item (or its finding) is bound to an entry
-/// that is not the origin's own. Reads only.
-export function sweepBindingIssues(runId: string, reviewId: string): SweepBindingIssue[] {
+/// that is not the origin's own. Reads only. With `onlyFid`, only the items
+/// of that finding (restore.ts: a few reads instead of two per sweep item).
+export function sweepBindingIssues(runId: string, reviewId: string, onlyFid?: string): SweepBindingIssue[] {
   const out: SweepBindingIssue[] = [];
   let items: any[] = [];
   try {
@@ -135,6 +136,7 @@ export function sweepBindingIssues(runId: string, reviewId: string): SweepBindin
   for (const item of items) {
     if (!isObj(item)) continue;
     const fid = String(item.finding_id ?? "");
+    if (onlyFid !== undefined && fid !== onlyFid) continue;
     const label = String(item.ledger_id ?? "");
     const where = `${item.role} sweep of finding ${fid} (origin pane ${item.origin}, label ${label || "none"})`;
     const issue = (kind: SweepBindingIssue["kind"], text: string): SweepBindingIssue => {
@@ -164,8 +166,8 @@ export function sweepBindingIssues(runId: string, reviewId: string): SweepBindin
 }
 
 /// The resume guard's sentences for `sweepBindingIssues`.
-export function sweepBindingProblems(runId: string, reviewId: string): string[] {
-  return sweepBindingIssues(runId, reviewId).map((i) => i.text);
+export function sweepBindingProblems(runId: string, reviewId: string, onlyFid?: string): string[] {
+  return sweepBindingIssues(runId, reviewId, onlyFid).map((i) => i.text);
 }
 
 /// What the run page's Repair banner lists (GET run `repair_needed`): the
