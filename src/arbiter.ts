@@ -60,7 +60,7 @@ import {
   type Pane,
   type Run,
   LIMITS,
-  TEXT_ONLY_ROLES,
+  drawingModel,
   isAutonomous,
   isLive,
   roleName,
@@ -238,9 +238,8 @@ function evidenceId(run: Run, c: CaseRef): string {
 /// The arbiter's model: its own setting, else the first reviewer role that
 /// reads drawings, else the run's. Never Fable.
 export function arbiterModel(run: Run): string {
-  const roles = run.settings.roles.filter((r) => !TEXT_ONLY_ROLES.includes(r));
-  const wanted = [run.settings.arbiter_model, ...roles.map((r) => run.settings.models[r]), run.model];
-  return wanted.find((m) => !!m && !/fable/i.test(m)) ?? pickDefaultModel(safeModels());
+  const own = run.settings.arbiter_model;
+  return (own && !/fable/i.test(own) ? own : drawingModel(run)) ?? pickDefaultModel(safeModels());
 }
 
 export function arbiterPrompt(run: Run): string {

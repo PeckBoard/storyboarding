@@ -39,6 +39,7 @@ import {
   type RoleState,
   type Run,
   type RunStatus,
+  drawingModel,
   LIMITS,
   isAutonomous,
   isLedgerSettled,
@@ -640,10 +641,11 @@ export function freshEnvBuilder(run: Run): string {
   return sid;
 }
 
-/// A fresh findings reviewer for a finished review's triage.
+/// A fresh findings reviewer for a finished review's triage. It judges the
+/// drawings, so it runs on the reviewers' model, not the orchestrator's.
 export function freshFindingsReviewer(run: Run, review: Review): string {
   const old = run.triage?.review_id === review.id ? run.triage.session_id : null;
-  const sid = newSession(run, `Storyboard findings reviewer: ${run.title} · ${review.label}`, run.model, briefPrompt(review.id, "findings_reviewer"));
+  const sid = newSession(run, `Storyboard findings reviewer: ${run.title} · ${review.label}`, drawingModel(run) ?? run.model, briefPrompt(review.id, "findings_reviewer"));
   putSessionIndex(sid, { run_id: run.id, review_id: null, role: "findings_reviewer", progress_seq: 0 });
   const batches = run.triage?.review_id === review.id ? Number(run.triage.batches) || 0 : 0;
   run.triage = { review_id: review.id, session_id: sid, batch: [], batches, left: 0, ends: 0, given_up: false };
@@ -788,7 +790,7 @@ function resumeFindingsReviewer(run: Run, stock: Stock, actions: SessionAction[]
     actions.push({ role: "findings_reviewer", session_id: current!, action: "resumed", review_id: reviewId });
     return;
   }
-  const sid = newSession(run, `Storyboard findings reviewer: ${run.title} · ${label}`, run.model, briefPrompt(reviewId, "findings_reviewer"));
+  const sid = newSession(run, `Storyboard findings reviewer: ${run.title} · ${label}`, drawingModel(run) ?? run.model, briefPrompt(reviewId, "findings_reviewer"));
   putSessionIndex(sid, { run_id: run.id, review_id: null, role: "findings_reviewer", progress_seq: 0 });
   trySend(sid, text);
   actions.push({ role: "findings_reviewer", session_id: sid, action: "replaced", review_id: reviewId });

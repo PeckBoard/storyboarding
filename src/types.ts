@@ -42,6 +42,15 @@ export type Role = (typeof ROLES)[number];
 /// required for them (PLAN.md, Sessions).
 export const TEXT_ONLY_ROLES: ReviewerRole[] = ["dialogue", "coverage", "timing_sound"];
 
+/// The model of a session that judges the drawings and has no setting of its
+/// own (the findings reviewer, the arbiter): the first reviewer role that
+/// reads drawings, else the run's, which is the orchestrator's. Never Fable;
+/// null when only that is left.
+export function drawingModel(run: Pick<Run, "model" | "settings">): string | null {
+  const roles = run.settings.roles.filter((r) => !TEXT_ONLY_ROLES.includes(r));
+  return [...roles.map((r) => run.settings.models[r]), run.model].find((m) => !!m && !/fable/i.test(m)) ?? null;
+}
+
 /// Display name, 2-letter avatar and colour per role, from
 /// design/f-reviewer-views.html (`SDEF`).
 export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: string }> = {
@@ -446,7 +455,8 @@ export interface Run {
   /// and whether the plugin gave up on the triage.
   /// `batch`: the entries its session was given (one fresh session a batch);
   /// `left`: how many of those it had not set at its last turn end.
-  triage?: { review_id: string; session_id: string | null; batch?: string[]; batches?: number; left: number; ends: number; given_up: boolean } | null;
+  /// `model`: what the triage was given up on; on another one it is tried again.
+  triage?: { review_id: string; session_id: string | null; batch?: string[]; batches?: number; left: number; ends: number; given_up: boolean; model?: string } | null;
   /// The review whose triage the fix desk waits for, already in the activity
   /// log (written once, not at every turn end).
   triage_waiting?: string | null;

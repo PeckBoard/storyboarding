@@ -99,6 +99,30 @@ describe("triage in batches", () => {
   });
 });
 
+  it("runs on the drawing reviewers' model, and a triage given up on another one starts again once", () => {
+    const s = backlog(TRIAGE_BATCH + 3);
+    const r = run(s.runId);
+    r.settings.models = { ...r.settings.models, anatomy: "codex:eyes" };
+    // As 1.10.0 left it: given up, no model on record, both replacements used.
+    r.triage = { review_id: s.reviewId, session_id: null, left: 0, ends: 0, given_up: true };
+    r.replacements = { round: s.reviewId, n: { findings_reviewer: 2, arbiter: 1 } };
+    r.resumes = [{ at: new Date(Date.now() + 1000).toISOString(), by: "u", from_status: "needs-owner", to_status: "reviewing", note: "", model: null }];
+    r.closing = { reason: "round cap", at: new Date().toISOString(), final_review_id: null };
+    putRun(r);
+    vi.setSystemTime(Date.now() + 60_000);
+    timer();
+    let sid = run(s.runId).triage!.session_id!;
+    expect(sid).toBeTruthy();
+    expect(s.host.sessions.find((c) => c.id === sid)!.input.model).toBe("codex:eyes");
+    expect(run(s.runId).replacements!.n).toEqual({ arbiter: 1 });
+    for (let i = 0; i < 20 && run(s.runId).triage!.session_id; i++) {
+      ended(sid);
+      sid = run(s.runId).triage!.session_id ?? sid;
+    }
+    expect(run(s.runId).triage).toMatchObject({ given_up: true, model: "codex:eyes" });
+    expect(triagePending(run(s.runId))).toBe(null);
+  });
+
 describe("the owner's flow", () => {
   it("writes \"Fix desk waits for triage\" once, not at every turn end", () => {
     const s = backlog(5, { autonomous: false });

@@ -19,6 +19,7 @@ import {
   SHOT_SIZES,
   TEXT_ONLY_ROLES,
   THREAD_ROUND_CAP,
+  drawingModel,
   isAutonomous,
 } from "./types";
 
@@ -597,7 +598,7 @@ export function findingsReviewerMessage(run: Run, review: Review, findings: numb
     `${review.label} (${review.id}) is done with ${findings} finding${findings === 1 ? "" : "s"}.`,
     "",
     "Step 5 of your system prompt: spawn ONE fresh findings reviewer now (spawn_subagent, system",
-    "prompt `review`) with exactly this prompt, adding nothing to it:",
+    `prompt \`review\`, model \`${drawingModel(run) ?? run.model}\`) with exactly this prompt, adding nothing to it:`,
     "",
     `  You are the findings reviewer of Peckboard storyboarding run ${run.id}, review ${review.id}.`,
     `  FIRST call sbr_brief({ review_id: "${review.id}", role: "findings_reviewer" }): it registers`,

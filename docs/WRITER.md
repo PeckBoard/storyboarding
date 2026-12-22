@@ -235,6 +235,10 @@ one turn for it, then it counts as silent.
 348 untriaged, nobody answering): 9 triage sessions (one turn each at best), 44
 earlier sessions asked (2 to 3 turns each), 12 arbiter sessions with 34 turns
 for 860 cases, and 11 reviewers for the last review.
+The findings reviewer judges the drawings, so it runs on the model of the first
+reviewer role that reads drawings (`drawingModel`), not on the orchestrator's
+(1.10.1). A triage given up on another model than that one starts again by
+itself, once, with its replacements counted anew.
 
 **What comes next** (`advance`, at the end of every tick and turn end), once
 the triage, the originators, the threads and the arbiter are done: every open

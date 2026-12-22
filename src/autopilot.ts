@@ -34,7 +34,7 @@ import { failRun, resumeFromPause } from "./runs";
 import { latestSeq, tailState } from "./sessionsView";
 import { appendActivity, clip, getRun, getSessionIndex, isStorageError, listReviews, listRuns, nowIso, putReview, putRun, requireRun } from "./store";
 import { listThreads, threadsAwaitingCommit, threadsBusy } from "./threads";
-import { type Review, type Run, type RunOutcome, LIMITS, isAutonomous, isLedgerSettled, isLive, roleName } from "./types";
+import { type Review, type Run, type RunOutcome, LIMITS, drawingModel, isAutonomous, isLedgerSettled, isLive, roleName } from "./types";
 import { errMsg } from "./verdict";
 import { sendProbe } from "./wake";
 import { onAgentEnded, orchestratorHasWork } from "./watchdog";
@@ -127,13 +127,13 @@ export function approvalHold(run: Run, sid: string, role: string): boolean {
 // ── Triage ──────────────────────────────────────────────────────────────────
 
 /// The finished review whose findings the findings reviewer still has to
-/// set, or null: none, all set, given up on, or the run is in its last
-/// review (whose findings are reported, not worked).
+/// set, or null: none, all set, given up on with the model it would get now,
+/// or the run is in its last review (whose findings are reported, not worked).
 export function triagePending(run: Run): { review: Review; left: string[] } | null {
   if (!isAutonomous(run) || run.closing?.final_review_id) return null;
   const review = [...listReviews(run)].reverse().find((r) => r.status === "done");
   if (!review || !findingRows(run.id, review.id).length) return null;
-  if (run.triage?.review_id === review.id && run.triage.given_up) return null;
+  if (run.triage?.review_id === review.id && run.triage.given_up && run.triage.model === (drawingModel(run) ?? run.model)) return null;
   if (getRound(run.id, review.id)) return null;
   const left = untriaged(run, review);
   return left.length ? { review, left } : null;
@@ -169,7 +169,7 @@ export function takeTriageBatch(runId: string, reviewId: string, sid: string): {
 /// arbiter, the fixes, the last review and the report go ahead without it.
 export function triagerEnded(run: Run, sid: string): Record<string, unknown> | null {
   const t = triagePending(run);
-  if (!t || (run.triage?.review_id === t.review.id && run.triage.session_id && run.triage.session_id !== sid)) return null;
+  if (!t || (run.triage?.review_id === t.review.id && (run.triage.given_up || (run.triage.session_id && run.triage.session_id !== sid)))) return null;
   const was = run.triage?.review_id === t.review.id ? run.triage : { review_id: t.review.id, session_id: sid, left: 0, ends: 0, given_up: false };
   const open = new Set(t.left);
   const mine = (was.batch ?? []).filter((id) => open.has(id));
@@ -205,7 +205,7 @@ function startTriager(runId: string, review: Review, counted: boolean): Record<s
     }
   }
   const run = requireRun(runId);
-  run.triage = { review_id: review.id, session_id: null, left: 0, ends: 0, given_up: true };
+  run.triage = { review_id: review.id, session_id: null, left: 0, ends: 0, given_up: true, model: drawingModel(run) ?? run.model };
   putRun(run);
   appendActivity(runId, `${review.label}: no findings reviewer finished the triage; the entries not triaged count as open`, "failed");
   return { given_up: true };
@@ -238,6 +238,12 @@ function spawnMissing(run: Run): void {
   const resumed = run.resumes?.length ? Date.parse(run.resumes[run.resumes.length - 1].at) : 0;
   const finished = Date.parse(t.review.finished_at ?? "");
   if (!(resumed > finished) && now - finished < AUTO_MS.spawn) return;
+  if (run.triage?.review_id === t.review.id && run.triage.given_up) {
+    // Given up on another model: a new try, with its own replacements.
+    if (run.replacements) delete run.replacements.n.findings_reviewer;
+    putRun(run);
+    appendActivity(run.id, `${t.review.label}: the triage starts again on ${drawingModel(run) ?? run.model}; ${t.left.length} entries wait`, "info");
+  }
   startTriager(run.id, t.review, false);
 }
 
