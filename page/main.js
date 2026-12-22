@@ -23,6 +23,7 @@ import { createImages } from "./images.js";
 import { newRunForm } from "./forms.js";
 import { RESUME_CSS, resumeDialog } from "./resume.js";
 import { MIGRATE_CSS } from "./migrate.js";
+import { RESTORE_CSS } from "./restore.js";
 
 const P = "/api/plugin-ui/storyboarding";
 const LIVE_POLL_MS = 5000;
@@ -122,7 +123,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS + RESTORE_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -322,6 +323,10 @@ function runActions() {
     onMigrate: (rid, b) => api("POST", P + "/migrate", { id: rid, ...b }, MIGRATE_TIMEOUT_MS),
     onMigrateReport: (rid, part) => api("GET", P + "/migrate-report?id=" + encodeURIComponent(rid) + "&part=" + encodeURIComponent(part), undefined, MIGRATE_TIMEOUT_MS),
     onMigrated: () => throttle.trigger(),
+    // Restore a missing origin finding (restore.js): a dry run, then apply.
+    // Owner only (401 otherwise). Done reloads the run.
+    onRestore: (rid, b) => api("POST", P + "/restore-origin", { id: rid, ...b }, MIGRATE_TIMEOUT_MS),
+    onRestored: () => throttle.trigger(),
   };
 }
 

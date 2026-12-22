@@ -19,7 +19,7 @@ import { envAnswer, placeShotPlan } from "./env";
 import { type GeoFact } from "./geometry";
 import { geoForReview, geoForRevision } from "./geo";
 import { isLegacyRun } from "./legacy";
-import { failedRoles } from "./resume";
+import { failedRoles, repairNeeded } from "./resume";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
 import { type Thread, threadsView } from "./threads";
@@ -223,6 +223,20 @@ function geoView(run: Run, review: Review | null, envRev: number): GeoView | nul
   };
 }
 
+/// GET run's `repair_needed` (resume.ts `repairNeeded`), each with its origin
+/// pane's label. A legacy run is read-only until migrated (the restore refuses
+/// it), so it lists none; a read failure lists none too (the resume guard
+/// still refuses with its own reason).
+function repairOf(run: Run, panes: PaneView[]): (ReturnType<typeof repairNeeded>[number] & { pane_label: string | null })[] {
+  if (isLegacyRun(run.id)) return [];
+  try {
+    const labels = new Map(panes.map((p) => [p.index, p.label]));
+    return repairNeeded(run).map((r) => ({ ...r, pane_label: r.pane === null ? null : (labels.get(r.pane) ?? null) }));
+  } catch (_e) {
+    return [];
+  }
+}
+
 
 /// The run page: everything one run's screen needs in one answer. It can be
 /// opened straight from a `#/run/<id>` URL, with no `GET state` behind it, so
@@ -271,6 +285,11 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   /// The character look timeline (looks.ts): committed revision, the
   /// committed and draft timelines, and the library it was inherited from.
   looks: { rev: number; dirty: boolean; inherited_from: string | null; committed: LookTimeline | null; draft: LookTimeline } | null;
+  /// Repairs the resume guard requires before this run can be resumed (the
+  /// sweep items of the active review whose origin finding was never saved,
+  /// or is bound to another entry): resume.ts `repairNeeded`, plus the
+  /// origin pane's label from the panes above. Empty when nothing is owed.
+  repair_needed: (ReturnType<typeof repairNeeded>[number] & { pane_label: string | null })[];
 } {
   const found = requireRun(id);
   tick(found);
@@ -330,6 +349,7 @@ export function runDetail(id: unknown, reviewId?: unknown): {
 
   return {
     run: runSummary(run),
+    repair_needed: repairOf(run, panes),
     activity: getActivity(run.id),
     roles: roleInfos(),
     phases: PHASES.map((id2) => ({ id: id2, label: PHASE_LABELS[id2] })),

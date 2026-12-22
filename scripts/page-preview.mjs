@@ -7,7 +7,12 @@
 //
 //   node scripts/page-preview.mjs            # prints the URL; Ctrl-C stops it
 //
-// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|resume|resume-failed-role|write-plan|write-drawing|write-review|migrate-legacy|migrate-running|migrate-done|migrate-rollback`
+// Host page query: `at=change|running|noenv|empty|fix|threads|room|room-pending|room-escalated|room-disputed|resume|resume-failed-role|restore-needed|restore-done|write-plan|write-drawing|write-review|migrate-legacy|migrate-running|migrate-done|migrate-rollback`
+// (`restore-needed`: resume-failed-role with anatomy's finding on pane 99
+// (S9-25) never saved, so Resume is blocked by the Repair banner; POST
+// restore-origin is answered by airlockRestoreStub (a source of "fail"
+// answers 400). `restore-done`: the same, but already restored elsewhere, so
+// Restore finding… opens straight on the done view.)
 // (`migrate-*`: a run in the old storage layout, read-only, with POST migrate
 // answered by a stepping stand-in (airlockMigrationStub), one step every
 // `step_ms` ms (default 400; 1500 for migrate-running): `migrate-legacy` has
@@ -33,13 +38,19 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { airlockMigrationStub, airlockRoom, airlockRun, airlockSessions, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
+import { airlockMigrationStub, airlockRestoreStub, airlockRoom, airlockRun, airlockSessions, paneSvgText, pageSvgText, ROLES, PHASES } from "../test/fixtures/airlock.mjs";
 
 /// The migration stand-ins, one per moment; loading the host page resets it.
 const migrations = new Map();
 const migrationOf = (at) => {
   if (!migrations.has(at)) migrations.set(at, airlockMigrationStub(at));
   return migrations.get(at);
+};
+/// The restore-origin stand-ins (`restore-*`), the same way.
+const restores = new Map();
+const restoreOf = (at) => {
+  if (!restores.has(at)) restores.set(at, airlockRestoreStub(at));
+  return restores.get(at);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -93,7 +104,15 @@ function answer(at, method, p, body) {
   const route = method + " " + u.pathname.replace("/api/plugin-ui/storyboarding", "");
   const data = airlockRun(at);
   const mig = String(at).startsWith("migrate-") ? migrationOf(at) : null;
+  const rst = String(at).startsWith("restore-") ? restoreOf(at) : null;
   if (mig && !mig.needsMigration) data.run = { ...data.run, needs_migration: false, owner_reason: null };
+  if (route === "POST /restore-origin" && rst) {
+    try {
+      return rst.call(body ? JSON.parse(body) : {});
+    } catch (e) {
+      return [400, { error: e.message }];
+    }
+  }
   if (route === "POST /migrate" && mig) {
     try {
       return mig.step(body ? JSON.parse(body) : {});
@@ -127,6 +146,7 @@ function answer(at, method, p, body) {
   if (route === "GET /run") {
     try {
       const d = airlockRun(at, u.searchParams.get("review"));
+      if (rst && !rst.repairOpen) d.repair_needed = [];
       return mig ? { ...d, run: data.run } : d;
     } catch (e) {
       return [400, { error: e.message }];
@@ -211,6 +231,7 @@ const srv = http.createServer((req, res) => {
   if (u.pathname === "/") {
     // A fresh host page starts its migration moment over.
     migrations.delete(u.searchParams.get("at") || "change");
+    restores.delete(u.searchParams.get("at") || "change");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     return res.end(HOST);
   }

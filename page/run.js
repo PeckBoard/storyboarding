@@ -25,6 +25,7 @@ import { roomView } from "./room.js";
 import { createSessionsView } from "./sessions.js";
 import { isResumable, resumeDialog } from "./resume.js";
 import { LEGACY_TIP, migrateDialog } from "./migrate.js";
+import { repairBanner, repairTip, repairsOf, restoreDialog } from "./restore.js";
 import {
   ago,
   countSeverity,
@@ -106,6 +107,11 @@ export function createRunView(actions) {
     h("button", { class: "btn pri", type: "button", testid: "sb-legacy-migrate", onclick: () => openMigrate() }, "Migrate…"),
   );
   migBanner.hidden = true;
+  // A finding the resume guard needs repaired first (GET run `repair_needed`,
+  // restore.js): the red Repair banner, one Restore finding… per restorable one.
+  const repairBan = h("div", { class: "repban", role: "status", testid: "sb-repair-banner" });
+  repairBan.hidden = true;
+  let repairKey = "";
   // Export the run's references as a library for later chapters (library.ts):
   // a name input under the header, then the answer's path.
   const expName = h("input", { class: "inp", type: "text", maxlength: "64", placeholder: "book-1", "aria-label": "Library name", testid: "sb-export-name", autocomplete: "off", spellcheck: "false" });
@@ -219,7 +225,7 @@ export function createRunView(actions) {
   );
 
   const overlay = h("div", { class: "overlay" });
-  const el = h("div", { class: "app run" }, top, migBanner, banner, expBox, h("div", { class: "wrap" }, left, centre, right), overlay);
+  const el = h("div", { class: "app run" }, top, migBanner, repairBan, banner, expBox, h("div", { class: "wrap" }, left, centre, right), overlay);
 
   // Persistent 3D canvas with orbit controls (the design keeps one canvas so a
   // drag survives redraws).
@@ -373,6 +379,7 @@ export function createRunView(actions) {
   function renderHeader() {
     const { run, review } = ctx;
     const legacy = !!run.needs_migration;
+    const repairs = legacy ? [] : repairsOf(ctx.d);
     titleEl.textContent = run.title || run.id;
     subEl.textContent = `${ctx.write ? "Storyboard Writer" : "Storyboard Review"} · ${run.id}`;
     const sbRev = review && review.sb_rev ? review.sb_rev : ctx.d.panes_sb_rev || run.sb_rev;
@@ -390,6 +397,7 @@ export function createRunView(actions) {
       // states the bar cannot (closed, paused, failed, cancelled).
       isLive(run) ? null : h("span", { class: "pill " + runTone(run), testid: "sb-pill-status", text: runStatusLabel(run) }),
       legacy ? h("span", { class: "pill warn", testid: "sb-pill-legacy", title: LEGACY_TIP, text: "Read-only · old storage" }) : null,
+      repairs.length ? h("span", { class: "pill bad", testid: "sb-pill-repair", title: repairTip(repairs), text: "Repair needed" }) : null,
     );
     const live = ctx.liveReview;
     const width = (p) => {
@@ -418,13 +426,23 @@ export function createRunView(actions) {
     setChildren(cancelBtn, icon("stop"), ui.cancelArm ? "Confirm cancel" : "Cancel run");
     cancelBtn.classList.toggle("danger", ui.cancelArm);
     resumeBtn.hidden = !isResumable(run) || !actions.onResume;
-    resumeBtn.disabled = legacy;
-    for (const b of [chgBtn, cancelBtn, resumeBtn]) {
+    resumeBtn.disabled = legacy || repairs.length > 0;
+    for (const b of [chgBtn, cancelBtn]) {
       if (tip) b.title = tip;
       else b.removeAttribute("title");
     }
+    const rTip = tip || (repairs.length ? repairTip(repairs) : null);
+    if (rTip) resumeBtn.title = rTip;
+    else resumeBtn.removeAttribute("title");
     chgBtn.className = "btn " + (legacy ? "ghost" : "pri");
-    resumeBtn.className = "btn " + (legacy ? "ghost" : "pri");
+    resumeBtn.className = "btn " + (legacy || repairs.length ? "ghost" : "pri");
+    // Rebuilt only when the list changes, so a live refresh keeps focus.
+    const rKey = JSON.stringify(repairs) + "|" + !!actions.onRestore;
+    if (rKey !== repairKey) {
+      repairKey = rKey;
+      repairBan.replaceChildren(...(repairs.length ? repairBanner(repairs, actions.onRestore ? (item) => openRestore(item) : null) : []));
+    }
+    repairBan.hidden = !repairs.length;
     migrateBtn.hidden = !legacy || !actions.onMigrate;
     migBanner.hidden = !legacy;
     migBanner.querySelector("button").hidden = !actions.onMigrate;
@@ -1378,6 +1396,25 @@ export function createRunView(actions) {
         onSubmit: async (body) => {
           await actions.onResume(run.id, body);
           close();
+        },
+      }),
+    );
+  }
+
+  // ── Restore a missing finding (restore.js) ───────────────────────────────────
+  function openRestore(item) {
+    if (!data || !actions.onRestore) return;
+    const run = data.run;
+    const close = () => overlay.replaceChildren();
+    overlay.replaceChildren(
+      restoreDialog({
+        run,
+        item,
+        restore: (body) => actions.onRestore(run.id, { finding_id: item.finding_id, ...body }),
+        onClose: close,
+        onDone: () => {
+          close();
+          if (actions.onRestored) actions.onRestored(run.id);
         },
       }),
     );

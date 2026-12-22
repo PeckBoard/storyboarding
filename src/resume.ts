@@ -48,6 +48,7 @@ import { storageProblems } from "./migrate";
 import { migrationMarker } from "./legacy";
 import { audit } from "./audit";
 import { findingKey, findingRows, getFindings, isObj, ledgerEntryKey, readSweepItems, resolveUid, rget } from "./records";
+import { allOwed, type SweepItem } from "./sweep";
 
 /// Repair required before a failed role is put back to work: each of its
 /// findings in the current review must be bound to its OWN ledger entry. A
@@ -87,17 +88,48 @@ function ownEntryProblem(runId: string, uid: string | null | undefined, label: s
   return null;
 }
 
+/// One sweep item whose origin is broken (`sweepBindingIssues`): `text` is
+/// the resume guard's sentence; the rest is what the page's Repair banner
+/// shows. `missing_origin`: the origin finding has no record (restore it with
+/// the owner's `POST restore-origin`); `mis_bound`: the item (or its finding)
+/// is bound to an entry that is not the origin's own; `unreadable`: the
+/// review's sweep items cannot be read.
+export interface SweepBindingIssue {
+  text: string;
+  kind: "missing_origin" | "mis_bound" | "unreadable";
+  review_id: string;
+  finding_id: string;
+  role: string;
+  /// The origin pane, the stored index as-is.
+  pane: number | null;
+  /// The display id the sweep item carries.
+  label: string;
+  /// The entry that holds that display id now, if any.
+  label_owner: { id: string; role: string | null; pane: number | null } | null;
+  /// Sweep panes the role still owes for it.
+  owed: number[];
+}
+
+function labelOwner(runId: string, label: string): SweepBindingIssue["label_owner"] {
+  const uid = label ? resolveUid(runId, label) : null;
+  if (!uid) return null;
+  const e = rget("ledger", ledgerEntryKey(runId, uid));
+  if (!isObj(e)) return { id: label, role: null, pane: null };
+  return { id: String(e.id ?? label), role: typeof e.role === "string" ? e.role : null, pane: typeof e.pane === "number" ? e.pane : null };
+}
+
 /// The sweep items of one review whose origin is broken: the origin finding
 /// has no record (its write failed; restore it with the owner's
 /// `POST restore-origin`), or the item (or its finding) is bound to an entry
 /// that is not the origin's own. Reads only.
-export function sweepBindingProblems(runId: string, reviewId: string): string[] {
-  const out: string[] = [];
+export function sweepBindingIssues(runId: string, reviewId: string): SweepBindingIssue[] {
+  const out: SweepBindingIssue[] = [];
   let items: any[] = [];
   try {
     items = readSweepItems(runId, reviewId).items;
   } catch (e) {
-    return [`the sweep items of review ${reviewId} are unreadable (${errMsg(e)})`];
+    const text = `the sweep items of review ${reviewId} are unreadable (${errMsg(e)})`;
+    return [{ text, kind: "unreadable", review_id: reviewId, finding_id: "", role: "", pane: null, label: "", label_owner: null, owed: [] }];
   }
   const fids = new Set(findingRows(runId, reviewId).map((r) => r.fid));
   for (const item of items) {
@@ -105,22 +137,45 @@ export function sweepBindingProblems(runId: string, reviewId: string): string[] 
     const fid = String(item.finding_id ?? "");
     const label = String(item.ledger_id ?? "");
     const where = `${item.role} sweep of finding ${fid} (origin pane ${item.origin}, label ${label || "none"})`;
+    const issue = (kind: SweepBindingIssue["kind"], text: string): SweepBindingIssue => {
+      let owed: number[] = [];
+      try {
+        owed = allOwed(item as unknown as SweepItem);
+      } catch (_e) {
+        owed = [];
+      }
+      const pane = Number(item.origin);
+      return { text, kind, review_id: reviewId, finding_id: fid, role: String(item.role ?? ""), pane: Number.isInteger(pane) ? pane : null, label, label_owner: labelOwner(runId, label), owed };
+    };
     const record = fid ? rget("findings", findingKey(runId, fid)) : null;
     if (!isObj(record) || !fids.has(fid)) {
-      out.push(`${where} has no finding record; restore it with the owner's restore-origin action`);
+      out.push(issue("missing_origin", `${where} has no finding record; restore it with the owner's restore-origin action`));
       continue;
     }
     const own = ownEntryProblem(runId, item.ledger_uid, label, String(item.role), Number(item.origin));
     if (own) {
-      out.push(`${where}: ${own}`);
+      out.push(issue("mis_bound", `${where}: ${own}`));
       continue;
     }
     const rec = ownEntryProblem(runId, record.ledger_uid, String(record.ledger_id ?? ""), String(record.role), Number(record.pane));
-    if (rec) out.push(`${where}: its finding record: ${rec}`);
+    if (rec) out.push(issue("mis_bound", `${where}: its finding record: ${rec}`));
   }
   return out;
 }
 
+/// The resume guard's sentences for `sweepBindingIssues`.
+export function sweepBindingProblems(runId: string, reviewId: string): string[] {
+  return sweepBindingIssues(runId, reviewId).map((i) => i.text);
+}
+
+/// What the run page's Repair banner lists (GET run `repair_needed`): the
+/// same check the resume guard makes on the run's active review. Reads only;
+/// a run without an active review has none (state.ts skips a legacy run,
+/// read-only until migrated).
+export function repairNeeded(run: Run): Omit<SweepBindingIssue, "text">[] {
+  if (!run.active_review_id) return [];
+  return sweepBindingIssues(run.id, run.active_review_id).map(({ text: _t, ...rest }) => rest);
+}
 /// The statuses a run can be resumed from. `closed` never is: the closing
 /// rules were met.
 export const RESUMABLE: readonly RunStatus[] = ["needs-owner", "failed", "cancelled"];

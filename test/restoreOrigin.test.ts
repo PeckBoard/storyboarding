@@ -12,7 +12,8 @@ import { migrateRun } from "../src/migrate";
 import { restoreTesting } from "../src/restore";
 import { readSweepItems, rput, sweepItemKey } from "../src/records";
 import { USER, ok, reviewerSid, seedReviewing } from "./seed";
-import { legacyEntry, legacyFinding, post, storeSnapshot } from "./legacySeed";
+import { get, legacyEntry, legacyFinding, post, storeSnapshot } from "./legacySeed";
+import { countReads } from "./scaleSeed";
 
 const FID = "fdmxuxpiit1s95hsm";
 const ANATOMY_MSG = "Left forearm bends backwards at the elbow";
@@ -309,5 +310,47 @@ describe("POST restore-origin", () => {
     expect(restore({ id: s.runId, finding_id: FID, dry_run: false }, { context: { sessionId: "rev-anatomy-1" }, user: { id: "u1" } }).status).toBe(401);
     expect(restore({ id: s.runId, finding_id: FID, dry_run: false }, {}).status).toBe(401);
     expect(storeSnapshot(s.host)).toBe(before);
+  });
+});
+
+describe("GET run repair_needed", () => {
+  it("lists the dangling sweep (read-only, within the GET run read budget) and clears after the restore", () => {
+    const s = dangling();
+    const m = countReads(() => get("/run", `id=${s.runId}`));
+    expect(m.out.status).toBe(200);
+    // GET run ticks the run's clock; the repair check itself writes nothing.
+    expect(m.reads).toBeLessThanOrEqual(40);
+    const rn = m.out.json.repair_needed;
+    expect(rn).toEqual([
+      {
+        kind: "missing_origin",
+        review_id: s.reviewId,
+        finding_id: FID,
+        role: "anatomy",
+        pane: 99,
+        pane_label: null,
+        label: "SB-F307",
+        label_owner: { id: "SB-F307", role: "framing", pane: 47 },
+        owed: [97],
+      },
+    ]);
+
+    expect(restore({ id: s.runId, finding_id: FID, dry_run: false, box: BOX, source: SOURCE }).status).toBe(200);
+    const after = get("/run", `id=${s.runId}`);
+    expect(after.json.repair_needed).toEqual([]);
+  });
+
+  it("names a mis-bound sweep as mis_bound", () => {
+    const s = dangling();
+    expect(restore({ id: s.runId, finding_id: FID, dry_run: false, box: BOX }).status).toBe(200);
+    const key = `sweep/${s.runId}:${s.reviewId}/${FID}`;
+    s.docs[key] = { ...s.docs[key], ledger_id: "SB-F307", ledger_uid: s.framingUid };
+    const r = get("/run", `id=${s.runId}`);
+    expect(r.json.repair_needed).toEqual([expect.objectContaining({ kind: "mis_bound", finding_id: FID, role: "anatomy", pane: 99, owed: [97] })]);
+  });
+
+  it("is empty on a healthy run", () => {
+    const s = seedReviewing({ roles: ["anatomy"] });
+    expect(get("/run", `id=${s.runId}`).json.repair_needed).toEqual([]);
   });
 });

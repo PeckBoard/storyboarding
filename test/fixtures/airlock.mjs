@@ -451,6 +451,15 @@ export function airlockRun(at = "change", pick = null) {
       },
     };
   }
+  // Round 1 still reviewing, anatomy failed, and its finding on pane 99 was
+  // never saved while its sweep survived (src/restore.ts): Resume is blocked
+  // until the owner restores it (page/restore.js). In `restore-done` the
+  // restore already happened elsewhere: POST restore-origin answers
+  // `already_restored` (airlockRestoreStub), straight to the done view.
+  if (at === "restore-needed" || at === "restore-done") {
+    const d = airlockRun("resume-failed-role", pick);
+    return { ...d, repair_needed: [airlockRepair()] };
+  }
   // Round 1 still reviewing, but the watchdog failed the anatomy reviewer:
   // the run can be resumed (resume.ts failedRoles) though it is not stopped.
   if (at === "resume-failed-role") {
@@ -960,6 +969,119 @@ export function airlockMigrationStub(at = "migrate-legacy") {
       if (Number(n) !== 0) throw new Error("run sb18's migration report has 1 part(s): 0 to 0");
       const r = airlockMigrationReport();
       return { part: 0, parts: 1, collisions: r.collisions, orphans: r.orphans, renames: r.renames, ambiguous: r.ambiguous };
+    },
+  };
+}
+
+// ── restore a missing origin finding (page/restore.js) ───────────────────────────
+
+/// The live run's shape (src/restore.ts): anatomy's finding on pane 99
+/// (S9-25) was never saved, its sweep survived with SB-F307 (framing's, pane
+/// 47) and pane 97 owed; the restore makes it SB-F326.
+export const RESTORE_FID = "fdmxuxpiit1s95hsm";
+const RESTORE_SID = "ba6b069a-3c1e-4d2a-9f51-7e0c2b8d4a10";
+const RESTORE_MSG = "Left glove drawn on Alex's right scanner arm.";
+const RESTORE_CHECKS = [
+  "the label's owner entry (and its index row) is byte-identical before and after",
+  "the restored finding audits as bound_to_own_entry",
+  "every rebound sweep item points at the new uid and display id, its answers and window unchanged",
+  "the ledger holds exactly one more entry and the review exactly one more finding",
+  "the resume guard reports nothing for this finding",
+];
+
+/// GET run's `repair_needed` row for it.
+export function airlockRepair(extra = {}) {
+  return {
+    kind: "missing_origin",
+    review_id: "rv1",
+    finding_id: RESTORE_FID,
+    role: "anatomy",
+    pane: 99,
+    pane_label: "S9-25",
+    label: "SB-F307",
+    label_owner: { id: "SB-F307", role: "framing", pane: 47 },
+    owed: [97],
+    ...extra,
+  };
+}
+
+/// POST restore-origin's answer (src/restore.ts answerOf).
+export function airlockRestoreAnswer(body = {}) {
+  const dry = body.dry_run !== false;
+  const uid = "le_3f9a0c1b7d2e";
+  const at = "2026-12-21T10:00:00.000Z";
+  const finding = {
+    id: RESTORE_FID,
+    ledger_id: "SB-F326",
+    ledger_uid: uid,
+    role: "anatomy",
+    pane: 99,
+    box: body.box || null,
+    severity: "MAJOR",
+    message: RESTORE_MSG,
+    evidence: body.evidence || "",
+    fix: "Draw the glove on Alex's left arm",
+    computed: false,
+    kind: null,
+    created_at: "2026-12-19T21:39:00.000Z",
+    session_id: RESTORE_SID,
+    review_id: "rv1",
+    provenance: { kind: "restored", source: body.source || "", from: "sweep item", by: "user:u1", at },
+    unsaved_label: "SB-F307",
+  };
+  return {
+    run_id: "sb18",
+    finding_id: RESTORE_FID,
+    dry_run: dry,
+    review_id: "rv1",
+    role: "anatomy",
+    session_id: RESTORE_SID,
+    display_id: "SB-F326",
+    uid,
+    next_after: 327,
+    finding,
+    ledger_entry: { id: "SB-F326", uid, status: "open", role: "anatomy", pane: 99, severity: "MAJOR", message: RESTORE_MSG, provenance: "restored", unsaved_label: "SB-F307" },
+    ledger_index_row: { uid, id: "SB-F326" },
+    finding_index_row: { fid: RESTORE_FID, lid: uid },
+    label: { display_id: "SB-F307", owner: { uid: "le_framing47", id: "SB-F307", role: "framing", pane: 47 }, untouched: true, recorded_as: "unsaved_label" },
+    sweep_rebinding: [
+      { review_id: "rv1", finding_id: RESTORE_FID, from: { ledger_id: "SB-F307", ledger_uid: "le_framing47" }, to: { ledger_id: "SB-F326", ledger_uid: uid }, owed: [97], answers_kept: 1 },
+    ],
+    room_note: `Restored by the owner from the sweep item of finding ${RESTORE_FID}: anatomy pane 99, MAJOR. It was allocated SB-F307 but never saved; SB-F326 is its own entry.`,
+    touched: [],
+    checks: RESTORE_CHECKS,
+    ...(dry ? { writes: 0, backup: "backup/sb18/restore-2026-12-21T10-00-00-000Z (on apply)" } : { applied: true, verified: true, backup: "backup/sb18/restore-2026-12-21T10-00-00-000Z" }),
+  };
+}
+
+/// A stand-in for POST restore-origin: dry runs, then one apply; after it
+/// (or from the start for `restore-done`) every call answers
+/// `already_restored`. A source of "fail" answers 400. `repairOpen` is
+/// whether GET run still lists the repair: until the page has been told the
+/// finding is restored.
+export function airlockRestoreStub(at = "restore-needed") {
+  let restored = at === "restore-done";
+  let told = false;
+  return {
+    calls: [],
+    get restored() {
+      return restored;
+    },
+    get repairOpen() {
+      return !told;
+    },
+    call(body = {}) {
+      this.calls.push(body);
+      if (restored) {
+        told = true;
+        return { run_id: "sb18", finding_id: RESTORE_FID, dry_run: body.dry_run !== false, applied: false, already_restored: true, display_id: "SB-F326", uid: "le_3f9a0c1b7d2e", finding: airlockRestoreAnswer({}).finding, note: `finding ${RESTORE_FID} was already restored as SB-F326; nothing to do` };
+      }
+      if (body.dry_run === false && body.source === "fail") {
+        throw new Error(`restoring finding ${RESTORE_FID} failed verification and was rolled back from backup/sb18/restore-2026-12-21T10-00-00-000Z: the sweep item in rv1 changed its answers or window`);
+      }
+      const out = airlockRestoreAnswer(body);
+      if (body.dry_run === false) restored = told = true;
+      return out;
     },
   };
 }
