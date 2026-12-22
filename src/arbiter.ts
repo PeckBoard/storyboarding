@@ -1,0 +1,834 @@
+// The arbiter (docs/WRITER.md, Autonomous Runs): one fresh session, created
+// by the plugin, that decides what the run's own sessions could not settle.
+//
+//   sbr_arbiter_next    the next case, with both sides and the evidence
+//   sbr_arbiter_decide  its decision on that case
+//
+// THE QUEUE is not stored: it is read off the run (`openCases`) — the ledger's
+// digest rows, the issue threads and the fix desk's tickets — so it can never
+// disagree with them, and a case somebody else settles is simply gone. One
+// case is offered at a time, with an evidence id made of everything the case
+// rests on; a decision on an id that no longer matches is refused and the
+// case is offered again.
+//
+//   finding    a needs-decision entry: disputed, unanswered, its originator
+//              gone, or sent here by the findings reviewer
+//   thread     an issue thread nobody could rule
+//   conflict   asks of one fix ticket that contradict each other
+//   fix_image  a proposed fix image
+//
+// INDEPENDENCE is checked on every call (`arbiterCaller`, `assertOutside`),
+// not only when the session is created. The arbiter cannot waive, cannot
+// touch a severity, and can only decide the case it was offered.
+//
+//   arbiter/<run>        ArbiterDoc
+//   arbiter/<run>:d:<n>  { rows: ArbiterDecision[] } (report.ts)
+
+import { acceptTicket, getRound, listRounds, noteTriaged, putRound, rejectTicket } from "./fixdesk";
+import { newId } from "./flow";
+import { geoForRevision } from "./geo";
+import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, requireFolder, storeGetFresh } from "./host";
+import { looksForPanes } from "./looks";
+import { AUTONOMOUS_LINE } from "./prompt";
+import { getLedgerEntry, ledgerLite, shortHash } from "./records";
+import { type ArbiterDecision, ARBITER, putDecision } from "./report";
+import { similarFinder } from "./similar";
+import { arbiterApply, channelPosts, originatorOf, sameEvidence } from "./room";
+import { failRun, pickDefaultModel, safeModels } from "./runs";
+import { callerOf } from "./sessionTools";
+import {
+  appendActivity,
+  clearSessionIdle,
+  clip,
+  getDoc,
+  getEnv,
+  getPanes,
+  getReport,
+  getReview,
+  getShotPlan,
+  isStorageError,
+  listReviews,
+  nowIso,
+  putDoc,
+  putSessionIndex,
+  requireRun,
+} from "./store";
+import { type Thread, arbiterThread, listThreads, getThread } from "./threads";
+import {
+  type EvidenceFingerprint,
+  type LedgerLite,
+  type Pane,
+  type Run,
+  LIMITS,
+  TEXT_ONLY_ROLES,
+  isAutonomous,
+  isLive,
+  roleName,
+} from "./types";
+import { argsOf, optString, reqEnum, reqString, str } from "./validate";
+import { errMsg } from "./verdict";
+import { latestFinding } from "./writeTools";
+
+export const ARBITER_LIMITS = {
+  /// Findings given together when they share a view or a problem, and the
+  /// panes such a group may span.
+  group: 8,
+  panes: 3,
+  /// Groups worked in one turn, and by one session before a fresh one goes on.
+  batch: 4,
+  session: 12,
+  /// Decisions on one finding on the same evidence.
+  perEvidence: 2,
+  /// Posts of a finding's channel (or a thread) shown with a case.
+  posts: 12,
+  /// Posts per finding when several are shown together.
+  groupPosts: 4,
+  reason: 20,
+} as const;
+
+export interface CaseRef {
+  id: string;
+  kind: ArbiterDecision["kind"];
+  /// The ledger entry, the thread, or the ticket (and conflict) it is about.
+  ledger_ids: string[];
+  ref: string;
+  round?: string;
+  index?: number;
+}
+
+interface ArbiterDoc {
+  run_id: string;
+  session_id: string | null;
+  model: string | null;
+  status: "idle" | "working";
+  /// The round (its review) the session was started for.
+  round: string;
+  /// Groups of cases it worked, and those since its last turn end.
+  handled: number;
+  batch: number;
+  sessions: number;
+  decisions: number;
+  /// What it was given and has not decided yet; `counted`: this group is in
+  /// `handled` already.
+  current: { offers: { case_id: string; evidence: string }[]; at: string; looked: string[]; counted: boolean } | null;
+  given_up: { round: string; why: string } | null;
+}
+
+export function arbiterDoc(runId: string): ArbiterDoc {
+  const v = getDoc(ARBITER, runId);
+  if (v && typeof v === "object" && typeof v.decisions === "number") return v as ArbiterDoc;
+  return { run_id: runId, session_id: null, model: null, status: "idle", round: "", handled: 0, batch: 0, sessions: 0, decisions: 0, current: null, given_up: null };
+}
+
+function putArbiter(doc: ArbiterDoc): void {
+  putDoc(ARBITER, doc.run_id, doc);
+}
+
+/// The round a session is counted against: the newest review.
+export function roundOf(run: Run): string {
+  const ids = run.review_ids ?? [];
+  return ids.length ? ids[ids.length - 1] : "intake";
+}
+
+// ── The queue ───────────────────────────────────────────────────────────────
+
+function fingerprintOf(run: Run, panes: Pane[], pane: number): EvidenceFingerprint {
+  return { sb_rev: Number(run.sb_rev) || 0, env_rev: Number(run.env_rev) || 0, looks_rev: Number(run.looks_rev) || 0, pane_sha: panes[pane]?.image ?? null };
+}
+
+/// Decided as often as the arbiter may on this evidence: it stays unsettled
+/// and is reported.
+export function isExhausted(e: LedgerLite, fp: EvidenceFingerprint): boolean {
+  return !!e.arbitrated && e.arbitrated.n >= ARBITER_LIMITS.perEvidence && sameEvidence(e.arbitrated.fp, fp);
+}
+
+/// Every case waiting now, in the order they are decided. Digest rows, thread
+/// heads and tickets only: no ledger record is read.
+export function openCases(run: Run): CaseRef[] {
+  if (!isAutonomous(run)) return [];
+  const out: CaseRef[] = [];
+  const rows = ledgerLite(run.id);
+  const byId = new Map(rows.map((e) => [e.id, e]));
+  const taken = new Set<string>();
+  const reviewing = listReviews(run).some((r) => r.status === "running");
+  const images: CaseRef[] = [];
+  for (const round of listRounds(run.id)) {
+    for (const t of round.tickets) {
+      t.conflicts.forEach((c, i) => {
+        if (c.decided) return;
+        const ids = c.ledger_ids.filter((id) => byId.get(id)?.status === "needs-decision");
+        if (ids.length < 2) return;
+        ids.forEach((id) => taken.add(id));
+        out.push({ id: `conflict:${t.id}:${i}`, kind: "conflict", ledger_ids: ids, ref: t.id, round: round.review_id, index: i });
+      });
+      // Judged when no review runs, so accepted images join ONE change.
+      if (t.status === "proposed" && !reviewing) {
+        images.push({ id: `fix:${t.id}`, kind: "fix_image", ledger_ids: t.asks.map((a) => a.ledger_id), ref: t.id, round: round.review_id });
+      }
+    }
+  }
+  for (const t of listThreads(run.id)) {
+    if (t.status !== "owner") continue;
+    t.ledger_ids.forEach((id) => taken.add(id));
+    out.push({ id: `thread:${t.id}`, kind: "thread", ledger_ids: t.ledger_ids, ref: t.id });
+  }
+  const panes = getPanes(run.id, run.sb_rev);
+  for (const e of rows) {
+    if (e.status !== "needs-decision" || taken.has(e.id) || isExhausted(e, fingerprintOf(run, panes, e.pane))) continue;
+    out.push({ id: `finding:${e.uid ?? e.id}`, kind: "finding", ledger_ids: [e.id], ref: e.id });
+  }
+  return [...out, ...images];
+}
+
+/// The first case with those worth deciding in the same look: findings that
+/// are likely the same problem, then those on the same pane and the next ones.
+export function groupOf(run: Run, cases: CaseRef[]): CaseRef[] {
+  const first = cases[0];
+  if (first?.kind !== "finding") return cases.slice(0, 1);
+  const rows = ledgerLite(run.id);
+  const byId = new Map(rows.map((e) => [e.id, e]));
+  const seed = byId.get(first.ref)!;
+  const waiting = new Map(cases.filter((c) => c.kind === "finding").map((c) => [c.ref, c]));
+  const out = [first];
+  const panes = new Set([seed.pane]);
+  const add = (id: string) => {
+    const c = waiting.get(id);
+    const e = byId.get(id);
+    if (!c || !e || out.includes(c) || out.length >= ARBITER_LIMITS.group) return;
+    if (!panes.has(e.pane) && panes.size >= ARBITER_LIMITS.panes) return;
+    panes.add(e.pane);
+    out.push(c);
+  };
+  for (const s of similarFinder(rows)(seed)) add(s.ledger_id);
+  for (let d = 0; d < ARBITER_LIMITS.panes; d++) for (const id of waiting.keys()) if (byId.get(id)!.pane === seed.pane + d) add(id);
+  return out;
+}
+
+function givenUp(run: Run, doc: ArbiterDoc): boolean {
+  return !!doc.given_up && doc.given_up.round === roundOf(run);
+}
+
+/// Cases are waiting and somebody will decide them.
+export function arbiterBusy(run: Run): boolean {
+  return isAutonomous(run) && !givenUp(run, arbiterDoc(run.id)) && openCases(run).length > 0;
+}
+
+/// Everything a case rests on, as one short id.
+function evidenceId(run: Run, c: CaseRef): string {
+  const panes = getPanes(run.id, run.sb_rev);
+  const entries = c.ledger_ids.map((id) => {
+    const e = getLedgerEntry(run.id, id);
+    if (!e) return [id];
+    const p = e.pending_resolution;
+    return [id, e.status, e.severity, e.message, p?.id ?? null, p?.disputed ?? null, p?.counter ?? null, e.last_review, e.settled?.at ?? null, panes[e.pane]?.image ?? null];
+  });
+  const extra: unknown[] = [run.env_rev, run.looks_rev ?? 0];
+  if (c.kind === "thread") {
+    const t = getThread(run.id, c.ref);
+    extra.push(t?.status, t?.posts.length, t?.proposals.length);
+  } else if (c.round) {
+    const t = getRound(run.id, c.round)?.tickets.find((x) => x.id === c.ref);
+    extra.push(t?.status, t?.orig_sha, t?.proposal?.sha ?? null, panes.find((p) => p.label === t?.label)?.image ?? null, t?.asks.map((a) => a.ledger_id));
+  }
+  return `ev_${shortHash(JSON.stringify([c.id, entries, extra]))}`;
+}
+
+// ── The session ─────────────────────────────────────────────────────────────
+
+/// The arbiter's model: its own setting, else the first reviewer role that
+/// reads drawings, else the run's. Never Fable.
+export function arbiterModel(run: Run): string {
+  const roles = run.settings.roles.filter((r) => !TEXT_ONLY_ROLES.includes(r));
+  const wanted = [run.settings.arbiter_model, ...roles.map((r) => run.settings.models[r]), run.model];
+  return wanted.find((m) => !!m && !/fable/i.test(m)) ?? pickDefaultModel(safeModels());
+}
+
+export function arbiterPrompt(run: Run): string {
+  return [
+    `You are the ARBITER of Peckboard storyboarding run ${run.id} (${run.title}). The run's reviewers,`,
+    "findings reviewer and fix desk settle what they can among themselves; what they cannot comes to you,",
+    "one case at a time. You took no part in any of it. You decide on the evidence alone: what the pane,",
+    "the manuscript, the references, the looks and the environment model show, never who argued better.",
+    "",
+    AUTONOMOUS_LINE,
+    "",
+    "How to work:",
+    "- sbr_arbiter_next({}) answers the next case: the finding, both sides' arguments, the proposal on it,",
+    "  the panes to look at, and the look and environment facts. `evidence` names what the case rests on.",
+    "- LOOK at the pane and its neighbours with sbr_pane_image({ pane }); no file tool can open an image. For a",
+    "  fix image look at BOTH: the pane as it is now, and sbr_pane_image({ pane, fix: \"<ticket>\" }). Read the",
+    "  manuscript and the reference text files with your own file tools when the case turns on them.",
+    "- `same_view` holds more cases on the same or the next panes, or likely the same problem: look once and",
+    "  decide them all in ONE call, sbr_arbiter_decide({ decisions: [{ case_id, decision, reason, evidence, … }] }).",
+    "  `likely_duplicates` points at entries that may be the same problem under another id. Each finding still",
+    "  gets its own decision on what the pane shows; nothing is merged, and a duplicate is no reason to settle one.",
+    "- Decide with sbr_arbiter_decide({ case_id, decision, reason, evidence, … }), giving the case's `evidence`",
+    "  back as it is. `reason` says what you SAW that settles it. If something changed meanwhile the call is",
+    "  refused: ask for the next case again.",
+    "  finding: \"fixed\" (the problem is gone from the pane), \"resolved-by-evidence\" (it was never one), or",
+    "    \"open\" with must_change: what exactly has to change (it then goes to the redraw or the fix desk);",
+    "  thread: \"choose\" with proposal_id, or \"no-change\";",
+    "  conflict: \"choose\" with keep: the ledger ids to do; the others are settled by your reason;",
+    "  fix_image: \"accept\" (it fixes every ask and breaks nothing) or \"reject\".",
+    "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
+    `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
+    `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,
+  ].join("\n");
+}
+
+function batchMessage(run: Run, waiting: number, fresh: boolean): string {
+  return (
+    `Storyboarding run ${run.id}: ${waiting} case${waiting === 1 ? " waits" : "s wait"} for your decision. ` +
+    `${fresh ? "Start" : "Go on"} with sbr_arbiter_next({}), LOOK at the panes it names, decide with sbr_arbiter_decide, ` +
+    `with its \`same_view\` cases in the same call, and take the next, up to ${ARBITER_LIMITS.batch} groups in this turn. Then end your turn. ${AUTONOMOUS_LINE}`
+  );
+}
+
+function stop(sid: string | null): void {
+  if (!sid) return;
+  try {
+    orchestrateTerminate(sid);
+  } catch (_e) {
+    // already stopped
+  }
+}
+
+/// Create a fresh arbiter session and give it the queue. False when it could
+/// not be started. Two calls at once: only the one whose claim is stored last
+/// goes on.
+export function startArbiter(run: Run, waiting: number): boolean {
+  const doc = arbiterDoc(run.id);
+  const claim = newId("ac");
+  putDoc(ARBITER, run.id, { ...doc, claim });
+  if (storeGetFresh(ARBITER, run.id)?.claim !== claim) return true;
+  const model = arbiterModel(run);
+  let sid: string;
+  try {
+    sid = orchestrateCreateSession({
+      folder_id: run.folder_id,
+      name: clip(`Storyboard arbiter: ${run.title}`, 200),
+      model,
+      system_prompt: arbiterPrompt(run),
+    });
+  } catch (e) {
+    try {
+      requireFolder(run.folder_id);
+    } catch (_e) {
+      failRun(requireRun(run.id), `the run's folder ${run.folder_id} is no longer a Peckboard folder`);
+      return false;
+    }
+    appendActivity(run.id, `The arbiter session could not be created (${model}): ${errMsg(e)}`, "failed");
+    return false;
+  }
+  putSessionIndex(sid, { run_id: run.id, review_id: null, role: "arbiter", progress_seq: 0 });
+  const old = doc.session_id;
+  putArbiter({ ...doc, session_id: sid, model, status: "working", round: roundOf(run), handled: 0, batch: 0, sessions: doc.sessions + 1, current: null, given_up: null });
+  if (old && old !== sid) stop(old);
+  appendActivity(run.id, `Arbiter session started (${model}): ${waiting} case${waiting === 1 ? "" : "s"}`, "info");
+  return sendArbiter(run, sid, batchMessage(run, waiting, true));
+}
+
+function sendArbiter(run: Run, sid: string, text: string): boolean {
+  try {
+    orchestrateSend(sid, text);
+    return true;
+  } catch (e) {
+    appendActivity(run.id, `The arbiter session could not be reached: ${errMsg(e)}`, "failed");
+    return false;
+  }
+}
+
+/// Is a case waiting? Then the arbiter works on it: its session of this round
+/// goes on, or a fresh one starts. `replace` is asked before a session that
+/// could not be started or reached is tried again (autopilot.ts).
+export function pumpArbiter(run: Run, replace: () => boolean): void {
+  if (!isAutonomous(run) || !isLive(run)) return;
+  const doc = arbiterDoc(run.id);
+  if (givenUp(run, doc)) return;
+  if (doc.session_id && doc.status === "working") return;
+  const n = openCases(run).length;
+  if (!n) return;
+  if (doc.session_id && doc.round === roundOf(run) && doc.handled < ARBITER_LIMITS.session) {
+    putArbiter({ ...doc, status: "working", batch: 0, current: null });
+    if (sendArbiter(run, doc.session_id, batchMessage(run, n, false))) return;
+  }
+  while (!startArbiter(run, n)) {
+    if (!isLive(requireRun(run.id))) return;
+    if (!replace()) {
+      giveUp(run, "no arbiter session could be started");
+      return;
+    }
+  }
+}
+
+function giveUp(run: Run, why: string): void {
+  putArbiter({ ...arbiterDoc(run.id), status: "idle", current: null, given_up: { round: roundOf(run), why } });
+  appendActivity(run.id, clip(`The arbiter gave up for this round: ${why}; what it did not decide stays open`, LIMITS.activityLine), "failed");
+}
+
+/// Its turn ended. Progress is a DECISION: a turn that only asked for cases
+/// is a silent one.
+export function arbiterEnded(run: Run, sid: string, progressed: boolean, idle: number, replace: () => boolean): Record<string, unknown> {
+  const doc = arbiterDoc(run.id);
+  if (doc.session_id !== sid) return { ok: true };
+  const n = openCases(run).length;
+  if (!n) {
+    putArbiter({ ...doc, status: "idle", batch: 0, current: null });
+    return { ok: true, idle: true };
+  }
+  if (progressed) {
+    putArbiter({ ...doc, batch: 0, current: null });
+    if (doc.handled < ARBITER_LIMITS.session && sendArbiter(run, sid, batchMessage(run, n, false))) return { ok: true, progress: true };
+    // Near a sensible size (or gone): a fresh session takes the rest.
+    if (startArbiter(run, n)) return { ok: true, progress: true, fresh: true };
+  } else if (idle < LIMITS.idleEnds) {
+    putArbiter({ ...doc, batch: 0 });
+    if (sendArbiter(run, sid, `Your last turn ended without a decision. ${batchMessage(run, n, false)}`)) return { ok: true, nudged: true };
+  }
+  while (isLive(requireRun(run.id)) && replace()) {
+    if (startArbiter(run, n)) return { ok: true, replaced: true };
+  }
+  giveUp(run, "its sessions ended their turns without deciding");
+  return { ok: true, given_up: true };
+}
+
+// ── Who may call ────────────────────────────────────────────────────────────
+
+/// The run's own arbiter session, and nobody else.
+function arbiterCaller(a: Record<string, any>, context: any, action: string): { run: Run; sid: string; doc: ArbiterDoc } {
+  const { sid, entry } = callerOf(context);
+  if (!entry) throw new Error(`only a run's arbiter can ${action}; the plugin creates that session itself, and this is not it`);
+  if (entry.role !== "arbiter") {
+    throw new Error(`the ${roleName(entry.role).toLowerCase()} cannot ${action}: only the run's arbiter does, a session that has no other part in the run`);
+  }
+  const named = str(a.run_id);
+  if (named && named !== entry.run_id) throw new Error(`this session is the arbiter of run ${entry.run_id}, not of ${named}`);
+  const run = requireRun(entry.run_id);
+  const doc = arbiterDoc(run.id);
+  if (doc.session_id !== sid) throw new Error("another arbiter session took over; end your turn");
+  if (!isLive(run)) throw new Error(`run ${run.id} is ${run.status === "needs-owner" ? "paused" : run.status}; nothing is decided now. End your turn`);
+  const has = otherRole(run, sid);
+  if (has) throw new Error(`this session is also run ${run.id}'s ${has}, so it cannot be its arbiter`);
+  return { run, sid, doc };
+}
+
+/// Any other part the session has in the run, by the run's own records.
+function otherRole(run: Run, sid: string): string | null {
+  if (run.session_id === sid) return "orchestrator";
+  if (run.env_session_id === sid) return "environment builder";
+  if (run.artist_session_id === sid) return "artist";
+  for (const id of run.review_ids ?? []) {
+    const hit = Object.values(getReview(run.id, id)?.roles ?? {}).find((r) => r.session_id === sid);
+    if (hit) return `${roleName(hit.role)} reviewer`;
+  }
+  return listRounds(run.id).some((r) => r.session_id === sid) ? "fix desk" : null;
+}
+
+/// The arbiter took no part in what it decides.
+function assertOutside(run: Run, sid: string, c: CaseRef): void {
+  const parties = new Set<string | null | undefined>();
+  for (const id of c.ledger_ids) {
+    const e = getLedgerEntry(run.id, id);
+    if (!e) continue;
+    parties.add(originatorOf(run, e).session_id);
+    parties.add(e.pending_resolution?.proposer.session_id);
+    for (const p of channelPosts(run.id, id)) if (p.author_role !== "arbiter") parties.add(p.author_session);
+  }
+  if (c.kind === "thread") for (const p of getThread(run.id, c.ref)?.participants ?? []) parties.add(p.session_id);
+  if (parties.has(sid)) throw new Error(`you took part in ${c.id}, so you cannot decide it`);
+}
+
+// ── The case ────────────────────────────────────────────────────────────────
+
+function neighbours(panes: Pane[], pane: number): { pane: number; label: string }[] {
+  return [pane - 1, pane + 1].filter((i) => panes[i]).map((i) => ({ pane: i, label: panes[i].label }));
+}
+
+/// What the manuscript has on these panes: the shot-plan rows of a write run,
+/// else the lines the dialogue reviewer mapped to them.
+function manuscriptLines(run: Run, panes: Pane[], at: number[]): unknown {
+  if (run.mode === "write") {
+    const plan = getShotPlan(run.id, Number(run.shot_plan_rev) || 0) ?? [];
+    return at.map((i) => plan.find((p) => p.id === panes[i]?.label)).filter(Boolean).map((p) => ({ pane: p!.id, beat: p!.beat, action: p!.action, dialogue: p!.dialogue, shot: p!.shot, motivation: p!.motivation ?? null }));
+  }
+  for (const id of [...(run.review_ids ?? [])].reverse()) {
+    const lines = getReport(run.id, id, "dialogue")?.data?.lines;
+    if (Array.isArray(lines)) return lines.filter((l: any) => at.includes(Number(l?.pane))).slice(0, 12);
+  }
+  return [];
+}
+
+function environmentFacts(run: Run, pane: number): Record<string, unknown> | null {
+  const rev = Number(run.env_rev) || 0;
+  const env = rev > 0 ? getEnv(run.id, rev) : null;
+  if (!env) return null;
+  let checks: unknown[] = [];
+  try {
+    checks = geoForRevision(run, rev, [pane]).facts.filter((f) => f.pane === pane).slice(0, 12);
+  } catch (_e) {
+    // the model alone, then
+  }
+  return { env_rev: rev, camera: env.cameras[String(pane)] ?? null, positions: env.positions[String(pane)] ?? null, computed_checks: checks };
+}
+
+function findingBlock(run: Run, panes: Pane[], id: string, posts: number = ARBITER_LIMITS.posts): Record<string, unknown> {
+  const e = getLedgerEntry(run.id, id)!;
+  const f = latestFinding(run, id);
+  const p = e.pending_resolution ?? null;
+  return {
+    ledger_id: e.id,
+    pane: e.pane,
+    label: panes[e.pane]?.label ?? `pane ${e.pane}`,
+    severity: e.severity,
+    status: e.status,
+    filed_by: roleName(e.role),
+    message: e.message,
+    evidence: f?.evidence ?? "",
+    fix: f?.fix ?? "",
+    box: f?.box ?? null,
+    computed: f?.computed === true,
+    came_back: e.regressions,
+    why_here: p?.escalated || e.note || "the findings reviewer could not settle it",
+    proposal: p ? { id: p.id, status: p.status, by: p.proposer.via, rationale: p.rationale, disputed: p.disputed, counter: p.counter ?? null, made_on: p.evidence } : null,
+    discussion: channelPosts(run.id, id)
+      .filter((x) => x.kind !== "system")
+      .slice(-posts)
+      .map((x) => ({ by: roleName(x.author_role), kind: x.kind, text: x.text, evidence: x.evidence })),
+    earlier_decision: e.settled ? { status: e.settled.status, by: e.settled.kind, rationale: e.settled.rationale } : null,
+  };
+}
+
+/// Entries that may be the same problem, with how they stand.
+function duplicatesOf(run: Run, ids: string[]): Record<string, unknown>[] {
+  const rows = ledgerLite(run.id);
+  const byId = new Map(rows.map((e) => [e.id, e]));
+  const find = similarFinder(rows);
+  return ids.map((id) => ({
+    ledger_id: id,
+    entries: find(byId.get(id)!).map((s) => {
+      const e = byId.get(s.ledger_id)!;
+      return { ledger_id: e.id, why: s.why, pane: e.pane, filed_by: roleName(e.role), severity: e.severity, status: e.status, message: e.message.slice(0, 200) };
+    }),
+  }));
+}
+
+/// `more`: the other findings given with it.
+function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, unknown> {
+  const panes = getPanes(run.id, run.sb_rev);
+  const at = [...new Set([c, ...more].flatMap((x) => x.ledger_ids).map((id) => getLedgerEntry(run.id, id)?.pane).filter((x): x is number => typeof x === "number"))];
+  const base: Record<string, unknown> = {
+    findings: c.ledger_ids.slice(0, 12).map((id) => findingBlock(run, panes, id, more.length ? ARBITER_LIMITS.groupPosts : ARBITER_LIMITS.posts)),
+    ...(c.kind === "finding" ? { likely_duplicates: duplicatesOf(run, [c, ...more].map((x) => x.ref)) } : {}),
+    look_at: at.map((i) => ({ pane: i, label: panes[i]?.label ?? `pane ${i}`, page_only: !panes[i]?.image, neighbours: neighbours(panes, i) })),
+    manuscript: { path: run.manuscript, lines: manuscriptLines(run, panes, at) },
+    references: run.references,
+    looks: looksForPanes(run, at),
+    environment: at.slice(0, 3).map((i) => ({ pane: i, facts: environmentFacts(run, i) })),
+  };
+  if (c.kind === "thread") {
+    const t = getThread(run.id, c.ref) as Thread;
+    if (t.pane !== null && !at.includes(t.pane)) {
+      (base.look_at as unknown[]).push({ pane: t.pane, label: panes[t.pane]?.label ?? `pane ${t.pane}`, page_only: false, neighbours: neighbours(panes, t.pane) });
+    }
+    base.thread = {
+      id: t.id,
+      topic: t.topic,
+      question: t.question,
+      why_here: t.owner_reason,
+      proposals: t.proposals.map((p) => ({ proposal_id: p.id, kind: p.kind, by: roleName(p.by_role), change: p.lines })),
+      posts: t.posts.slice(-ARBITER_LIMITS.posts).map((p) => ({ by: roleName(p.role), stance: p.stance, proposal_id: p.proposal_id, text: p.text, evidence: p.evidence })),
+    };
+  } else if (c.round) {
+    const t = getRound(run.id, c.round)!.tickets.find((x) => x.id === c.ref)!;
+    if (c.kind === "conflict") base.conflict = { ticket: t.id, note: t.conflicts[c.index!].note, asks: c.ledger_ids };
+    else {
+      const now = panes.find((p) => p.label === t.label);
+      base.fix_image = {
+        ticket: t.id,
+        pane: now?.index ?? t.pane,
+        label: t.label,
+        asks: t.asks.map((a) => ({ ledger_id: a.ledger_id, message: a.message, fix: a.fix, box: a.box })),
+        before: `sbr_pane_image({ pane: ${now?.index ?? t.pane} })`,
+        after: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, fix: "${t.id}" })`,
+        ...(now?.image !== t.orig_sha ? { stale: "the pane was redrawn since this image was made: reject it" } : {}),
+      };
+    }
+  }
+  return base;
+}
+
+const HOW: Record<CaseRef["kind"], string> = {
+  finding: 'decision "fixed" | "resolved-by-evidence" | "open" (with must_change)',
+  thread: 'decision "choose" (with proposal_id) | "no-change"',
+  conflict: 'decision "choose" (with keep: the ledger ids to do)',
+  fix_image: 'decision "accept" | "reject", after looking at both images',
+};
+
+export function toolArbiterNext(args: any, context: any): unknown {
+  const a = argsOf(args, ["run_id"]);
+  const { run, sid, doc } = arbiterCaller(a, context, "take a case");
+  const cases = openCases(run);
+  if (!cases.length) return { case: null, waiting: 0, next: "No case is waiting. End your turn." };
+  if (doc.batch >= ARBITER_LIMITS.batch) {
+    return { case: null, waiting: cases.length, next: `You worked ${doc.batch} groups of cases in this turn. End it now; you are messaged for the rest.` };
+  }
+  const group = groupOf(run, cases);
+  for (const c of group) assertOutside(run, sid, c);
+  const offers = group.map((c) => ({ case_id: c.id, evidence: evidenceId(run, c) }));
+  // Asked again with nothing changed: what it looked at still counts.
+  const same = !!doc.current && offers.every((o) => doc.current!.offers.some((x) => x.case_id === o.case_id && x.evidence === o.evidence));
+  putArbiter({ ...doc, current: { offers, at: nowIso(), looked: same ? doc.current!.looked : [], counted: same ? doc.current!.counted : false } });
+  const [c, ...more] = group;
+  const evidence = offers[0].evidence;
+  const panes = getPanes(run.id, run.sb_rev);
+  return {
+    case: { case_id: c.id, kind: c.kind, evidence, ...describe(run, c, more) },
+    ...(more.length
+      ? { same_view: more.map((x, i) => ({ case_id: x.id, evidence: offers[i + 1].evidence, finding: findingBlock(run, panes, x.ref, ARBITER_LIMITS.groupPosts) })) }
+      : {}),
+    waiting: cases.length,
+    next: `LOOK first, then sbr_arbiter_decide({ case_id: "${c.id}", evidence: "${evidence}", reason, … }): ${HOW[c.kind]}.${more.length ? " Decide the same_view cases in the same call, as decisions: [ … ]." : ""}`,
+  };
+}
+
+/// The arbiter opened an image (sessionTools.ts, sbr_pane_image): `pane:<n>`
+/// or `fix:<ticket>`.
+export function noteLooked(runId: string, sid: string, what: string): void {
+  const doc = arbiterDoc(runId);
+  if (doc.session_id !== sid || !doc.current || doc.current.looked.includes(what)) return;
+  putArbiter({ ...doc, current: { ...doc.current, looked: [...doc.current.looked, what].slice(-20) } });
+}
+
+/// The proposed fix image of a ticket, for the arbiter's look at it.
+export function fixImageSha(runId: string, ticketId: string): string | null {
+  for (const r of listRounds(runId)) {
+    const t = r.tickets.find((x) => x.id === ticketId);
+    if (t) return t.proposal?.sha ?? null;
+  }
+  return null;
+}
+
+export const ARBITER_DECISIONS = ["fixed", "resolved-by-evidence", "open", "choose", "no-change", "accept", "reject"] as const;
+const ALLOWED: Record<CaseRef["kind"], readonly string[]> = {
+  finding: ["fixed", "resolved-by-evidence", "open"],
+  thread: ["choose", "no-change"],
+  conflict: ["choose"],
+  fix_image: ["accept", "reject"],
+};
+
+export function toolArbiterDecide(args: any, context: any): unknown {
+  const a = argsOf(args, ["run_id", "decisions", ...DECIDE_FIELDS]);
+  const { run, sid } = arbiterCaller(a, context, "decide a case");
+  if (a.decisions === undefined || a.decisions === null) {
+    const out = decideOne(run, sid, a);
+    return { ...out, ...after(run.id) };
+  }
+  if (!Array.isArray(a.decisions) || !a.decisions.length || a.decisions.length > ARBITER_LIMITS.group) {
+    throw new Error(`decisions must be a list of 1 to ${ARBITER_LIMITS.group} decisions, one per case you were given`);
+  }
+  const extra = DECIDE_FIELDS.find((k) => a[k] !== undefined);
+  if (extra) throw new Error(`${extra} belongs inside each entry of decisions`);
+  // One by one: a case that is refused does not hold up the others.
+  const results = (a.decisions as unknown[]).map((raw, i) => {
+    try {
+      return decideOne(requireRun(run.id), sid, argsOf(raw, DECIDE_FIELDS));
+    } catch (e) {
+      if (isStorageError(e)) throw e;
+      const id = raw && typeof raw === "object" ? str((raw as Record<string, unknown>).case_id) : "";
+      return { case_id: id || `decisions[${i}]`, refused: errMsg(e) };
+    }
+  });
+  return { decided: results.filter((r) => !("refused" in r)).length, results, ...after(run.id) };
+}
+
+const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep"];
+
+/// What waits after a call, and what to do next.
+function after(runId: string): { waiting: number; next: string } {
+  const doc = arbiterDoc(runId);
+  const waiting = openCases(requireRun(runId)).length;
+  return {
+    waiting,
+    next: !waiting
+      ? "No case is waiting. End your turn."
+      : doc.current?.offers.length
+        ? `Still to decide of what you were given: ${doc.current.offers.map((o) => o.case_id).join(", ")}.`
+        : doc.batch >= ARBITER_LIMITS.batch
+          ? "End your turn now; you are messaged for the rest."
+          : "Take the next with sbr_arbiter_next({}).",
+  };
+}
+
+function decideOne(run: Run, sid: string, a: Record<string, any>): Record<string, unknown> {
+  const doc = arbiterDoc(run.id);
+  const caseId = reqString(a, "case_id", 120);
+  const decision = reqEnum(a, "decision", ARBITER_DECISIONS);
+  const reason = reqString(a, "reason", LIMITS.note);
+  if (reason.length < ARBITER_LIMITS.reason) throw new Error("reason must say what the evidence shows that settles the case, in a sentence");
+  const given = reqString(a, "evidence", 80);
+  const c = openCases(run).find((x) => x.id === caseId);
+  if (!c) throw new Error(`${caseId} is not a case waiting for you: you decide only what sbr_arbiter_next gives you. It may have been settled meanwhile; ask for the next case`);
+  const offer = doc.current?.offers.find((o) => o.case_id === c.id);
+  if (!doc.current || !offer) throw new Error(`${caseId} is not the case you were given; ask for it with sbr_arbiter_next`);
+  const now = evidenceId(run, c);
+  if (given !== now || offer.evidence !== now) {
+    putArbiter({ ...doc, current: { ...doc.current, offers: doc.current.offers.filter((o) => o !== offer) } });
+    throw new Error(`the evidence of ${caseId} changed since you were given it (or the evidence id is not its own), so nothing was decided. Call sbr_arbiter_next: it is offered again as it stands now`);
+  }
+  if (!ALLOWED[c.kind].includes(decision)) throw new Error(`a ${c.kind} case takes ${HOW[c.kind]}`);
+  assertOutside(run, sid, c);
+  const looked = doc.current.looked;
+  const outcome = apply(run, sid, c, decision, reason, a, looked);
+
+  const n = doc.decisions + 1;
+  const panes = getPanes(run.id, run.sb_rev);
+  const first = c.ledger_ids.length ? getLedgerEntry(run.id, c.ledger_ids[0]) : null;
+  putDecision(run.id, {
+    n,
+    case_id: c.id,
+    kind: c.kind,
+    ledger_ids: c.ledger_ids,
+    ref: c.ref,
+    decision,
+    reason,
+    evidence: now,
+    fingerprint: first ? fingerprintOf(run, panes, first.pane) : null,
+    by_session: sid,
+    at: nowIso(),
+  });
+  // What the arbiter looked at needs no triage any more.
+  for (const id of c.ledger_ids) noteTriaged(requireRun(run.id), id);
+  const step = doc.current.counted ? 0 : 1;
+  putArbiter({ ...arbiterDoc(run.id), handled: doc.handled + step, batch: doc.batch + step, decisions: n, current: { ...doc.current, counted: true, offers: doc.current.offers.filter((o) => o !== offer) } });
+  clearSessionIdle(sid);
+  appendActivity(run.id, clip(`Arbiter: ${c.ledger_ids.slice(0, 3).join(", ") || c.ref} → ${decision}: ${reason}`, LIMITS.activityLine), "info");
+  return { case_id: c.id, decision, ...outcome };
+}
+
+function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: string, a: Record<string, any>, looked: string[]): Record<string, unknown> {
+  const by = `the arbiter (session:${sid})`;
+  const panes = getPanes(run.id, run.sb_rev);
+  if (c.kind === "finding") {
+    const e = getLedgerEntry(run.id, c.ref)!;
+    if (decision === "open") {
+      const must = optString(a, "must_change", LIMITS.fix);
+      if (!must) throw new Error("must_change is required with \"open\": what exactly has to change on the pane, the model or the look");
+      const after = arbiterApply(run, e.id, "open", sid, reason, must);
+      return { ledger_id: e.id, status: after.status };
+    }
+    // `fixed` and `resolved-by-evidence` are claims about the drawing.
+    if ((panes[e.pane]?.image || panes[e.pane]?.page_image) && !looked.includes(`pane:${e.pane}`)) {
+      throw new Error(`LOOK at pane ${e.pane} first (sbr_pane_image({ pane: ${e.pane} })): you say what it shows`);
+    }
+    const after = arbiterApply(run, e.id, decision as "fixed" | "resolved-by-evidence", sid, reason, null);
+    return { ledger_id: e.id, status: after.status };
+  }
+  if (c.kind === "thread") {
+    const pid = decision === "choose" ? reqString(a, "proposal_id", 40) : null;
+    return arbiterThread(run, c.ref, pid, sid, reason);
+  }
+  if (c.kind === "conflict") {
+    const keep = Array.isArray(a.keep) ? [...new Set((a.keep as unknown[]).map(str))] : [];
+    const bad = keep.find((id) => !c.ledger_ids.includes(id));
+    if (!keep.length || bad !== undefined) throw new Error(`keep is required: the ledger ids to do, from ${c.ledger_ids.join(", ")}${bad ? ` ('${bad}' is not one)` : ""}`);
+    for (const id of c.ledger_ids) {
+      if (keep.includes(id)) arbiterApply(run, id, "open", sid, reason, `${latestFinding(run, id)?.fix || getLedgerEntry(run.id, id)!.message}`);
+      else arbiterApply(run, id, "resolved-by-evidence", sid, `${reason} (it contradicts ${keep.join(", ")}, which is done instead)`, null);
+    }
+    const round = getRound(run.id, c.round!)!;
+    round.tickets.find((t) => t.id === c.ref)!.conflicts[c.index!].decided = { by, keep, note: reason, at: nowIso() };
+    putRound(round);
+    return { keep, settled: c.ledger_ids.filter((id) => !keep.includes(id)) };
+  }
+  const t = getRound(run.id, c.round!)!.tickets.find((x) => x.id === c.ref)!;
+  const pane = panes.find((p) => p.label === t.label);
+  const missing = [pane ? `pane:${pane.index}` : "", `fix:${t.id}`].filter((x) => x && !looked.includes(x));
+  if (missing.length) {
+    throw new Error(`LOOK at both images first: sbr_pane_image({ pane: ${pane?.index ?? t.pane} }) is the pane now, sbr_pane_image({ pane: ${pane?.index ?? t.pane}, fix: "${t.id}" }) the proposed fix`);
+  }
+  if (decision === "reject") return rejectTicket(run.id, t.id, by, reason);
+  return acceptTicket(run.id, t.id, by, { sid, reason });
+}
+
+// ── The page ────────────────────────────────────────────────────────────────
+
+/// `GET run`'s `autonomy.arbiter`: bounded, whatever the queue holds.
+export function arbiterView(run: Run): Record<string, unknown> {
+  const doc = arbiterDoc(run.id);
+  const cases = openCases(run);
+  const by = { finding: 0, thread: 0, conflict: 0, fix_image: 0 };
+  for (const c of cases) by[c.kind]++;
+  return {
+    session_id: doc.session_id,
+    model: doc.model,
+    status: givenUp(run, doc) ? "given_up" : doc.status,
+    waiting: cases.length,
+    waiting_by_kind: by,
+    /// Fix tickets the arbiter will judge: the page's Accept / Reject still work.
+    current: doc.current?.offers.length ? { case_ids: doc.current.offers.map((o) => o.case_id), at: doc.current.at } : null,
+    decided: doc.decisions,
+    sessions: doc.sessions,
+    given_up: doc.given_up?.why ?? null,
+  };
+}
+
+export const ARBITER_TOOLS: Record<string, (args: any, context: any) => unknown> = {
+  sbr_arbiter_next: toolArbiterNext,
+  sbr_arbiter_decide: toolArbiterDecide,
+};
+
+export const ARBITER_TOOL_SCHEMAS = [
+  {
+    name: "sbr_arbiter_next",
+    description:
+      "Arbiter only (the session the plugin creates to decide what a run's sessions could not settle; every other session is " +
+      "refused): the next case with the finding, both sides' arguments, the proposal, the panes to look at, the manuscript " +
+      "lines, references, looks and environment facts, and the evidence id the decision must name. same_view: more cases on the " +
+      "same view or likely the same problem, to decide in the same call; likely_duplicates only points at entries.",
+    input_schema: {
+      type: "object",
+      properties: { run_id: { type: "string", description: "The run (optional: the arbiter's own)." } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_arbiter_decide",
+    description:
+      "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; " +
+      "thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept or " +
+      "reject after looking at the pane before and after. It never waives, never changes a severity and decides nothing but " +
+      "the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
+    input_schema: {
+      type: "object",
+      properties: {
+        run_id: { type: "string", description: "The run (optional: the arbiter's own)." },
+        case_id: { type: "string", description: "The case_id of the case you were given." },
+        decision: { type: "string", enum: [...ARBITER_DECISIONS], description: "The decision, of those its kind takes." },
+        reason: { type: "string", description: `What the evidence shows that settles it (${ARBITER_LIMITS.reason} to ${LIMITS.note} characters).` },
+        evidence: { type: "string", description: "The case's evidence id, exactly as given." },
+        must_change: { type: "string", description: `With open: what exactly has to change (max ${LIMITS.fix} characters).` },
+        proposal_id: { type: "string", description: "With choose on a thread: the proposal (P1, …)." },
+        keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do." },
+        decisions: {
+          type: "array",
+          description: `Instead of the fields above: up to ${ARBITER_LIMITS.group} decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.`,
+          items: {
+            type: "object",
+            properties: {
+              case_id: { type: "string" },
+              decision: { type: "string", enum: [...ARBITER_DECISIONS] },
+              reason: { type: "string" },
+              evidence: { type: "string" },
+              must_change: { type: "string" },
+              proposal_id: { type: "string" },
+              keep: { type: "array", items: { type: "string" } },
+            },
+            required: ["case_id", "decision", "reason", "evidence"],
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];

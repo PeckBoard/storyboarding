@@ -19,6 +19,8 @@ import { resumeRun } from "./resume";
 import { sessionsRoute } from "./sessionsView";
 import { migrateReportRoute, migrateRoute } from "./migrate";
 import { restoreOriginRoute } from "./restore";
+import { getRun } from "./store";
+import { LOCK_MS, isBusyError, runLocked, takeNeeded } from "./lock";
 
 export const PAGE_PATH = "/plugin-api/v1/storyboarding";
 export const API = "/api/plugin-ui/storyboarding";
@@ -167,6 +169,19 @@ const OWNER_ONLY = new Set([
   `POST ${API}/restore-origin`,
 ]);
 
+/// How long a page action waits for its run's lock; null for a request that
+/// takes none: every GET (what one finds due takes it for that alone, flow.ts
+/// `tick`), a dry run, and starting a run nobody knows yet.
+function lockWait(key: string, body: any): number | null {
+  if (key.startsWith("GET ") || key === `POST ${API}/start`) return null;
+  if (key === `POST ${API}/restore-origin`) return body?.dry_run === false ? LOCK_MS.call : null;
+  if (key === `POST ${API}/migrate`) return body?.dry_run === true ? null : LOCK_MS.page;
+  return LOCK_MS.page;
+}
+
+const BUSY = "This run is busy right now: its sessions are being served. Nothing was changed; try again in a few seconds.";
+const CUT = "This took too long and was stopped before it finished. Look at the run, then try again.";
+
 function ownerRequest(payload: any): boolean {
   const id = payload?.user?.id;
   if (typeof id !== "string" || !id) return false;
@@ -184,8 +199,23 @@ export function serveAuthed(payload: any): string {
   }
   try {
     const body = up(payload?.method) === "POST" ? parseBody(str(payload?.body)) : {};
-    return jsonResponse(200, handler(body, str(payload?.query), payload));
+    const call = () => handler(body, str(payload?.query), payload);
+    const runId = str(body?.id).trim();
+    const wait = runId && getRun(runId) ? lockWait(key, body) : null;
+    if (wait !== null) return jsonResponse(200, runLocked(runId, wait, call));
+    let out: unknown;
+    let failed: { e: unknown } | null = null;
+    try {
+      out = call();
+    } catch (e) {
+      failed = { e };
+    }
+    const run = takeNeeded();
+    if (run) return jsonResponse(200, runLocked(run, LOCK_MS.page, call));
+    if (failed) throw failed.e;
+    return jsonResponse(200, out);
   } catch (e) {
+    if (isBusyError(e)) return jsonResponse(503, { error: e.cut ? CUT : BUSY, busy: true });
     return jsonResponse(400, { error: errMsg(e) });
   }
 }

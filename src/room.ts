@@ -37,7 +37,8 @@
 
 import { storeGetFresh, storeList } from "./host";
 import { tick, writeLedgerStatus } from "./flow";
-import { batchDigests, getLedgerEntry, ledgerLite, resolveUid, saveLedgerEntry } from "./records";
+import { triagePending } from "./autopilot";
+import { type Op, batchDigests, commitOrdered, getLedgerEntry, ledgerLite, resolveUid, saveLedgerEntry } from "./records";
 import { callerOf } from "./sessionTools";
 import {
   SESSION_INDEX,
@@ -51,6 +52,7 @@ import {
   getSessionIndex,
   nowIso,
   putDoc,
+  putRun,
   requireRun,
 } from "./store";
 import {
@@ -64,6 +66,8 @@ import {
   type Run,
   LIMITS,
   REVIEWER_ROLES,
+  decider,
+  isAutonomous,
   ROOM_LIMITS,
   ROOM_POST_KINDS,
   ROOM_PROPOSABLE,
@@ -103,10 +107,10 @@ interface RoomIndex {
   next_pr: number;
 }
 
-const MEDIATOR =
+const mediator = (run: Run): string =>
   "the orchestrator mediates: it may post notes (questions, summaries, invitations by mention) but never proposes " +
-  "a resolution, agrees, disagrees, votes or rules — only a finding's originating reviewer (by agreeing) or the owner " +
-  "(on the page) resolves it";
+  "a resolution, agrees, disagrees, votes or rules — only a finding's originating reviewer (by agreeing) or " +
+  (isAutonomous(run) ? "the arbiter" : "the owner (on the page)") + " resolves it";
 const HIDDEN =
   "the room is shown to you after your first sbr_report, so your first look at the panes in your scope is your own " +
   "(as with the ledger). Report first, then read the room";
@@ -168,8 +172,10 @@ type NewPost = Omit<RoomPost, "n" | "channel" | "at" | "fingerprint" | "mentions
 function appendPost(run: Run, channel: string, p: NewPost): RoomPost {
   // Another call may be posting too: start from what the store holds now.
   const idx = asIndex(storeGetFresh(ROOM, run.id));
-  const post = writePost(run, channel, p, idx);
-  putDoc(ROOM, run.id, idx);
+  const ops: Op[] = [];
+  const post = writePost(run, channel, p, idx, (k, d) => ops.push({ op: "put", c: ROOM, k, d }));
+  // The post and the count that shows it, together or not at all.
+  commitOrdered(run.id, `post ${channel}`, [...ops, { op: "put", c: ROOM, k: run.id, d: idx }]);
   // One's own post is never unread: with nothing unread before it, the
   // author's read mark moves past it.
   const author = p.author_session ?? (p.author_role === OWNER ? OWNER : null);
@@ -179,13 +185,13 @@ function appendPost(run: Run, channel: string, p: NewPost): RoomPost {
 
 /// Write one post on its channel and count it in `idx`, which the caller
 /// writes.
-function writePost(run: Run, channel: string, p: NewPost, idx: RoomIndex): RoomPost {
+function writePost(run: Run, channel: string, p: NewPost, idx: RoomIndex, put = (key: string, doc: unknown): unknown => putDoc(ROOM, key, doc)): RoomPost {
   const key = chanKey(run.id, channel);
   const doc = storeGetFresh(ROOM, `${run.id}:${key}`);
   const posts: RoomPost[] = doc && Array.isArray(doc.posts) ? doc.posts : [];
   const system = p.kind === "system" || p.kind === "decision";
   if (posts.length >= ROOM_LIMITS.posts && !system) {
-    throw new Error(`channel ${channel} already holds ${ROOM_LIMITS.posts} posts, the limit; ask the owner to decide it`);
+    throw new Error(`channel ${channel} already holds ${ROOM_LIMITS.posts} posts, the limit${isAutonomous(run) ? "; the arbiter decides it" : "; ask the owner to decide it"}`);
   }
   const n = Math.max(Number(idx.counts[key]) || 0, posts.length ? posts[posts.length - 1].n : 0) + 1;
   const post: RoomPost = {
@@ -203,7 +209,7 @@ function writePost(run: Run, channel: string, p: NewPost, idx: RoomIndex): RoomP
     at: nowIso(),
   };
   const next = [...posts, post];
-  putDoc(ROOM, `${run.id}:${key}`, { posts: next.length > ROOM_LIMITS.posts ? next.slice(next.length - ROOM_LIMITS.posts) : next });
+  put(`${run.id}:${key}`, { posts: next.length > ROOM_LIMITS.posts ? next.slice(next.length - ROOM_LIMITS.posts) : next });
   idx.counts[key] = n;
   return post;
 }
@@ -225,7 +231,7 @@ export function roomMembers(run: Run, all = false): Record<string, string> {
   const out: Record<string, string> = {};
   try {
     for (const { key, value } of storeList(SESSION_INDEX)) {
-      if (value && value.run_id === run.id && (all || value.role !== "cold_read")) out[key] = String(value.role);
+      if (value && value.run_id === run.id && (all || (value.role !== "cold_read" && value.role !== "arbiter"))) out[key] = String(value.role);
     }
   } catch (_e) {
     // the orchestrator below is still a member
@@ -282,6 +288,9 @@ function roomCaller(a: Record<string, any>, context: any, action: string): { run
   if (entry.role === "cold_read") {
     throw new Error("the cold reader never reads or posts in the run room: its read must stay cold (no earlier findings, no discussion)");
   }
+  if (entry.role === "arbiter" && action.startsWith("post")) {
+    throw new Error("the arbiter takes no part in a discussion: it decides the case it was given with sbr_arbiter_decide, and the plugin posts the decision");
+  }
   const named = str(a.run_id);
   if (named && named !== entry.run_id) throw new Error(`this session belongs to run ${entry.run_id} and cannot ${action} on run ${named}`);
   const first = requireRun(entry.run_id);
@@ -333,14 +342,14 @@ function readHint(run: Run, channel: string): string {
 /// Who owes the next move on a finding: the originator of a pending
 /// resolution, or the proposer of a disputed one. Nobody once it is the
 /// owner's (needs-decision, or the pending resolution escalated).
-function owedBy(run: Run, e: LedgerLite): string | null {
+export function owedBy(run: Run, e: LedgerLite): string | null {
   const p = e.pending_resolution;
   if (!p || p.escalated || e.status === "needs-decision" || isLedgerSettled(e.status)) return null;
   return p.disputed ? p.proposer.session_id : originatorOf(run, e).session_id;
 }
 
 function words(s: string): Set<string> {
-  return new Set(s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  return new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 }
 
 /// The same thing said again: most of the words are the same.
@@ -447,7 +456,7 @@ export function requestLedgerStatus(
     throw new Error(`ledger_id '${ref}' is not in run ${run.id}'s ledger; ids: ${ids.slice(0, 20).join(", ") || "none"}`);
   }
   const id = entry.id;
-  if (actor.kind === "session" && actor.role === "orchestrator") throw new Error(`the orchestrator cannot change ${id}: ${MEDIATOR}`);
+  if (actor.kind === "session" && actor.role === "orchestrator") throw new Error(`the orchestrator cannot change ${id}: ${mediator(run)}`);
   if (entry.status === "waived" && status !== "waived") throw new Error(`${id} was waived by the owner; only the owner can change that`);
   if (status === "waived") throw new Error("only the owner waives, and only a MINOR finding, on the Storyboards page");
   const fp = evidenceOf(run, entry.pane);
@@ -463,9 +472,9 @@ export function requestLedgerStatus(
     return { entry, applied: false, pending: p ?? null };
   }
   if (status === "needs-decision" && entry.status === "open") {
-    // An escalation: still unresolved, the owner's to decide.
+    // An escalation: still unresolved, the owner's (or the arbiter's) to decide.
     const e = writeLedgerStatus(run, id, "needs-decision", actorName(actor), rationale);
-    roomSystemPost(run, id, `${actorName(actor)} sent ${id} to the owner (needs-decision): ${rationale || "no reason given"}`);
+    roomSystemPost(run, id, `${actorName(actor)} sent ${id} to ${decider(run)} (needs-decision): ${rationale || "no reason given"}`);
     return { entry: e, applied: true, pending: e.pending_resolution ?? null };
   }
   const orig = originatorOf(run, entry);
@@ -495,7 +504,7 @@ function propose(
     if (actor.kind === "session" && sameSaid(prev.rationale, rationale || "")) {
       throw new Error(
         `${prev.id} already proposed ${status} for this reason on the same pane image and revisions, and the originator ` +
-          `disagreed: "${prev.counter ?? ""}". Meet that counterargument, withdraw the proposal, or leave it to the owner`,
+          `disagreed: "${prev.counter ?? ""}". Meet that counterargument, withdraw the proposal, or leave it to ${decider(run)}`,
       );
     }
   }
@@ -520,7 +529,7 @@ function propose(
     notified: false,
     nudges: 0,
     disputed: false,
-    escalated: owners ? (prev?.escalated ?? "the finding is with the owner") : null,
+    escalated: owners ? (prev?.escalated ?? `the finding is with ${decider(run)}`) : null,
   };
   saveEntry(run.id, entry.id, (x) => (x.pending_resolution = pending));
   if (prev) roomSystemPost(run, entry.id, `${pid} replaces the pending ${prev.id} (${prev.status}).`);
@@ -538,13 +547,21 @@ function propose(
     run.id,
     clip(
       `${entry.id}: ${actorName(actor)} proposes ${status} (${pid}); ` +
-        (owners ? "it is the owner's to decide" : `waits for the originating ${roleName(orig.role).toLowerCase()}'s agreement`),
+        (owners ? `it is ${decider(run)}'s to decide` : `waits for the originating ${roleName(orig.role).toLowerCase()}'s agreement`),
       LIMITS.activityLine,
     ),
     "info",
   );
   if (!owners) {
-    const r = orig.session_id && getSessionIndex(orig.session_id)
+    const known = !!orig.session_id && !!getSessionIndex(orig.session_id);
+    const later = known && triagePending(run) !== null;
+    if (later && !run.asks_due) {
+      run.asks_due = true;
+      putRun(run);
+    }
+    const r = later
+      ? "waiting"
+      : orig.session_id && known
       ? roomWake(run, orig.session_id, chanKey(run.id, entry.id), fp, proposalMessage(run, entry, pending))
       : "gone";
     if (r === "sent") {
@@ -584,7 +601,7 @@ export function proposalMessage(run: Run, e: LedgerEntry, p: PendingResolution):
     "findings reviewer) can agree for you. LOOK at the pane (sbr_pane_image) and answer on its channel:",
     `- agree: sbr_room_post({ run_id: "${run.id}", channel: "${e.id}", kind: "agree", proposal: "${p.id}", text: "<why, on the evidence>" })`,
     `- disagree: sbr_room_post({ run_id: "${run.id}", channel: "${e.id}", kind: "disagree", proposal: "${p.id}", text: "<your counterargument>", evidence })`,
-    `If you end ${LIMITS.idleEnds} turns without answering, ${e.id} goes to the owner as needs-decision (still unresolved).`,
+    `If you end ${LIMITS.idleEnds} turns without answering, ${e.id} goes to ${decider(run)} as needs-decision (still unresolved).`,
   ].join("\n");
 }
 
@@ -627,6 +644,7 @@ function ownerApply(run: Run, entry: LedgerEntry, status: LedgerStatus, by: stri
   if (status !== entry.status) writeLedgerStatus(run, entry.id, status, `the owner (${by})`, rationale);
   const e = saveEntry(run.id, entry.id, (x) => {
     x.pending_resolution = null;
+    if (isAutonomous(run)) x.ruling = status === "open" ? { text: clip(rationale, LIMITS.fix), at: nowIso(), routed: false } : null;
     if (isLedgerSettled(status)) {
       x.settled = { status, kind: "owner", rationale: clip(rationale, LIMITS.note), evidence: fp, by_role: OWNER, by_session: null, at: nowIso() };
     }
@@ -643,7 +661,42 @@ function ownerApply(run: Run, entry: LedgerEntry, status: LedgerStatus, by: stri
   return { entry: e, applied: true, pending: null };
 }
 
-function ownerText(id: string, why: string): string {
+/// The arbiter's decision on one of its cases (arbiter.ts checks that it is
+/// one, and that nothing changed since it was shown). `fixed` and
+/// `resolved-by-evidence` settle the entry with kind `arbiter`; `open` keeps
+/// it unsettled with what must change (`ruling`). It never waives and never
+/// touches a severity; the owner may overturn it any time (`ownerApply`).
+/// `counted` false: a side effect of another case (a thread, a fix image).
+export function arbiterApply(run: Run, id: string, status: "fixed" | "resolved-by-evidence" | "open", sid: string, rationale: string, ruling: string | null, counted = true): LedgerEntry {
+  const entry = getLedgerEntry(run.id, id);
+  if (!entry) throw new Error(`ledger entry ${id} is not in run ${run.id}'s ledger`);
+  if (entry.status === "waived") throw new Error(`${id} was waived by the owner; only the owner can change that`);
+  const fp = evidenceOf(run, entry.pane);
+  const p = entry.pending_resolution ?? null;
+  if (status !== entry.status) writeLedgerStatus(run, entry.id, status, "the arbiter", rationale);
+  const e = saveEntry(run.id, entry.id, (x) => {
+    x.pending_resolution = null;
+    if (counted) x.arbitrated = { n: x.arbitrated && sameEvidence(x.arbitrated.fp, fp) ? x.arbitrated.n + 1 : 1, fp };
+    if (status === "open") x.ruling = ruling ? { text: clip(ruling, LIMITS.fix), at: nowIso(), routed: false } : (x.ruling ?? null);
+    else {
+      x.ruling = null;
+      x.settled = { status, kind: "arbiter", rationale: clip(rationale, LIMITS.note), evidence: fp, by_role: "arbiter", by_session: sid, at: nowIso() };
+    }
+  });
+  appendPost(run, entry.id, {
+    kind: "decision",
+    author_role: "arbiter",
+    author_session: sid,
+    text: `The arbiter decided ${entry.id}: ${status}${p ? ` (pending ${p.id} ${p.status} closed)` : ""}. ${rationale}${status === "open" && ruling ? ` Must change: ${ruling}` : ""}`,
+    proposal_id: p?.id ?? null,
+    proposed_status: status,
+    fingerprint: fp,
+  });
+  return e;
+}
+
+function ownerText(run: Run, id: string, why: string): string {
+  if (isAutonomous(run)) return `${id} goes to the arbiter (needs-decision): ${why}. Nothing was resolved — the arbiter decides, or the originator can still agree.`;
   return `${id} goes to the owner (needs-decision): ${why}. Nothing was resolved — the owner decides on the page, or the originator can still agree.`;
 }
 
@@ -653,13 +706,13 @@ export function escalate(run: Run, id: string, why: string): void {
   const e = getLedgerEntry(run.id, id);
   if (!e || isLedgerSettled(e.status)) return;
   if (e.pending_resolution) saveEntry(run.id, id, (x) => x.pending_resolution && (x.pending_resolution.escalated = why));
-  if (e.status !== "needs-decision") writeLedgerStatus(requireRun(run.id), id, "needs-decision", "the room", clip(`needs the owner: ${why}`, LIMITS.note));
+  if (e.status !== "needs-decision") writeLedgerStatus(requireRun(run.id), id, "needs-decision", "the room", clip(`needs ${decider(run)}: ${why}`, LIMITS.note));
   roomSystemPost(
     run,
     id,
-    ownerText(id, why),
+    ownerText(run, id, why),
   );
-  appendActivity(run.id, clip(`${id} needs the owner's decision: ${why}`, LIMITS.activityLine), "info");
+  appendActivity(run.id, clip(`${id} needs ${decider(run)}'s decision: ${why}`, LIMITS.activityLine), "info");
 }
 
 /// The owner's waiver (the page's waive route) recorded on the channel.
@@ -703,7 +756,7 @@ function disputeOpened(run: Run, id: string, p: PendingResolution, counter: stri
     `Storyboarding run ${run.id}: the originator disagrees with your ${p.id} (${p.status}) on ${id}: "${counter}".`,
     "Answer on its channel with a NEW proposal that meets the counterargument (sbr_room_post kind \"proposal\", " +
       `proposal: { status }), or withdraw it (sbr_room_post({ run_id: "${run.id}", channel: "${id}", kind: "proposal", proposal: { withdraw: true }, text })).`,
-    `If ${LIMITS.idleEnds} turn ends (yours or the originator's) pass without either, ${id} goes to the owner as needs-decision. Nothing resolves on its own.`,
+    `If ${LIMITS.idleEnds} turn ends (yours or the originator's) pass without either, ${id} goes to ${decider(run)} as needs-decision. Nothing resolves on its own.`,
   ].join("\n");
   const r = roomWake(run, ps, chanKey(run.id, id), p.evidence, text);
   if (r === "gone" || r === "capped") escalate(requireRun(run.id), id, why);
@@ -720,7 +773,7 @@ function owedMessage(run: Run, sid: string, owed: LedgerLite[], asked: string[],
     if (silent) {
       lines.push(
         `Storyboarding run ${run.id}: your turn ended and ${one.pending_resolution.id} on ${one.id} still needs YOUR answer (agree or disagree). ` +
-          `Silence is not consent: one more turn without an answer sends ${one.id} to the owner.`,
+          `Silence is not consent: one more turn without an answer sends ${one.id} to ${decider(run)}.`,
       );
     }
     lines.push(proposalMessage(run, one, one.pending_resolution));
@@ -728,7 +781,7 @@ function owedMessage(run: Run, sid: string, owed: LedgerLite[], asked: string[],
     const panes = getPanes(run.id, run.sb_rev);
     lines.push(
       `Storyboarding run ${run.id}: ${owed.length} finding${owed.length === 1 ? "" : "s"} still need${owed.length === 1 ? "s" : ""} YOUR answer. ` +
-        `Silence is not consent: ${LIMITS.idleEnds} turns without any answer send them to the owner.`,
+        `Silence is not consent: ${LIMITS.idleEnds} turns without any answer send them to ${decider(run)}.`,
       ...owed.slice(0, OWED_LISTED).map((e) => {
         const p = e.pending_resolution!;
         const pane = panes[e.pane]?.label ?? `pane ${e.pane}`;
@@ -791,12 +844,12 @@ export function roomEnded(run: Run, sid: string): void {
           escalate(requireRun(run.id), e.id, disputeReason(cur.pending_resolution ?? (p as PendingResolution)));
           continue;
         }
-        roomSystemPost(run, e.id, `${p.id} is still disputed after a turn end; one more without a new proposal or a withdrawal sends ${e.id} to the owner.`);
+        roomSystemPost(run, e.id, `${p.id} is still disputed after a turn end; one more without a new proposal or a withdrawal sends ${e.id} to ${decider(run)}.`);
         if (sid === ps) owed.push(e);
         else if (ps) {
           const text =
             `Storyboarding run ${run.id}: ${p.id} on ${e.id} is still disputed ("${cur.pending_resolution?.counter ?? ""}"). Post a new proposal or withdraw it; ` +
-            `one more turn end without either sends ${e.id} to the owner.`;
+            `one more turn end without either sends ${e.id} to ${decider(run)}.`;
           const r = roomWake(run, ps, chanKey(run.id, e.id), evidenceOf(run, e.pane), text);
           if (r === "gone") escalate(requireRun(run.id), e.id, disputeReason(cur.pending_resolution ?? (p as PendingResolution)));
         }
@@ -809,8 +862,15 @@ export function roomEnded(run: Run, sid: string): void {
       }
       if (channelPosts(run.id, e.id).some((x) => x.author_session === sid && x.at >= p.at)) {
         // It answered on the channel (a question, evidence): the discussion goes on.
-        if (p.nudges) saveEntry(run.id, e.id, (x) => x.pending_resolution && (x.pending_resolution.nudges = 0));
-        continue;
+        // In an autonomous run that lets ONE turn pass, and it is asked again:
+        // a note never decided would hold the run for good.
+        if (isAutonomous(run) && !p.excused) {
+          saveEntry(run.id, e.id, (x) => x.pending_resolution && (x.pending_resolution.excused = true));
+          owed.push(e);
+          continue;
+        }
+        if (!isAutonomous(run) && p.nudges) saveEntry(run.id, e.id, (x) => x.pending_resolution && (x.pending_resolution.nudges = 0));
+        if (!isAutonomous(run)) continue;
       }
       const nudges = p.nudges + 1;
       saveEntry(run.id, e.id, (x) => x.pending_resolution && (x.pending_resolution.nudges = nudges));
@@ -857,16 +917,16 @@ function escalateGone(run: Run, owed: LedgerLite[]): void {
         if (x.pending_resolution) x.pending_resolution.escalated = why;
         if (x.status === "needs-decision") return;
         x.status = "needs-decision";
-        x.note = clip(`needs the owner: ${why}`, LIMITS.note);
+        x.note = clip(`needs ${decider(run)}: ${why}`, LIMITS.note);
         x.updated_at = nowIso();
       });
       if (e.status !== "needs-decision") continue;
       ids.push(id);
-      writePost(run, id, { kind: "system", author_role: "plugin", author_session: null, text: ownerText(id, why), fingerprint: { ...base, pane_sha: panes[e.pane]?.image ?? null } }, idx);
+      writePost(run, id, { kind: "system", author_role: "plugin", author_session: null, text: ownerText(run, id, why), fingerprint: { ...base, pane_sha: panes[e.pane]?.image ?? null } }, idx);
     }
   });
   putDoc(ROOM, run.id, idx);
-  appendActivity(run.id, clip(`${ids.length} findings need the owner's decision (${ids.slice(0, 8).join(", ")}${ids.length > 8 ? ", …" : ""}): ${why}`, LIMITS.activityLine), "info");
+  appendActivity(run.id, clip(`${ids.length} findings need ${decider(run)}'s decision (${ids.slice(0, 8).join(", ")}${ids.length > 8 ? ", …" : ""}): ${why}`, LIMITS.activityLine), "info");
 }
 
 /// The run goes on after a pause (the owner resumed it, a change was
@@ -877,7 +937,14 @@ function escalateGone(run: Run, owed: LedgerLite[]): void {
 export function wakeAfterPause(run: Run, briefed: string[] = []): string[] {
   if (!isLive(run)) return [];
   const bySid = new Map<string, LedgerLite[]>();
-  for (const e of ledgerLite(run.id)) {
+  // An autonomous run with a triage under way asks its originators when that
+  // is done, once for everything (`askOriginators`).
+  const later = triagePending(run) !== null;
+  if (later && !run.asks_due) {
+    run.asks_due = true;
+    putRun(run);
+  }
+  for (const e of later ? [] : ledgerLite(run.id)) {
     const sid = owedBy(run, e);
     if (sid) bySid.set(sid, [...(bySid.get(sid) ?? []), e]);
   }
@@ -892,6 +959,15 @@ export function wakeAfterPause(run: Run, briefed: string[] = []): string[] {
     else if (r === "gone" && owed.length) escalateGone(run, owed);
   }
   return woken;
+}
+
+/// The triage is done: every session that owes an answer is asked now, in one
+/// message each, however many batches the proposals came from.
+export function askOriginators(run: Run): void {
+  if (!run.asks_due || !isLive(run)) return;
+  run.asks_due = false;
+  putRun(run);
+  wakeAfterPause(run);
 }
 
 /// An originator was sent a pending resolution and has not answered yet, or
@@ -1005,7 +1081,7 @@ export function settledRationales(run: Run, panes: number[], role?: string): Rec
       role: e.role,
       status: e.status,
       message: e.message,
-      decided_by: e.settled!.kind === "owner" ? "owner" : `originating ${e.settled!.by_role}`,
+      decided_by: e.settled!.kind !== "agree" ? e.settled!.kind : `originating ${e.settled!.by_role}`,
       rationale: e.settled!.rationale,
       evidence: e.settled!.evidence,
       at: e.settled!.at,
@@ -1023,7 +1099,7 @@ export function assertMayReraise(run: Run, e: LedgerEntry, sid: string, fp: Evid
   const countered = channelPosts(run.id, e.id).some((p) => p.kind === "counter" && p.author_session === sid && p.at >= e.settled!.at);
   if (countered) return;
   throw new Error(
-    `${e.id} was settled ${e.status} (${e.settled.kind === "owner" ? "the owner decided" : "its originator agreed"}) on this same ` +
+    `${e.id} was settled ${e.status} (${e.settled.kind === "owner" ? "the owner decided" : e.settled.kind === "arbiter" ? "the arbiter decided" : "its originator agreed"}) on this same ` +
       `evidence (pane image and environment unchanged): "${e.settled.rationale}". To raise it again, first reply to that ` +
       `rationale with sbr_room_post({ channel: "${e.id}", kind: "counter", text: "<what it misses>" }), then file it again. ` +
       "If the pane or the environment changed since, it is a fresh look and allowed.",
@@ -1051,7 +1127,7 @@ export function toolRoomPost(args: any, context: any): unknown {
     throw new Error(`run ${run.id} is ${run.status}; its room is read-only`);
   }
   const kind = reqEnum(a, "kind", ROOM_POST_KINDS);
-  if (role === "orchestrator" && kind !== "note") throw new Error(`the orchestrator cannot post ${kind}: ${MEDIATOR}`);
+  if (role === "orchestrator" && kind !== "note") throw new Error(`the orchestrator cannot post ${kind}: ${mediator(run)}`);
   const channel = requireChannel(run, a.channel);
   const entry = channel === GENERAL ? null : getLedgerEntry(run.id, channel);
   if (hiddenFor(roomHidden(run, sid), entry ? entry.pane : null)) throw new Error(HIDDEN);
@@ -1100,7 +1176,7 @@ export function toolRoomPost(args: any, context: any): unknown {
       if (!isOrig) {
         throw new Error(
           `only the session that filed ${e.id} (the originating ${roleName(orig.role).toLowerCase()}, session ${orig.session_id ?? "unknown"}) ` +
-            "can agree to resolve it, or the owner on the page; post a note or evidence instead",
+            "can agree to resolve it, or " + (isAutonomous(run) ? "the arbiter decides it" : "the owner on the page") + "; post a note or evidence instead",
         );
       }
       post = appendPost(run, e.id, { kind: "agree", author_role: role, author_session: sid, text, evidence, mentions: mentions.names, proposal_id: p.id, proposed_status: p.status, fingerprint: fp });
@@ -1158,12 +1234,12 @@ export function toolRoomPost(args: any, context: any): unknown {
     entry: fresh ? channelHeader(requireRun(run.id), fresh) : null,
     woken: woken.map((s) => roomMembers(run)[s] ?? s),
     next: paused
-      ? `Stored. The run is ${(getRun(run.id) ?? run).status}: it waits for the owner and nobody is woken by a post. End your turn and do not post ` +
+      ? `Stored. The run is ${isAutonomous(run) ? "paused" : `${(getRun(run.id) ?? run).status}: it waits for the owner`} and nobody is woken by a post. End your turn and do not post ` +
         "again; you are messaged when the run goes on, if you owe anything."
       : !post
         ? `${String(outcome.already_pending)} already proposes exactly this on the same evidence; nothing was added. End your turn.`
         : owners
-          ? `Posted. ${channel} is the owner's to decide, so nobody is woken. End your turn.`
+          ? `Posted. ${channel} is ${decider(run)}'s to decide, so nobody is woken. End your turn.`
           : "Posted. End your turn; you are messaged when someone answers.",
   };
 }
@@ -1185,7 +1261,7 @@ export function toolRoomRead(args: any, context: any): unknown {
       header: e ? channelHeader(run, e) : null,
       posts,
       next: e?.pending_resolution
-        ? `${e.id} has a pending resolution ${e.pending_resolution.id} (${e.pending_resolution.status}); only its originator's agree (or the owner) applies it.`
+        ? `${e.id} has a pending resolution ${e.pending_resolution.id} (${e.pending_resolution.status}); only its originator's agree (or ${decider(run)}) applies it.`
         : "Post with sbr_room_post({ run_id, channel, kind, text, evidence?, proposal?, mentions? }).",
     };
   }
@@ -1275,7 +1351,7 @@ export const ROOM_TOOL_SCHEMAS = [
       "(SB-F010). kind note | evidence (anyone), proposal { status: fixed | resolved-by-evidence | open } or { withdraw: true }, " +
       "counter (a reply to a finding's stored rationale, required before re-raising it on unchanged evidence), agree / " +
       "disagree with a pending resolution (proposal: its PR id; disagree needs the counterargument). Only the finding's " +
-      "ORIGINATING session's agree (or the owner) resolves it; silence never does. The orchestrator mediates: notes only.",
+      "ORIGINATING session's agree (or the arbiter, or the owner on the page) resolves it; silence never does. The orchestrator mediates: notes only.",
     input_schema: {
       type: "object",
       properties: {

@@ -11,6 +11,7 @@
 
 import { computedFindings, geoForReview } from "./geo";
 import { orchestrateSend, orchestrateTerminate } from "./host";
+import { noteRun, onDemand, unlocked } from "./lock";
 import { changeMessage, findingsReviewerMessage, reviewDoneMessage, spawnMessage } from "./prompt";
 import {
   type EnvScope,
@@ -47,12 +48,16 @@ import {
 } from "./records";
 import { isFrozen } from "./legacy";
 import {
+  REVIEWS,
+  RUNS,
+  reviewKey,
   appendActivity,
   clip,
   getEnv,
   getLedger,
   getPanes,
   getReview,
+  getRun,
   isStorageError,
   listReviews,
   nowIso,
@@ -72,10 +77,12 @@ import {
   type Run,
   type Severity,
   LIMITS,
+  isAutonomous,
   isLedgerSettled,
   isLive,
 } from "./types";
 import { artistBusy } from "./writeTools";
+import { advance, finishRun, holdsBatch, reviewBound, startClosing } from "./autopilot";
 import { requestLedgerStatus, roomSystemPost, wakeAfterPause } from "./room";
 
 // ── Ids and small helpers ───────────────────────────────────────────────────
@@ -167,6 +174,11 @@ export function createReview(
   if (reviews.length >= LIMITS.reviews) {
     throw new Error(`run ${run.id} already has ${reviews.length} reviews, the limit for one run`);
   }
+  // THE HARD BOUND of an autonomous run: past `reviewBound` it is closing
+  // (autopilot.ts), which takes one waiting change review and one last review.
+  if (isAutonomous(run) && reviews.length >= reviewBound(run) + 2) {
+    throw new Error(`run ${run.id} already has ${reviews.length} reviews, the most an autonomous run with this round cap may have`);
+  }
   const round = kind === "change" ? reviews.filter((r) => r.kind === "change").length + 1 : 0;
   const review: Review = {
     id: newId("rv"),
@@ -205,6 +217,7 @@ export function createReview(
 function freezeAndStaff(run: Run, review: Review): void {
   review.sb_rev = run.sb_rev;
   review.env_rev = run.env_rev;
+  if (isAutonomous(run)) review.looks_rev = Number(run.looks_rev) || 0;
   review.roles = {};
   for (const role of run.settings.roles) review.roles[role] = freshRoleState(run, role, review.scope);
   review.status = "running";
@@ -285,6 +298,11 @@ export interface FindingInput {
   /// Issue sweep: the ledger id of the finding whose sweep found this one.
   sweep_of?: string | null;
   sweep_of_uid?: string | null;
+}
+
+/// The operation that writes a review (part of an intent).
+export function reviewPut(review: Review): Op {
+  return { op: "put", c: REVIEWS, k: reviewKey(review.run_id, review.id), d: review };
 }
 
 /// Record a finding: write it and open or reopen its ledger entry. In a
@@ -423,11 +441,6 @@ export function recordFinding(
 
   const ops: Op[] = [...findingOps(run.id, review.id, finding, rk), ledgerEntryPut(run.id, entry)];
   if (extra) ops.push(...extra(finding));
-  commitWrites(run.id, `finding ${lid}`, ops);
-  if (withdrawn) {
-    roomSystemPost(run, lid, `${review.label} found ${lid} again, so the pending resolution ${withdrawn} is withdrawn.`);
-  }
-
   const role = review.roles[input.role];
   if (role) {
     role.findings = (Number(role.findings) || 0) + 1;
@@ -437,11 +450,17 @@ export function recordFinding(
     if (!finding.computed) role.panes[String(input.pane)] = "finding";
   }
   if (kind === "new") review.tally.new = (Number(review.tally.new) || 0) + 1;
-  putReview(review);
-
-  run.open_findings = openCount(ledgerLite(run.id));
+  // The review's and the run's counts are part of the same write: a call
+  // killed half-way leaves an intent that finishes all of it.
+  run.open_findings = openCount([...ledgerLite(run.id).filter((e) => e.uid !== entry.uid), entry]);
   run.now = clip(`${input.severity} on pane ${input.pane}: ${input.message}`, LIMITS.activityLine);
-  touchRun(run);
+  run.updated_at = nowIso();
+  ops.push(reviewPut(review), { op: "put", c: RUNS, k: run.id, d: run });
+  commitWrites(run.id, `finding ${lid}`, ops);
+  if (withdrawn) {
+    roomSystemPost(run, lid, `${review.label} found ${lid} again, so the pending resolution ${withdrawn} is withdrawn.`);
+  }
+
   appendActivity(
     run.id,
     `${input.severity} · pane ${input.pane} · ${input.role}${kind ? ` (${kind})` : ""}: ${input.message}`,
@@ -724,7 +743,10 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
     // A change review that no longer finds an entry does NOT fix it: it
     // proposes `fixed` to the entry's originator, who alone (or the owner)
     // can agree (room.ts, requestLedgerStatus).
-    batchDigests(() => {
+    // The last review of a closing run is reported, not worked: what it no
+    // longer saw is said in the report, and nobody is asked again.
+    const last = run.closing?.final_review_id === review.id;
+    if (!last) batchDigests(() => {
       for (const id of fixed) {
         const e = getLedgerEntry(run.id, id);
         if (!e || isLedgerSettled(e.status)) continue;
@@ -734,7 +756,7 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
       }
     });
     review.tally = { fixed: fixed.length, still: still.length, new: Number(review.tally.new) || 0 };
-    for (const id of fixed) {
+    for (const id of last ? [] : fixed) {
       const e = getLedgerEntry(run.id, id);
       if (!e || isLedgerSettled(e.status) || e.pending_resolution) continue;
       try {
@@ -775,6 +797,20 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   // The round cap and a twice-regressed entry pause the run for the owner.
   const changeDone = listReviews(run).filter((r) => r.kind === "change" && r.status === "done").length;
   const pause = ownerPauseReason(after, changeDone, run.settings.roundCap);
+  // An autonomous run never pauses for it: it goes on to its end, and what
+  // its last review found is recorded and reported, not sent round again.
+  if (isAutonomous(run) && (run.closing || pause)) {
+    run.phase = "findings";
+    if (run.closing) {
+      run.now = clip(`${review.label} done: ${findingCount} finding${findingCount === 1 ? "" : "s"}; closing`, LIMITS.activityLine);
+      touchRun(run);
+    } else {
+      touchRun(run);
+      startClosing(run, pause!);
+      if (findingCount > 0) tell(run, findingsReviewerMessage(run, review, findingCount));
+    }
+    return true;
+  }
   if (pause) {
     run.status = "needs-owner";
     run.owner_reason = clip(pause, LIMITS.activityLine);
@@ -816,6 +852,10 @@ export function closeIfDone(run: Run, review: Review): boolean {
   if (closingReasons(review, roles, ledgerLite(run.id)).length) return false;
   // The digest says so: the records themselves decide.
   if (closingReasons(review, roles, Object.values(getLedger(run.id).entries)).length) return false;
+  if (isAutonomous(run)) {
+    finishRun(run, "clear", "every reviewer clear on the final review and the ledger settled", 0);
+    return true;
+  }
   run.status = "closed";
   run.phase = "close";
   run.now = "Closed: every reviewer clear on the final review and the ledger settled";
@@ -864,6 +904,9 @@ export function submitChange(
 ): { change: Change; review: Review; joined: boolean; superseded: string | null } {
   if (run.status === "closed" || run.status === "cancelled" || run.status === "failed") {
     throw new Error(`run ${run.id} is ${run.status}; no change can be reviewed`);
+  }
+  if (run.closing?.final_review_id) {
+    throw new Error(`run ${run.id} is in its last review and closes after it (${run.closing.reason}); no change can be reviewed`);
   }
   if (run.pane_count <= 0) {
     throw new Error(`run ${run.id} has no panes registered yet; call sbr_set_panes before recording a change`);
@@ -928,7 +971,9 @@ export function submitChange(
   change.review_id = review.id;
   putChange(change);
   run.change_ids = [...(run.change_ids ?? []), change.id];
-  const paused = run.status === "needs-owner";
+  // An autonomous run that is paused goes on by its own rules or by a resume;
+  // only the owner's own change lifts it too.
+  const paused = run.status === "needs-owner" && (!isAutonomous(run) || by.startsWith("user"));
   if (paused) {
     // The owner (or a session) has acted on what paused the run.
     run.status = "reviewing";
@@ -947,7 +992,9 @@ export function submitChange(
     })`,
     "info",
   );
-  tell(run, changeMessage(run, review, change, joined));
+  // An autonomous run's changes are the plugin's own: the orchestrator has
+  // nothing to add to them, and hears of the review when it starts.
+  if (!isAutonomous(run)) tell(run, changeMessage(run, review, change, joined));
   // The run goes on: whoever owes something hears of it, once.
   if (paused) wakeAfterPause(run, run.session_id ? [run.session_id] : []);
   return { change, review, joined, superseded: supersededId };
@@ -966,7 +1013,26 @@ export function submitChange(
 /// still running waits for it. Two reviews running at once would put two
 /// sessions of the same role on the same panes, and the page shows one live
 /// review.
+///
+/// A page poll (and a tool that only reads) does not hold the run's lock: it
+/// looks whether anything is due, and only then takes the lock, for the tick
+/// alone. When another call has it, that call's own tick does the work.
 export function tick(run: Run): { started: string[]; closed: boolean } {
+  if (!unlocked(run.id)) return tickNow(run);
+  noteRun(run.id);
+  const nothing = { started: [], closed: false };
+  return onDemand(
+    run.id,
+    () => tickNow(JSON.parse(JSON.stringify(run))),
+    () => {
+      const now = getRun(run.id);
+      return now ? tickNow(now) : nothing;
+    },
+    nothing,
+  );
+}
+
+function tickNow(run: Run): { started: string[]; closed: boolean } {
   const started: string[] = [];
   // A run in the old storage layout is read-only until the owner migrates
   // it (legacy.ts): nothing is due, nothing is repaired.
@@ -981,8 +1047,11 @@ export function tick(run: Run): { started: string[]; closed: boolean } {
   for (const review of listReviews(run)) {
     if (review.status === "running") finishReviewIfDone(run, review);
   }
+  const auto = isAutonomous(run);
+  // A paused autonomous run starts nothing.
+  if (auto && !isLive(run)) return { started, closed: run.status === "closed" };
 
-  if (!listReviews(run).some((r) => r.status === "running")) {
+  if (!listReviews(run).some((r) => r.status === "running") && !holdsBatch(run)) {
     const due = listReviews(run)
       .filter((r) => r.status === "batching" && (Number(r.batch_deadline) || 0) <= nowMs())
       .sort((a, b) => (Number(a.batch_deadline) || 0) - (Number(b.batch_deadline) || 0));
@@ -992,7 +1061,8 @@ export function tick(run: Run): { started: string[]; closed: boolean } {
     }
   }
 
-  if (run.status === "reviewing") maybeStartFinalReview(run, started);
+  if (run.status === "reviewing" && !run.closing) maybeStartFinalReview(run, started);
+  if (auto) advance(run);
   return { started, closed: run.status === "closed" };
 }
 

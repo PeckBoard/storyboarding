@@ -361,7 +361,18 @@ export const RUN_TOOL_SCHEMAS = [
               type: "integer",
               minimum: LIMITS.roundCapMin,
               maximum: LIMITS.roundCapMax,
-              description: `Change reviews that may leave a blocker or major open before the run pauses for the owner (default ${DEFAULT_ROUND_CAP}).`,
+              description: `Change reviews that may leave a blocker or major open before the run goes on to its last review and closes (with autonomous false: pauses for the owner) (default ${DEFAULT_ROUND_CAP}).`,
+            },
+            autonomous: {
+              type: "boolean",
+              description:
+                "Default true: the run goes from start to finish without asking anybody. What its sessions cannot settle an " +
+                "independent arbiter session decides, and it closes with a report of what is still open. false: disputes, " +
+                "fix images and the round cap wait for the owner on the page.",
+            },
+            arbiter_model: {
+              type: "string",
+              description: "Model id of the arbiter (it must read images). Default: the model of the reviewers that read drawings. Fable models are not used.",
             },
             roles: {
               type: "array",

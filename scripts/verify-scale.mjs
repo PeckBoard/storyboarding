@@ -93,6 +93,23 @@ async function tool(name, args) {
   report(name, r, error);
   return out;
 }
+/// Hold the run's lock (src/lock.ts) around a change made straight in the
+/// scratch database: a plugin call that read the document before would write
+/// over it.
+async function withRunLock(db, runId, change) {
+  const at = new Date().toISOString();
+  const take = db.prepare("INSERT OR IGNORE INTO plugin_data (plugin_id, collection, key, data, created_at, updated_at) VALUES ('storyboarding','lock',?,?,?,?)");
+  for (let i = 0; ; i++) {
+    if (take.run(runId, JSON.stringify({ token: "script", at: Date.now(), what: "script" }), at, at).changes) break;
+    if (i > 500) throw new Error("the run stayed locked");
+    await sleep(20);
+  }
+  try {
+    change();
+  } finally {
+    db.prepare("DELETE FROM plugin_data WHERE plugin_id='storyboarding' AND collection='lock' AND key=?").run(runId);
+  }
+}
 /// Seat the chat session in the run (scratch database only) as `role`.
 function seat(role, review) {
   const d = new DatabaseSync(file);
@@ -128,6 +145,27 @@ unseat();
 await route("POST room/decide", "POST", `${API}/room/decide`, { id, ledger_id: didOf(3), status: "fixed", note: "Checked by the owner." });
 await route("POST resume", "POST", `${API}/resume`, { id, note: "Go on." });
 await route("GET run (live)", "GET", `${API}/run?id=${id}`);
+// The arbiter's calls on the live queue: this chat session takes its seat
+// (scratch database only) and decides one whole group.
+seat("arbiter", null);
+{
+  const d = new DatabaseSync(file);
+  d.exec("PRAGMA busy_timeout=10000");
+  let doc = null;
+  await withRunLock(d, id, () => {
+    const row = d.prepare("SELECT data FROM plugin_data WHERE plugin_id='storyboarding' AND collection='arbiter' AND key=?").get(id);
+    doc = row ? JSON.parse(row.data) : null;
+    if (doc) d.prepare("UPDATE plugin_data SET data=? WHERE plugin_id='storyboarding' AND collection='arbiter' AND key=?").run(JSON.stringify({ ...doc, session_id: sid, status: "working", batch: 0 }), id);
+  });
+  if (!doc) report("the resume started an arbiter", { status: 200, text: "", ms: 0 }, "no arbiter document");
+  d.close();
+  const n = await tool("sbr_arbiter_next", {});
+  const all = n?.case ? [n.case, ...(n.same_view ?? [])] : [];
+  console.log(`     ${n?.waiting} cases wait; ${all.length} given together`);
+  const out = await tool("sbr_arbiter_decide", { decisions: all.map((c) => ({ case_id: c.case_id, evidence: c.evidence, decision: "open", must_change: "Move the glove.", reason: "The glove is drawn on the scanner arm." })) });
+  if (out?.decided !== all.length || !all.length) report("every case of the group decided", { status: 200, text: "", ms: 0 }, JSON.stringify(out).slice(0, 200));
+}
+unseat();
 void BIG_ROLES;
 void sidOf;
 

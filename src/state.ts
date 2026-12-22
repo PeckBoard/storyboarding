@@ -30,6 +30,9 @@ import { isLegacyRun } from "./legacy";
 import { failedRoles, repairNeeded } from "./resume";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
+import { arbiterView } from "./arbiter";
+import { REPLACE_MAX, reviewBound } from "./autopilot";
+import { type ReportHead, decisionCount, decisionsFrom, getReportHead, reportRows } from "./report";
 import { type Thread, getThread, threadsView } from "./threads";
 import { findingRows, findingsById, findingsLite, healLedgerDigest, ledgerLite } from "./records";
 import { roomView } from "./room";
@@ -70,6 +73,7 @@ import {
   ROLE_INFO,
   TEXT_ONLY_ROLES,
   isLive,
+  isAutonomous,
   runMode,
 } from "./types";
 
@@ -93,6 +97,7 @@ export function roleInfos(): RoleInfo[] {
     "findings_reviewer",
     "artist",
     "fix_desk",
+    "arbiter",
   ];
   return ids.map((id) => ({
     id,
@@ -255,6 +260,8 @@ function threadList(run: Run): (Thread & { posts_cut?: number })[] {
 ///   channels&from=N             { channels, channels_total }
 ///   findings&review=R&from=N    { findings, findings_total } (N from the oldest)
 ///   thread&thread=T             { thread }
+///   report&from=N               { rows, unsettled } (the final report's open findings)
+///   decisions&from=N            { decisions, decisions_total } (the arbiter's, oldest first)
 export function runPart(id: unknown, part: string, q: { from?: string; review?: string; thread?: string }): Record<string, unknown> {
   const run = requireRun(id);
   const from = q.from === undefined || q.from === "" ? 0 : Number(q.from);
@@ -273,7 +280,9 @@ export function runPart(id: unknown, part: string, q: { from?: string; review?: 
     if (!t) throw new Error(`thread ${String(q.thread ?? "")} is not a thread of run ${run.id}`);
     return { part, thread: t };
   }
-  throw new Error(`part must be one of ledger, channels, findings, thread; got '${part}'`);
+  if (part === "report") return { part, from, rows: reportRows(run.id, from), unsettled: getReportHead(run.id)?.unsettled ?? 0 };
+  if (part === "decisions") return { part, from, decisions: decisionsFrom(run.id, from), decisions_total: decisionCount(run.id) };
+  throw new Error(`part must be one of ledger, channels, findings, thread, report, decisions; got '${part}'`);
 }
 /// The computed geometry of the revision the shown review froze, grouped by
 /// pane for the page's 2D and 3D views (PLAN.md, HTTP Routes).
@@ -318,6 +327,34 @@ function repairOf(run: Run, panes: PaneView[]): (ReturnType<typeof repairNeeded>
   }
 }
 
+
+/// What the page needs to show an autonomous run: bounded; the report's rows
+/// and the decisions come with `part=`.
+export interface AutonomyView {
+  on: boolean;
+  outcome: Run["outcome"] | null;
+  closing: Run["closing"] | null;
+  arbiter: Record<string, unknown> | null;
+  /// The final (or, for a failed run, partial) report's head.
+  report: ReportHead | null;
+  reviews: { run: number; most: number };
+  replacements: { max: number; n: Record<string, number> };
+  approval_wait: Run["approval_wait"] | null;
+}
+
+function autonomyView(run: Run, reviews: number): AutonomyView {
+  const on = isAutonomous(run);
+  return {
+    on,
+    outcome: run.outcome ?? null,
+    closing: run.closing ?? null,
+    arbiter: on && !isLegacyRun(run.id) ? arbiterView(run) : null,
+    report: getReportHead(run.id),
+    reviews: { run: reviews, most: reviewBound(run) + 2 },
+    replacements: { max: REPLACE_MAX, n: run.replacements?.n ?? {} },
+    approval_wait: run.approval_wait ?? null,
+  };
+}
 
 /// The run page: everything one run's screen needs in one answer. It can be
 /// opened straight from a `#/run/<id>` URL, with no `GET state` behind it, so
@@ -374,6 +411,8 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   /// or is bound to another entry): resume.ts `repairNeeded`, plus the
   /// origin pane's label from the panes above. Empty when nothing is owed.
   repair_needed: (ReturnType<typeof repairNeeded>[number] & { pane_label: string | null })[];
+  /// Autonomous runs (docs/WRITER.md, Autonomous Runs).
+  autonomy: AutonomyView;
 } {
   const found = requireRun(id);
   tick(found);
@@ -439,6 +478,7 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   return {
     run: runSummary(run),
     repair_needed: repairOf(run, panes),
+    autonomy: autonomyView(run, all.length),
     activity: getActivity(run.id),
     roles: roleInfos(),
     phases: PHASES.map((id2) => ({ id: id2, label: PHASE_LABELS[id2] })),

@@ -115,7 +115,8 @@ const st = await tool(user.token, "sbr_start", {
   manuscript: "manuscript/ch4.md",
   storyboard_source: "boards/v10",
   model,
-  settings: { roles: ROLES, batchWindowSec: 5, roundCap: 6 },
+  // This drives the OWNER's flow; an autonomous run is verify-autonomous.mjs.
+  settings: { roles: ROLES, batchWindowSec: 5, roundCap: 6, autonomous: false },
 });
 const rid = st.run.id;
 const orcSid = st.run.session_id;

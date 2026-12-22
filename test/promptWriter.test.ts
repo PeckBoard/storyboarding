@@ -25,7 +25,7 @@ function writeRun(extra: Record<string, unknown> = {}): Run {
     env_rev: 0,
     status: "intake",
     phase: "ingest",
-    settings: { batchWindowSec: 60, roundCap: 3, roles: ["dialogue"], models: { dialogue: "claude:x" } },
+    settings: { autonomous: false, batchWindowSec: 60, roundCap: 3, roles: ["dialogue"], models: { dialogue: "claude:x" } },
     model: "claude:x",
     session_id: "s1",
     review_ids: [],

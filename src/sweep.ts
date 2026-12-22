@@ -19,7 +19,7 @@
 //   sweep/<run>:<review>               index head (records.ts)
 //   sweep/<run>:<review>/<finding_id>  one SweepItem
 
-import { type FindingInput, recordFinding } from "./flow";
+import { type FindingInput, recordFinding, reviewPut } from "./flow";
 import { type Op, type SweepLite, changedSweepOps, commitWrites, readSweepItem, readSweepItems, resolveUid, sweepsLite } from "./records";
 import { afterReviewerCall, reviewerContext } from "./sessionTools";
 import { clip, getPanes, nowIso } from "./store";
@@ -106,8 +106,10 @@ function markWritten(doc: SweepDoc): void {
   if (base) for (const i of doc.items) base.set(i.finding_id, JSON.stringify(i));
 }
 
-function putSweeps(doc: SweepDoc): void {
-  commitWrites(doc.run_id, `sweep ${doc.review_id}`, sweepOps(doc));
+/// An answer and what the role still owes after it, in one write.
+function putAnswer(doc: SweepDoc, review: Review, all: SweepLite[]): void {
+  syncSweepOwed(review, all);
+  commitWrites(doc.run_id, `sweep ${doc.review_id}`, [...sweepOps(doc), reviewPut(review)]);
   markWritten(doc);
 }
 
@@ -290,7 +292,6 @@ export function toolSweep(args: any, context: any): unknown {
   const note = optString(a, "note", LIMITS.evidence);
   const box = boxArg(a, "box");
 
-  // Check first (throws without writing), then record the linked finding.
   // Check first (throws without writing), then record the linked finding
   // and the answer TOGETHER (one intent): a hit can no longer leave a
   // finding whose sweep answer was never saved.
@@ -321,13 +322,12 @@ export function toolSweep(args: any, context: any): unknown {
     if (folded) markWritten(doc);
     else {
       applyAnswer(item, pane, true, paneCount, { note, linked, at: nowIso() });
-      putSweeps(doc);
+      putAnswer(doc, review, now());
     }
   } else {
     applyAnswer(item, pane, a.same, paneCount, { note, linked, at: nowIso() });
-    putSweeps(doc);
+    putAnswer(doc, review, now());
   }
-  syncSweepOwed(review, now());
   afterReviewerCall(run, review, role);
   const left = owedPanes(item);
   const owed = allOwed(item);

@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v2.3.0, installed with `skill_update`). The skill body below and the
+> (v2.4.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -27,7 +27,7 @@ continuity map is the plugin's environment model.
 | Creates the run and its orchestrator session, derives every status from the tool calls it accepts | Pick the folder, the manuscript, the storyboard source, the references and a model per role |
 | Spawns one fresh reviewer session per role per review and briefs it (`sbr_brief`) | Call `sbr_start`, then watch the run (`sbr_get`, `sbr_list`, the Storyboards page) |
 | Computes the 2D and 3D geometry checks on every environment commit and every review | Record every fix with `sbr_submit_change` as soon as it is made |
-| Keeps the ledger: stable ids, `still`/`new`/proposed `fixed`, regressions, the round cap, and the run room where findings are argued out; only a finding's originating reviewer (by agreeing) or the owner resolves it | Settle `needs-decision` entries and proposed waivers with the user |
+| Keeps the ledger: stable ids, `still`/`new`/proposed `fixed`, regressions, the round cap, and the run room where findings are argued out; only a finding's originating reviewer (by agreeing) or the owner resolves it; what they cannot settle an independent arbiter session decides | Nothing: a run asks nobody anything. Report what its final report leaves open |
 | Starts the final review and closes the run by itself | Deliver the storyboard, the ledger and the model summary at the end |
 
 ## Preparing a Run
@@ -46,9 +46,55 @@ continuity map is the plugin's environment model.
   need a vision-capable model. Never use a Fable model anywhere.
 - **Settings**: `batchWindowSec` (default 60) is how long a change review
   batches before it runs; `roundCap` (default 3) is how many change reviews may
-  leave a blocker or major open before the run pauses for the owner; `roles`
+  leave a blocker or major open before the run goes on to its last review and
+  closes; `autonomous` (default true, see Autonomous Runs); `arbiter_model`
+  (default: the model of the reviewers that read drawings; it must read
+  images); `roles`
   enables fewer than the eleven (drop `timing_sound` when there are no timings
   or audio).
+
+## Autonomous Runs
+
+A run goes from start to finish without asking anybody
+(`settings.autonomous`, default true). **No session of a run ever asks the
+owner or the user a question, uses `ask_user` or waits for a person's answer**,
+and you do not put its findings to the user while it runs either.
+
+- What the sessions cannot settle goes to the **arbiter**: a fresh session the
+  plugin creates itself, with no other part in the run. It decides disputed and
+  unanswered resolutions, findings whose originator is gone, `needs-decision`
+  entries, issue threads nobody could rule, contradicting fix requests and
+  proposed fix images, one case at a time (`sbr_arbiter_next`,
+  `sbr_arbiter_decide`), after looking at the panes. It never waives, never
+  changes a severity and decides nothing that is not a case. Every other
+  session is refused its tools.
+- The originating reviewer is still asked first, and its silence is still not
+  agreement: it only makes a case.
+- Findings are triaged in batches of at most 40, a fresh findings reviewer
+  each. If your brief gives you a `batch`, that is your whole part: set every
+  entry in it and end your turn. `likely_duplicates` only points at entries that
+  may be the same problem; each still gets its own status.
+- A silent or lost session is replaced by a fresh one, at most twice per role
+  and round. Then a reviewer role is marked failed and reported; an artist or
+  orchestrator that cannot be replaced ends the run as `failed` with a partial
+  report.
+- At the round cap, or when an entry came back twice, or when nothing more can
+  be fixed, the arbiter clears its queue, ONE last review of every pane runs if
+  anything changed since the last full one, and the run closes as `closed` with
+  the outcome `clear` or `closed_with_open_findings` and a **final report**:
+  every open finding with why it is open, the arbiter's decisions, the counts,
+  revisions and models.
+- The owner may overturn any decision, accept or reject a fix image and waive a
+  MINOR on the page at any time; whoever decides first wins.
+- It still stops for a storage error or a missing folder, with the reason. A
+  usage limit pauses it, and it goes on by itself once that session works
+  again. A command waiting for approval in Peckboard is not silence: approve it
+  ('always') so the artist and the fix desk can convert their images.
+
+With `autonomous: false` disputes, fix images and the round cap wait for the
+owner on the page. Where a section below says the owner decides or the run
+pauses, that is this older flow; in an autonomous run read "the arbiter
+decides" and "the run goes on".
 
 ## Starting the Run
 
@@ -126,11 +172,10 @@ The orchestrator then works through extra phases before the review:
    it with `sbr_pane_drawn`. Each brief names the first pane each character
    was drawn in as their canonical look. After the last pane the plugin
    registers the panes and starts round 1 by itself.
-   If the artist ends three turns in a row without handing a pane in, the run
-   pauses as `needs-owner` ("The artist has not handed in …"): open the
-   artist's session — it is most likely waiting for a command approval —
-   approve it ('always'), and the run picks itself back up when the pane is
-   handed in.
+   If the artist ends three turns in a row without handing a pane in, a fresh
+   artist takes over (with `autonomous: false` the run pauses as
+   `needs-owner`). An artist whose command waits for approval is neither
+   counted nor replaced: approve it ('always').
 
 In write mode the reviewers check dialogue, coverage and timing against the
 shot plan (their brief carries each pane's beat, action and dialogue), not
@@ -389,21 +434,19 @@ reopened and its regression count goes up.
   entries. It verifies each finding against the pane and the manuscript,
   reconciles overlapping reports, adds the cold-read comparison rows
   (`sbr_report` with `role: "cold_read"`), and triages each entry with
-  `sbr_ledger_update`: `needs-decision` when only the owner can settle it
-  (applied at once), `resolved-by-evidence` when the drawing proves the
+  `sbr_ledger_update`: `needs-decision` when the evidence cannot settle it
+  (applied at once; the arbiter decides), `resolved-by-evidence` when the drawing proves the
   finding wrong, `fixed` only when the fix can be seen — those two are a
   PENDING RESOLUTION sent to the reviewer that filed the finding, and the
   entry stays open until it agrees. It does not fix the storyboard. If it
-  stops without finishing, the orchestrator is told to spawn a fresh one.
+  stops without finishing, a fresh one takes over.
 - An orchestrator that gives up (a note with `sbr_phase` and nothing else,
-  twice, while the run waits on it) pauses the run as `needs-owner` with its
-  note as the reason, instead of leaving it idle in `reviewing`.
+  twice, while the run waits on it) is replaced by a fresh one; with
+  `autonomous: false` the run pauses with its note as the reason.
 - **Only the user waives, and only a `MINOR`** — on the Storyboards page, with a
-  note. A waived entry cannot be reopened by a session. Put every
-  `needs-decision` entry and every proposed waiver to the user with
-  `ask_user`, quoting the ledger entry verbatim (id, role, pane, message,
-  evidence, fix) with no opinion or recommendation, and relay the answer
-  verbatim.
+  note. A waived entry cannot be reopened by a session. No session proposes a
+  waiver, and none puts a `needs-decision` entry to the user: the arbiter
+  decides it.
 
 ## The Run Room
 
@@ -422,7 +465,9 @@ orchestrator mediates there and nothing more.
 ## Originating-Reviewer Agreement
 
 Each ledger entry records the session that filed it (its originator). Nothing
-resolves an entry but that session's explicit `agree` or the owner:
+resolves an entry but that session's explicit `agree`, the arbiter's decision
+on a case, or the owner. ("The owner" as the one an entry goes to below is the
+arbiter in an autonomous run.)
 
 - The findings reviewer's `fixed` / `resolved-by-evidence`, a change review
   that no longer finds it, a room proposal, a thread decision or a redraw are
@@ -447,8 +492,7 @@ resolves an entry but that session's explicit `agree` or the owner:
   first report, and re-filing a settled finding on the SAME evidence (pane
   image and environment unchanged) needs a `counter` to the rationale first.
 
-When the owner asks you, relay a pending or escalated entry verbatim; never
-answer for an originator.
+Never answer for an originator.
 
 ## Issue Sweep
 
@@ -548,9 +592,11 @@ sbr_submit_change({ summary, panes, env_touched, items, set_states, ledger_ids }
 - Panes that were redrawn are registered again with `sbr_set_panes` first, which
   makes the new storyboard revision the change review freezes.
 
-## Round Cap and the Owner
+## Round Cap and Usage Limits
 
-After `roundCap` finished change reviews that still leave a `BLOCKER` or
+An autonomous run never pauses at its round cap: it closes with its report
+(Autonomous Runs). Tell the user what the report leaves open and what was
+tried. With `autonomous: false`: after `roundCap` finished change reviews that still leave a `BLOCKER` or
 `MAJOR` open, or as soon as one ledger entry regresses twice, the run pauses as
 `needs-owner` with the reason on the page and no further review starts. Report
 the open entries, what was tried and the specific blocker to the user, and wait
@@ -560,8 +606,8 @@ permission blocks progress.
 
 A session whose turn crashes on a usage, rate or quota limit (any role, both
 modes) also pauses the run as `needs-owner` ("<role> hit a usage limit: …")
-instead of being nudged; once that session works again (the limit reset and
-you resumed it), the run picks itself back up.
+instead of being nudged. It goes on by itself once that session works again:
+Peckboard resumes it after the reset, and the plugin tries it every 15 minutes.
 
 ## Resuming a Run
 
@@ -569,7 +615,9 @@ A run that is `needs-owner`, `failed` or `cancelled` can be picked back up by
 the owner with **Resume run…** on the Storyboards page (the run header, or the
 run's row in the runs list), or by the owner's own chat session with
 `sbr_resume` when the owner asks (Repair Tools, below). A session that belongs
-to a run can never resume one. A closed run cannot be resumed, nor can one
+to a run can never resume one. A run paused before 1.10.0 never starts by
+itself: it waits for this resume, then follows the autonomous rules; past its
+round cap that is the arbiter's queue, one last review and the close. A closed run cannot be resumed, nor can one
 whose folder or frozen storyboard or environment revision is gone.
 
 The dialog shows why the run stopped and takes a note for the orchestrator
@@ -608,17 +656,22 @@ When the owner asks you to repair a broken run, and only then:
    each problem, in order. Without `run_id` it gives one line per run.
 2. `sbr_migrate` moves a run out of the old storage layout, one step per call;
    `sbr_restore_origin` brings back a finding that was never saved although its
-   sweep was; `sbr_resume` puts a stopped run back to work.
-3. Each of the three takes two calls. The first is a dry run: it writes
+   sweep was; `sbr_repair_findings` does that for every lost finding of a run at
+   once, and puts back index rows it lost; `sbr_resume` puts a stopped run back
+   to work.
+3. Each of the four takes two calls. The first is a dry run: it writes
    nothing and answers what would change plus a `confirm` token. Show the owner
    what would change, then call again with the same arguments,
-   `dry_run: false` and the token. `sbr_migrate` answers a new token with every
-   step; keep calling with it until `done` is true. If a token is refused, run
+   `dry_run: false` and the token. `sbr_migrate` and `sbr_repair_findings` answer
+   a new token with every step; keep calling with it until `done` is true. If a token is refused, run
    the dry run again.
 4. Check again when you are done, and report what you repaired.
 
 Every repair is recorded as "repair by session" with your session id, not as
-the owner's. Never invent a box or evidence for a restored finding. These tools
+the owner's. Never invent a box or evidence for a restored finding. If
+`sbr_repair_findings` lists panes as `not_repairable`, tell the owner: a
+reviewer has to look at them again. A tool that answers `busy: true` saved
+nothing; call it again with the same arguments. These tools
 decide nothing about the review: settling or waiving findings, accepting fixes
 and the round cap stay the owner's, on the page. Sessions of a run, and their
 subagents, are refused.
@@ -665,9 +718,14 @@ When the ledger is settled (every entry `fixed`, `resolved-by-evidence` or
 and nothing is batching or running, the plugin starts a **final
 review** of every pane on the latest revisions by itself and asks the
 orchestrator to spawn its reviewers. The run closes only when every enabled
-reviewer reports clear in that review and the ledger is still settled. A final
-review that finds something leaves the run open in the findings phase. You never
-set the status.
+reviewer reports clear in that review and the ledger is still settled. What a
+final review finds is triaged and fixed like any round's, until the round cap;
+the last review of a closing run is only recorded and reported. You never set
+the status.
+
+An autonomous run also closes with findings still open (outcome
+`closed_with_open_findings`). Read its final report on the page and give the
+user every open finding with its reason.
 
 Report at the end: the final storyboard and environment revisions, the
 reviewers' clearances, the closed ledger with any user waivers, the inventory

@@ -64,7 +64,10 @@ export interface Seeded {
 }
 
 /// A run in `intake` with its orchestrator session, no panes yet.
-export function seedRun(opts: { roles?: string[]; batchWindowSec?: number; roundCap?: number; labels?: string[] } = {}): Seeded {
+/// `autonomous` defaults to FALSE here: the tests written before 1.10.0 hold
+/// the owner-driven flow, which `settings.autonomous: false` keeps exactly.
+/// The autonomous flow has its own tests (autonomous*.test.ts).
+export function seedRun(opts: { roles?: string[]; batchWindowSec?: number; roundCap?: number; labels?: string[]; autonomous?: boolean; settings?: Record<string, unknown> } = {}): Seeded {
   const labels = opts.labels ?? PANE_LABELS;
   const host = runHost({}, paneFiles(labels));
   setHandlers(host.handlers);
@@ -79,6 +82,8 @@ export function seedRun(opts: { roles?: string[]; batchWindowSec?: number; round
         roles: opts.roles ?? ["dialogue", "anatomy"],
         batchWindowSec: opts.batchWindowSec ?? 60,
         roundCap: opts.roundCap ?? 3,
+        autonomous: opts.autonomous ?? false,
+        ...(opts.settings ?? {}),
       },
     },
     USER,

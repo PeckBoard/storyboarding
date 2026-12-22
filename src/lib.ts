@@ -15,12 +15,16 @@ import { SWEEP_TOOLS } from "./sweep";
 import { THREAD_TOOLS } from "./threads";
 import { ROOM_TOOLS } from "./room";
 import { onAgentEnded } from "./watchdog";
+import { keepMissedEnd, onTimer } from "./autopilot";
+import { LOCK_MS, beginLockScope, endLockScope, isBusyError, runLocked, takeNeeded, wasLost } from "./lock";
+import { ARBITER_TOOLS } from "./arbiter";
 import { recordToolCall } from "./sessionsView";
-import { beginStorageScope, endStorageScope } from "./records";
-import { getRun, getSessionIndex, isStorageError } from "./store";
+import { beginStorageScope, endStorageScope, payDigestDebt } from "./records";
+import { getRun, getSessionIndex, isStorageError, listRuns } from "./store";
 import { pauseForStorage } from "./migrate";
 import { callerSessionId } from "./sessionTools";
 import { LEGACY_MESSAGE, isFrozen } from "./legacy";
+import { isAutonomous } from "./types";
 
 /// Tools that still answer for a run in the old storage layout (through the
 /// legacy readers). Every other tool is refused for such a run before it
@@ -44,6 +48,17 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 /// finding; a repair tool writes its repair and nothing else.
 export const NO_WRITE_TOOLS: ReadonlySet<string> = new Set(["sbr_migrate_dry_run", "sbr_audit", ...Object.keys(REPAIR_TOOLS)]);
 
+/// Tools that do not take the run's lock for the whole call (lock.ts): they
+/// only read, start a run nobody knows yet (sbr_start), or lock for the one
+/// line they write (sbr_pane_image). A repair tool's dry run is one too. What
+/// such a call finds due (`tick`) takes the lock for that alone.
+const UNLOCKED_TOOLS: ReadonlySet<string> = new Set(["sbr_start", "sbr_list", "sbr_get", "sbr_pane_image", "sbr_migrate_dry_run", "sbr_audit", "sbr_repair_check"]);
+
+function takesLock(tool: string, args: any): boolean {
+  if (UNLOCKED_TOOLS.has(tool)) return false;
+  return !(tool in REPAIR_TOOLS) || args?.dry_run === false;
+}
+
 /// The run a tool call is about: the calling session's run, or a run named
 /// by `run_id` / `id`. Never throws.
 function runOfCall(args: any, context: any): string | null {
@@ -55,6 +70,9 @@ function runOfCall(args: any, context: any): string | null {
       const v = args && typeof args === "object" ? args[k] : undefined;
       if (typeof v === "string" && v.trim() && getRun(v.trim())) return v.trim();
     }
+    // A reviewer's first call names only its review.
+    const rv = args && typeof args === "object" ? args.review_id : undefined;
+    if (typeof rv === "string" && rv.trim()) return listRuns().find((r) => (r.review_ids ?? []).includes(rv.trim()))?.id ?? null;
   } catch (_e) {
     // no run: the tool reports its own error
   }
@@ -79,14 +97,19 @@ export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
   ...SWEEP_TOOLS,
   ...THREAD_TOOLS,
   ...ROOM_TOOLS,
+  ...ARBITER_TOOLS,
 };
 
 export function dispatch(hook: string, payload: any): string {
   // One read memo per dispatch (records.ts): never shared between calls.
   beginStorageScope();
+  beginLockScope(hook === "mcp.tool.invoke" ? String(payload?.tool ?? hook) : hook);
   try {
-    return dispatchInner(hook, payload);
+    const out = dispatchInner(hook, payload);
+    payDigestDebt();
+    return out;
   } finally {
+    endLockScope();
     endStorageScope();
   }
 }
@@ -102,15 +125,58 @@ function dispatchInner(hook: string, payload: any): string {
     case "session.agent.ended":
       // A notification: the verdict is ignored host-side. The watchdog, which
       // also ticks the run's clock (PLAN.md, Sessions).
+      return allow(sessionEnded(payload));
+    case "timer.tick":
+      // Core's ~30 s clock: autonomous runs move on with no page open.
       try {
-        return allow(onAgentEnded(payload));
+        return allow(onTimer());
       } catch (e) {
-        if (isStorageError(e)) storagePause(payload?.session_id, errMsg(e));
         return allow({ ok: false, error: errMsg(e) });
       }
     default:
       return skip();
   }
+}
+
+/// Every session of the instance ends its turns here; only a run's own needs
+/// anything. A turn end is told once by core, so one whose run stays busy is
+/// kept and told on the next timer.
+function sessionEnded(payload: any): Record<string, unknown> {
+  const now = () => {
+    try {
+      return onAgentEnded(payload);
+    } catch (e) {
+      if (isBusyError(e)) throw e;
+      if (isStorageError(e)) storagePause(payload?.session_id, errMsg(e));
+      return { ok: false, error: errMsg(e) };
+    }
+  };
+  const sid = typeof payload?.session_id === "string" ? payload.session_id.trim() : "";
+  let runId: string | null = null;
+  try {
+    runId = (sid ? getSessionIndex(sid) : null)?.run_id ?? null;
+    if (!runId || !getRun(runId) || isFrozen(runId)) return now();
+    return runLocked(runId, LOCK_MS.call, now);
+  } catch (e) {
+    if (!isBusyError(e) || !runId || e.cut) return { ok: false, error: errMsg(e) };
+    try {
+      keepMissedEnd(runId, payload);
+    } catch (_e) {
+      return { ok: false, error: errMsg(e) };
+    }
+    return { ok: true, busy: true };
+  }
+}
+
+/// What a call answers when its run stayed locked, or it lost the lock.
+function busyAnswer(cut: boolean): Record<string, unknown> {
+  return {
+    error: cut
+      ? "Busy: this call took too long and was stopped before it finished. Call it again with the same arguments; a finding or a sweep answer it already saved is not saved twice."
+      : "Busy: other sessions of this run are being served, and nothing of this call was saved. Call it again with the same arguments.",
+    busy: true,
+    retry: true,
+  };
 }
 
 /// A storage failure in a run session's call: the run pauses for the owner
@@ -152,10 +218,28 @@ function handleInvoke(payload: any): string {
       next: "This run is on hold until the owner migrates its storage. End your turn and wait; you will be told when to go on.",
     });
   }
+  const call = () => callTool(fn, tool, args, context, runId, frozen);
+  try {
+    // A frozen run is written by sbr_migrate alone.
+    if (runId && takesLock(tool, args) && (!frozen || tool in REPAIR_TOOLS)) return allow(runLocked(runId, LOCK_MS.call, call));
+    const out = call();
+    // It wrote after all, for a run nobody could name before: nothing went
+    // through, so the whole call runs again with the lock.
+    const run = takeNeeded();
+    if (run === null) return allow(wasLost() ? busyAnswer(true) : out);
+    return allow(run ? runLocked(run, LOCK_MS.call, call) : busyAnswer(false));
+  } catch (e) {
+    if (isBusyError(e)) return allow(busyAnswer(e.cut));
+    throw e;
+  }
+}
+
+function callTool(fn: (args: any, context: any) => unknown, tool: string, args: any, context: any, runId: string | null, frozen: boolean): unknown {
   let result: unknown;
   try {
     result = fn(args, context);
   } catch (e) {
+    if (isBusyError(e)) throw e;
     // A handler error is a normal tool result (the agent sees the message and
     // can correct itself), not a plugin cancel. A storage error also pauses
     // the run for the owner (never for a tool that writes nothing).
@@ -165,12 +249,15 @@ function handleInvoke(payload: any): string {
       result = {
         error: errMsg(e),
         storage: true,
-        next: "The plugin could not store this call; the run is paused for the owner. End your turn and wait.",
+        next:
+          runId && isAutonomous(getRun(runId) ?? {})
+            ? "The plugin could not store this call, so the run is paused. End your turn and do not try again."
+            : "The plugin could not store this call; the run is paused for the owner. End your turn and wait.",
       };
     }
   }
   // The Sessions view shows each run session's sbr_* calls with their
   // arguments (core's event tail carries none). Never throws.
   if (!frozen && !NO_WRITE_TOOLS.has(tool)) recordToolCall(context, tool, args, result);
-  return allow(result);
+  return result;
 }

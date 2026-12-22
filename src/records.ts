@@ -29,6 +29,7 @@
 // are, and every write refuses with LEGACY_MESSAGE.
 
 import { beginReadCache, endReadCache, setWriteHook, storeDelete, storeGet, storeGetFresh, storeList, storePut } from "./host";
+import { isBusyError, isLockedNow, pause, runLocked, setLockHooks, unlocked } from "./lock";
 import { ledgerId as displayIdOf } from "./rules";
 import { StorageError, assertFits, docBytes, nowIso } from "./store";
 import { type Finding, type LedgerDoc, type LedgerEntry, type LedgerLite, LIMITS } from "./types";
@@ -102,6 +103,14 @@ export function beginStorageScope(): void {
   beginLegacyScope();
 }
 
+/// The lock was just taken (lock.ts): nothing read before counts.
+setLockHooks({
+  fresh: () => {
+    if (scoped) beginStorageScope();
+  },
+  takeover: (runId) => void repairIntents(runId),
+});
+
 export function endStorageScope(): void {
   scoped = false;
   derived.clear();
@@ -134,7 +143,7 @@ export function rputRaw(c: string, k: string, data: unknown): void {
   try {
     storePut(c, k, data);
   } catch (e) {
-    if (e instanceof StorageError) throw e;
+    if (e instanceof StorageError || isBusyError(e)) throw e;
     throw new StorageError(`writing ${c}/${k} failed: ${errText(e)}`);
   }
 }
@@ -144,7 +153,7 @@ export function rdel(c: string, k: string): void {
   try {
     storeDelete(c, k);
   } catch (e) {
-    if (e instanceof StorageError) throw e;
+    if (e instanceof StorageError || isBusyError(e)) throw e;
     throw new StorageError(`deleting ${c}/${k} failed: ${errText(e)}`);
   }
 }
@@ -304,6 +313,16 @@ export function pendingIntents(runId: string): { key: string; value: any }[] {
     return [];
   }
   return items.filter((i) => typeof i.key === "string" && i.key.startsWith(`${runId}/`));
+}
+
+/// The intents a DEAD call left: a call that is writing right now has one for
+/// a moment too. For a reader without the lock.
+export function abandonedIntents(runId: string): { key: string; value: any }[] {
+  const first = pendingIntents(runId);
+  if (!first.length || !unlocked(runId) || !isLockedNow(runId)) return first;
+  pause(1000);
+  const still = new Set(first.map((i) => i.key));
+  return pendingIntents(runId).filter((i) => still.has(i.key));
 }
 
 /// Finish every half-done write of the run, deterministically: a well-formed
@@ -553,11 +572,14 @@ export function reserveLedgerRow(runId: string, rk: string): { row: LedgerRow; c
   const n = fits ? last : sh.rows.length;
   rput(LEDGER_C, shardKey(runId, n), { rows: fits ? [...sh.rows[last], row] : [row] });
   // The head only caches `next` and the shard count (both are derived from
-  // the shards on read), so a failure here loses nothing.
-  try {
-    rput(LEDGER_C, runId, ledgerHead(runId, next + 1, Math.max(n + 1, sh.rows.length)));
-  } catch (_e) {
-    // derived on the next read
+  // the shards on read), so it is written when a shard is added, and a
+  // failure here loses nothing.
+  if (!fits || !isObj(sh.head)) {
+    try {
+      rput(LEDGER_C, runId, ledgerHead(runId, next + 1, n + 1));
+    } catch (_e) {
+      // derived on the next read
+    }
   }
   return { row, created: true };
 }
@@ -717,7 +739,7 @@ export function changedSweepOps(runId: string, reviewId: string, items: { findin
 // bucket, so an older run needs no migration and a call that is cut off goes
 // on where it stopped; a record that is indexed but missing from its bucket
 // is read and added. Every write to a record goes through host.ts, whose hook
-// (`noteWrite`) refreshes its row. Core may run two calls at once, so a row
+// (`noteWrite`) refreshes its row. A call may be killed half-way, so a row
 // can be left stale by a lost update: `healLedgerDigest` compares a few
 // records with their rows on every tick of the page and the watchdog.
 
@@ -778,6 +800,7 @@ function ledgerLiteOf(e: LedgerEntry): LedgerLite {
           at: p.at,
           notified: p.notified,
           nudges: p.nudges,
+          ...(p.excused ? { excused: true } : {}),
           disputed: p.disputed,
           ...(p.dispute_ends !== undefined ? { dispute_ends: p.dispute_ends } : {}),
           ...(p.dispute_skip !== undefined ? { dispute_skip: p.dispute_skip } : {}),
@@ -785,6 +808,8 @@ function ledgerLiteOf(e: LedgerEntry): LedgerLite {
         }
       : null,
     settled: s ? { status: s.status, kind: s.kind, at: s.at } : null,
+    ...(e.arbitrated ? { arbitrated: e.arbitrated } : {}),
+    ...(e.ruling ? { ruling: { ...e.ruling, text: e.ruling.text.slice(0, 160) } } : {}),
   };
 }
 
@@ -818,6 +843,9 @@ function sweepLiteOf(i: any): SweepLite {
 }
 
 interface Digested {
+  run: string;
+  /// The same digest from what the store holds by then.
+  again: () => Digested;
   /// `digest` key without the bucket number.
   base: string;
   c: string;
@@ -847,15 +875,39 @@ export function withoutDigestWrites<T>(fn: () => T): T {
   }
 }
 
+/// What a call that does not hold the run's lock had to build or found stale
+/// in the digests: written at its end, under the lock, if nobody else has it
+/// (`payDigestDebt`); else the next call does.
+const debt = new Map<string, Map<string, () => void>>();
+
+function owe(runId: string, key: string, pay: () => void): void {
+  const of = debt.get(runId) ?? new Map<string, () => void>();
+  of.set(key, pay);
+  debt.set(runId, of);
+}
+
+export function payDigestDebt(): void {
+  for (const [runId, jobs] of [...debt]) {
+    debt.delete(runId);
+    try {
+      runLocked(runId, 0, () => jobs.forEach((pay) => pay()));
+    } catch (_e) {
+      // a digest costs only speed
+    }
+  }
+}
+
 const ledgerBase = (runId: string) => `${runId}:ledger`;
 const reviewBase = (c: string, runReview: string) => `${runReview.replace(":", `:${c}:`)}`;
 
 function ledgerDigest(runId: string): Digested {
-  return { base: ledgerBase(runId), c: LEDGER_C, ids: ledgerIndex(runId).rows.map((r) => r.uid), key: (id) => ledgerEntryKey(runId, id), lite: ledgerLiteOf };
+  return { run: runId, again: () => ledgerDigest(runId), base: ledgerBase(runId), c: LEDGER_C, ids: ledgerIndex(runId).rows.map((r) => r.uid), key: (id) => ledgerEntryKey(runId, id), lite: ledgerLiteOf };
 }
 
 function findingDigest(runId: string, reviewId: string): Digested {
   return {
+    run: runId,
+    again: () => findingDigest(runId, reviewId),
     base: reviewBase(FINDINGS_C, findingsHeadKey(runId, reviewId)),
     c: FINDINGS_C,
     ids: findingRows(runId, reviewId).map((r) => r.fid),
@@ -867,6 +919,8 @@ function findingDigest(runId: string, reviewId: string): Digested {
 function sweepDigest(runId: string, reviewId: string): Digested {
   const rows = readShards(SWEEP_C, sweepHeadKey(runId, reviewId)).rows.flat();
   return {
+    run: runId,
+    again: () => sweepDigest(runId, reviewId),
     base: reviewBase(SWEEP_C, sweepHeadKey(runId, reviewId)),
     c: SWEEP_C,
     ids: rows.filter((r) => isObj(r) && typeof r.fid === "string").map((r) => r.fid),
@@ -907,7 +961,8 @@ function readDigest(d: Digested): Map<string, any> {
       }
       out.set(id, rows[id]);
     }
-    if (!readOnly && Object.keys(added).length) {
+    if (!readOnly && Object.keys(added).length && unlocked(d.run)) owe(d.run, d.base, () => void readDigest(d.again()));
+    else if (!readOnly && Object.keys(added).length) {
       // Another call may have written the bucket meanwhile: only add.
       putBucket(key, { ...added, ...(bucketRows(storeGetFresh(DIGEST, key)) ?? {}) });
     }
@@ -1090,7 +1145,8 @@ export function healLedgerDigest(runId: string, n = 8): number {
     const rec = rget(LEDGER_C, k);
     if (isObj(rec) && canonical(ledgerLiteOf(rec as LedgerEntry)) !== canonical(rows.get(uid))) stale.push({ c: LEDGER_C, k, data: rec });
   }
-  if (stale.length) refreshDigests(stale);
+  if (stale.length && unlocked(runId)) owe(runId, "stale", () => refreshDigests(stale.map((s) => ({ ...s, data: rget(s.c, s.k) }))));
+  else if (stale.length) refreshDigests(stale);
   return stale.length;
 }
 

@@ -25,6 +25,7 @@ import { LOOK_TOOL_SCHEMAS } from "../src/looks";
 import { LIBRARY_TOOL_SCHEMAS } from "../src/library";
 import { THREAD_TOOL_SCHEMAS } from "../src/threads";
 import { ROOM_TOOL_SCHEMAS } from "../src/room";
+import { ARBITER_TOOL_SCHEMAS } from "../src/arbiter";
 import { REVIEWER_ROLES } from "../src/types";
 import { HOST_FUNCTIONS } from "./fakeHost";
 
@@ -49,6 +50,7 @@ function codeTools(): {
     ...LIBRARY_TOOL_SCHEMAS,
     ...THREAD_TOOL_SCHEMAS,
     ...ROOM_TOOL_SCHEMAS,
+    ...ARBITER_TOOL_SCHEMAS,
   ].map((t: any) => {
     expect(
       Object.keys(t).sort(),
@@ -84,6 +86,7 @@ const CAPABILITY: Record<string, string> = {
   store_get: "store",
   store_list: "store",
   store_delete: "store",
+  store_put_if_absent: "store",
   list_folders: "projects",
   list_models: "models",
   orchestrate_create_session: "sessions-orchestrate",
@@ -114,7 +117,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.9.0");
+    expect(manifest.version).toBe("1.10.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -152,12 +155,14 @@ describe("manifest.json", () => {
     expect(manifest.ui.popups ?? false).toBe(false);
   });
 
-  it("subscribes the four hooks it handles", () => {
+  it("subscribes the five hooks it handles", () => {
     expect(manifest.hooks).toEqual([
       "mcp.tool.invoke",
       "http.request.before",
       "http.request.authed",
       "session.agent.ended",
+      // Core's ~30 s clock: autonomous runs move on with no page open.
+      "timer.tick",
     ]);
   });
 
@@ -196,6 +201,7 @@ describe("manifest.json", () => {
       "sbr_repair_check",
       "sbr_migrate",
       "sbr_restore_origin",
+      "sbr_repair_findings",
       "sbr_resume",
       "sbr_set_panes",
       "sbr_phase",
@@ -231,6 +237,8 @@ describe("manifest.json", () => {
       "sbr_thread_get",
       "sbr_room_post",
       "sbr_room_read",
+      "sbr_arbiter_next",
+      "sbr_arbiter_decide",
     ]);
     for (const t of manifest.mcp_tools) {
       expect(t.input_schema.type).toBe("object");

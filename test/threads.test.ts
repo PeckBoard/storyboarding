@@ -286,7 +286,7 @@ function writeSeed() {
       mode: "write",
       source: { path: "chapters/ch1.docx" },
       artist_model: CODEX,
-      settings: { roles: ["dialogue", "anatomy"], batchWindowSec: 60, roundCap: 3 },
+      settings: { roles: ["dialogue", "anatomy"], batchWindowSec: 60, roundCap: 3, autonomous: false },
     },
     USER,
   ).run.id as string;

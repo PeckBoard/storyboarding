@@ -158,7 +158,157 @@ notes require (name patches, signs, labels, screen text), spelled out
   pitch, field of view) and character positions/facing from the committed
   environment revision; omitted when the model has neither.
 
+## Autonomous Runs (Both Modes, 1.10.0)
+
+`settings.autonomous` (default true, also for a run from before 1.10.0, which
+has no such setting): a run goes from start to finish without asking a person
+anything. `false` keeps the owner's flow exactly as the other sections
+describe it: where they say "the owner decides" or "pauses", an autonomous run
+does what this section says. Code: `arbiter.ts` (the arbiter), `autopilot.ts`
+(what comes next, replacements, limits, lost sessions), `report.ts`.
+
+**No questions.** Every prompt, brief, message and nudge of an autonomous run
+carries `AUTONOMOUS_LINE` (prompt.ts) and names neither the owner nor
+`ask_user` anywhere else (`autopilot.test.ts` scans them all).
+
+**The arbiter** (role `arbiter`): one session at a time, created by the plugin
+(`startArbiter`), on `settings.arbiter_model`, else the model of the first
+reviewer role that reads drawings, else the run's; never Fable. The queue is
+not stored: `openCases` reads it off the ledger's digest rows, the threads and
+the fix tickets.
+
+| Case | When | Decision |
+| --- | --- | --- |
+| `finding` | a `needs-decision` entry (dispute, silence, originator gone, sent by the findings reviewer) | `fixed`, `resolved-by-evidence`, or `open` with `must_change` |
+| `thread` | a thread nobody ruled (`owner`), also when the findings reviewer ends two turns without ruling | `choose` + `proposal_id`, or `no-change` (its findings then come one by one) |
+| `conflict` | `sbr_fix_conflict` with two or more asks | `choose` + `keep`: those stay open, the others are settled |
+| `fix_image` | a proposed ticket, while no review runs | `accept` or `reject` |
+
+- `sbr_arbiter_next({})` answers one case: findings with evidence, fix and box,
+  the proposal and counterargument, the discussion, panes and neighbours to
+  open, manuscript lines, references, looks, camera, positions and computed
+  checks. `sbr_arbiter_decide({ case_id, decision, reason, evidence, must_change?,
+  proposal_id?, keep? })` must give back the case's `evidence` id, a hash of
+  everything the case rests on; when that changed the call is refused and the
+  case is offered again. A settlement needs a look at the pane
+  (`sbr_pane_image`), an image decision a look at both the pane and the
+  proposal (`sbr_pane_image({ pane, fix: "<ticket>" })`, arbiter only).
+- **Independence** is checked on every call: the caller's index role is
+  `arbiter`, it is the session `arbiter/<run>` names, it is no orchestrator,
+  reviewer, builder, artist or fix desk of the run by the run's own records,
+  and it neither filed, proposed, posted on nor debated the case. Its other
+  tools are read-only: it cannot post, open a thread, record a change or be
+  briefed.
+- It cannot waive, name a severity, or decide what is not the case it was
+  given. An entry is decided at most twice on the same evidence (pane image and
+  environment); after that it stays open and is reported.
+- Settled as `settled: { kind: "arbiter", by_session, rationale, evidence }`
+  with a `decision` post by the arbiter. `open` stores `ruling`, which the next
+  fix image or redraw asks for. The owner overturns it with `room/decide`;
+  reopening stores the owner's note as the ruling. Re-filing on the same
+  evidence needs a `counter`, as for an agreement.
+- **Groups.** `sbr_arbiter_next` gives up to 8 findings that share a view or a
+  problem (`same_view`: likely duplicates first, then the same pane and the
+  next two; at most 3 panes), and `sbr_arbiter_decide({ decisions: [...] })`
+  decides them in one call. Each is checked, decided and recorded by itself; a
+  refused one does not hold up the others. Four groups a turn, twelve a
+  session, then a fresh session. Only a decision counts as progress.
+- **Likely duplicates** (`similar.ts`): the ledger links a finding to an entry
+  only by a named `ledger_id` or the exact fingerprint (role, pane, first
+  twelve words) and a sweep hit to its origin. The same problem filed by
+  another role, on another pane or in other words gets its own id.
+  `likely_duplicates` points the arbiter and the findings reviewer at up to
+  five such entries (one names the other's id, or 60% of the words are the
+  same within three panes). Nothing is merged, linked or hidden.
+
+**Triage in batches** (`takeTriageBatch`): a findings reviewer's brief hands out
+at most 40 untriaged entries, pane by pane, and a fresh session takes each next
+batch (`run.triage`). Entries with a proposal are not triaged: they are being
+settled. A session that stops part-way is asked for the rest, then replaced;
+after two replacements what is left counts as open and the run goes on. It also
+goes on after a resume, at once, and before the last review of a run past its
+round cap. Originators are asked when the triage is done, once for everything
+(`askOriginators`). An originator that only posts a note about a proposal gets
+one turn for it, then it counts as silent.
+
+**What a resume costs** (`backlog.test.ts`, the live shape: 1,130 open entries,
+348 untriaged, nobody answering): 9 triage sessions (one turn each at best), 44
+earlier sessions asked (2 to 3 turns each), 12 arbiter sessions with 34 turns
+for 860 cases, and 11 reviewers for the last review.
+
+**What comes next** (`advance`, at the end of every tick and turn end), once
+the triage, the originators, the threads and the arbiter are done: every open
+entry goes to the fix desk or the artist at once (`routeOpen`); a batch window
+stays open while they and the arbiter work, so accepted images are ONE change;
+then the change review.
+
+**The end.** The run is `closing` once `roundCap` change reviews left a blocker
+or major open, an entry regressed twice, nothing more can be fixed, or the
+hard bound is reached (`reviewBound`: 4 + 2 × roundCap reviews; `createReview`
+refuses more than two beyond it). A closing run starts no change review, fix
+desk, redraw or thread. The arbiter clears its queue, one last review of every
+pane runs if anything changed since the last review of every pane, and the run
+closes: `status: "closed"`, `outcome: "clear" | "closed_with_open_findings"`.
+That review's findings are recorded and reported, never sent round again, and
+nobody is asked about what it no longer saw: the report says so per entry.
+
+**The report**: `report/<run>` (counts, revisions, models, reviews, failed
+roles) and `report/<run>:<n>`, 100 open findings a part, each with `why_open`;
+the decisions are `arbiter/<run>:d:<n>`, 50 a part. A failed run gets a partial
+one (`outcome: null`).
+
+**Silent or lost sessions** are replaced by a fresh one with the resume brief
+(resume.ts, `fresh…`), at most twice per role and round
+(`run.replacements`; a reviewer's count is on its role, `replaced`):
+
+| Session | After two replacements |
+| --- | --- |
+| reviewer | the role is `failed` and reported |
+| orchestrator, artist | the run is `failed` |
+| environment builder | the run is `failed` with no model committed; else the waiting thread ends unapplied |
+| findings reviewer | the triage ends; entries stand as filed |
+| fix desk, arbiter | what they did not do stays open and is reported |
+
+From round 1 on the orchestrator only spawns reviewers and the findings
+reviewer; any that has not shown up 5 minutes after it was asked for, the
+plugin starts itself. A session that no longer exists, or shows no activity for
+20 minutes (60 with a turn running), is treated as one more silent turn.
+
+**A command approval** is visible after all: core's event tail
+(`sessions-read`) shows a `question` with no `question-resolved`. The turn is
+then not counted and the session not replaced (`run.approval_wait`). A
+session's own `ask_user` looks the same but for the tool called before it, and
+counts as silence.
+
+**Usage limits** pause the run (`owner_pause.auto`). It goes on at that
+session's next turn end that is not a limit, whoever started the turn: core
+delivers a chat session's parked turn after the reset, and the plugin sends the
+session a message every 15 minutes (core parks no subagent's turn). A deleted
+session lifts the pause and is replaced. Others that hit a limit meanwhile are
+told to go on.
+
+**The clock**: core's `timer.tick` hook (about every 30 s, not under
+`PECKBOARD_NO_RESUME`) ticks every live autonomous run, so nothing waits for an
+open page.
+
+**`needs-owner`** is left for usage limits, storage errors and runs paused
+before 1.10.0. Those never start by themselves, not even when their session
+works again: they wait for a resume. One past its round cap then goes straight
+to what is left of its triage, the arbiter's queue, one last review and the
+close; no more fixes are made.
+
+**GET run** carries `autonomy: { on, outcome, closing, arbiter: { session_id,
+model, status, waiting, waiting_by_kind, current, decided, sessions, given_up },
+report, reviews: { run, most }, replacements, approval_wait }`;
+`part=report&from=` answers `{ rows, unsettled }` and `part=decisions&from=`
+`{ decisions, decisions_total }`.
+
+Live check: `scripts/verify-autonomous.mjs`.
+
 ## Watchdog Pauses
+
+With `autonomous: false` (an autonomous run replaces the session instead,
+above; a usage limit pauses both).
 
 Core's `session.agent.ended` gives only `{session_id, session_name,
 is_worker, outcome: "completed"|"crashed", reason}`, so a command waiting
@@ -862,7 +1012,8 @@ On 1.8.6 GET run and `sbr_get` listed the whole `room` collection and kept two
 more copies of it: at about 10 MB of posts both failed with "out of memory".
 
 - **List only small collections:** `runs`, `session_index`, `intent`,
-  `library`. Anything that grows with a run is read by key. A listing is never
+  `library`, `missed_end`. (`sbr_repair_findings` alone lists more, and takes
+  only the keys from the text: `storeKeys`.) Anything that grows with a run is read by key. A listing is never
   cached, and the per-call read cache is bounded (`READ_CACHE_CHARS`).
 - **Digests** (`records.ts`): `digest/<run>:ledger:<b>`,
   `digest/<run>:findings:<review>:<b>` and `digest/<run>:sweep:<review>:<b>`
@@ -908,6 +1059,8 @@ sweep/<run>:<review>/<fid>       SweepItem (ledger_id, ledger_uid)
 fixdesk/<run>:<review>           round head; :idx:<n> { rows: { tid }[] }
 fixdesk/<run>:<review>/<tid>     FixTicket
 intent/<run>/<id>                { ops } of a multi-record write in progress
+lock/<run>                       the call that writes the run now (Calls at Once)
+missed_end/<id>                  a turn end whose run stayed busy
 room/<run>:<uid>                 a finding channel's posts (named by display id)
 backup/<run>/<stamp>             the migration's backup header { docs: { c, k }[] }
 backup/<run>/<stamp>/<c>/<k>     one old document { parts, bytes }, its JSON in
@@ -1061,13 +1214,15 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   `{ present: false, note }` when there is no backup; `mapping` is the verdict
   — `bound_to_own_entry` (its entry has the same role and pane),
   `bound_to_other_role_entry` (its uid is another role's or pane's entry),
-  `unbound` (no entry), `orphan_label_only` (a display id the ledger gives to
+  `unbound` (no entry), `lost_index_row` (1.10.0: bound to its own entry, but
+  the finding or the entry has no row in its index), `orphan_label_only` (a display id the ledger gives to
   someone else, and no uid), `missing_origin` (1.8.4: no finding record in
   any review, current or backup, but sweep items still name it as their
   origin; the answer then holds those sweep items, current and backup, each
   with `verdict: "missing_origin"` and the origin's verbatim severity,
-  message and fix, plus `mapping.origin` and `mapping.sweep_bound_to`, the
-  entry the sweep is bound to) — with `display_id_owner`, `alias` and
+  message and fix, plus `mapping.origin`, `mapping.sweep_bound_to`, the
+  entry the sweep is bound to, and `mapping.own_entry`, the entry the finding
+  opened, if it is there) — with `display_id_owner`, `alias` and
   `alias_owner` (who owns the id it carried before a rename) and a
   plain-language `explanation`; `role` is the role's state in the review
   (default the run's active review): state, session, panes done and total,
@@ -1121,7 +1276,12 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   points at the new uid with its answers and window unchanged, exactly +1
   ledger entry and +1 finding, and the resume guard silent about the finding;
   any mismatch puts every backed-up document back and removes the new ones.
-  Refused (nothing written) when the finding already has a record, no sweep
+  From 1.10.0 it first looks for what is stored (`action` in the answer): a
+  finding whose record is there but not its index row is `reindexed`, with its
+  record unchanged; one whose own ledger entry is there is `bound` to it, with
+  no new entry or id; only else is it `restored` as above. `provenance.missing`
+  names what nobody supplied (`box`, `evidence`).
+  Refused (nothing written) when the finding is stored and indexed, no sweep
   item names it, the role has no session in that review, or an argument is
   invalid. Applying again once restored answers `{ applied: false,
   already_restored: true }` and writes nothing, after checking that the
@@ -1136,9 +1296,71 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   restored; it never claims that nothing changed. A rollback is one intent
   too, so a kill at any write is completed by the next GET run or apply.
 
+## Calls at Once (1.10.0)
+
+Core runs several calls of this plugin side by side, in instances that share
+no memory. The manifest's `concurrency: 1` does not prevent it: the owner's
+grant decides (Settings, calls at once, 1 to 16; time limit per call up to
+610 s), and without a grant core 0.2.6 and later never goes below 5 calls and
+120 s. Until 1.10.0 the plugin read an index, changed it and wrote it back as
+if it were alone. On 2026-12-22 ten reviewers filing at once under a grant of
+15 lost index rows and were given the same display ids.
+
+**One lock per run** (`lock.ts`): `lock/<run>` `{ token, at, what }`, made with
+core's atomic `store_put_if_absent` (in every component core, 0.2.0 on).
+
+- **Who takes it.** Every call that writes a run, before it reads anything it
+  acts on: tool calls (`lib.ts`), page actions (`http.ts`), a session's turn
+  end, and the timer, run by run. What was read before is dropped.
+- **Who does not.** Page polls, `sbr_list`, `sbr_get`, `sbr_audit`,
+  `sbr_repair_check` and every dry run. A poll that finds something due
+  (`tick`) takes the lock for the tick alone, and only if it is free.
+  `sbr_pane_image` reads its image without it. A digest such a call had to
+  build is stored at its end, under the lock, if it is free.
+- **It cannot be forgotten.** `host.ts` refuses every store write, message and
+  session change of a call that does not hold the lock of the run concerned.
+  Documents of no run need none: images (stored under their own hash), folder
+  file lists, exported libraries, and `missed_end`.
+- **No deadlock.** A call holds at most one lock, and taking the one it holds
+  is a no-op.
+- **It is a lease.** A call core killed cannot give the lock back; it lapses
+  60 s after its last renewal. A call that works for longer renews it from
+  its host calls (every 10 s). One that could not renew for 45 s stops
+  writing and answers `busy`, 15 s before anybody else may take over. So the
+  lease is shorter than the longest possible call on purpose: a lease of
+  610 s would block a run for ten minutes after a kill.
+- **After a kill** the next call that takes the lock first finishes the write
+  the dead one left (`repairIntents`). A finding, its index row, its entry, its
+  sweep and the counts of its review and run are one intent, as are a sweep
+  answer with what is still owed, and a room post with its count.
+- **Waiting.** A tool call waits up to 30 s, a page action 6 s, the timer 1 s
+  per run. Past that nothing was done: the tool answers `{ error: "Busy: …",
+  busy: true, retry: true }`, the page 503. Who waited longest asks most
+  often. A component cannot sleep, so a waiting call watches the clock (it
+  costs CPU, and core gives other calls their turn every 10 ms). A turn end
+  that could not get the lock is kept as `missed_end/<id>` and told by the next
+  timer.
+- **What it costs.** Writes of one run go one after another, 50 to 90 ms each
+  on the real host with 60 panes and up to 670 findings. That is about 11 to
+  20 writing calls a second per run; different runs do not wait for each
+  other. The time is mostly the 15 to 20 store writes of a finding. Fifteen
+  sessions that pause about 3 s between steps wait little: `sbr_finding` took
+  92 ms (median) and 191 ms (95th percentile). With no pause at all they
+  queue: 1.2 s and 2.4 s.
+- **What it does not cover.** Clocks: the lease compares wall-clock times on
+  one machine, so a clock set forward by more than 15 s during a call can let
+  a second call in early. A single store write that hangs in core for more
+  than 15 s after the lease was checked could land after a takeover.
+
+Tests: `concurrency.test.ts` runs real plugin instances in worker threads on
+one store and switches between them at every host call (`race.ts`), and kills a
+call after each of its host calls. `scripts/verify-parallel.mjs` does it on the
+real host with 15 sessions; `scripts/verify-repair.mjs` repairs a run an older
+plugin broke.
+
 ## Repair Tools
 
-Four MCP tools (`repairTools.ts`) let the owner's own chat session repair a
+Five MCP tools (`repairTools.ts`) let the owner's own chat session repair a
 broken run when the owner asks. They run the page routes' own code, so the
 backup, verification, rollback, idempotency and every guard are the page's.
 
@@ -1147,7 +1369,7 @@ backup, verification, rollback, idempotency and every guard are the page's.
   problem, text, fix }], notes, next }`, in the order to fix them. `problem` is
   one of `old_storage_layout`, `migration_unfinished`,
   `migration_rolled_back`, `half_done_writes`, `repair_required`,
-  `missing_origin`, `mis_bound_origin`, `round_cap`, `paused`, `failed`,
+  `lost_findings` (rows missing from an index), `missing_origin`, `mis_bound_origin`, `round_cap`, `paused`, `failed`,
   `cancelled`, `failed_roles`, `session_gone` (orchestrator, unfinished
   reviewers of the active review, environment builder, artist). No `run_id`:
   `{ runs: [{ run_id, ok, line }], total, not_checked }`, at most 100 runs or
@@ -1161,6 +1383,29 @@ backup, verification, rollback, idempotency and every guard are the page's.
   needs a dry run. The report comes with the dry run and the last step.
 - **`sbr_restore_origin({ run_id, finding_id, dry_run, box?, evidence?, source?,
   confirm? })`**: `POST restore-origin`, the same answer plus `confirm`.
+- **`sbr_repair_findings({ run_id, dry_run, confirm? })`** (1.10.0): every
+  finding, ledger entry and issue sweep the run lost to calls at once
+  (`lost.ts`), whatever the run's status (`needs-owner` and `cancelled` too).
+  Records were never lost, only their index rows and the display id, so:
+  `index_entry`, `index_sweep`, `index_finding` put the row back and leave the
+  record as it is; `bind_finding` recreates a finding from its sweep item and
+  binds it to the entry it opened (same role and pane by the item's uid, or
+  the same role, pane, message and originator session), with no new entry or
+  id; `restore_finding` is `sbr_restore_origin` under a new id. An entry whose
+  display id another entry has by now keeps its uid and gets the next id
+  (`unsaved_label` keeps the old one). At the end display ids shown beside a
+  uid, the reviews' finding counts and the run's open count are put right.
+  The dry run answers `{ repairs, by_action, what, listed, not_listed,
+  not_repairable?, confirm }`. Each applying call makes up to 20 repairs or
+  takes 6 s and answers `{ done, repaired, by_action, items, failed?, left,
+  confirm? }`; call again with that `confirm` until `done`. Each repair has its
+  own backup, verification and rollback; one that fails is named in `failed`
+  and does not stop the rest. A recreated finding has no box and no evidence
+  (`provenance.missing`): the sweep item does not keep them. To find records
+  that nothing names any more it asks the store for the KEYS of the findings,
+  ledger and sweep collections, without reading their values into objects.
+  `not_repairable`: panes a sweep answered "same problem" whose finding is not
+  stored under the id the answer names; a reviewer has to look again.
 - **`sbr_resume({ run_id, dry_run, note?, model?, confirm? })`**: `POST resume`.
   The dry run answers `would_change: { from_status, to_status, reason, note,
   model, sessions: [{ role, session_id, owes }], stock }`.
@@ -1168,13 +1413,14 @@ backup, verification, rollback, idempotency and every guard are the page's.
 **Two calls.** `dry_run` defaults to true and writes nothing. Its `confirm`
 token is a hash of the tool, the run, the arguments and the state the repair
 starts from (migration: the old documents, or the marker; restore: every
-document it would touch; resume: the run, its current review and the stock).
+document it would touch; repair findings: the repairs left and the ledger's
+next id; resume: the run, its current review and the stock).
 Applying needs `dry_run: false` and that token; one that no longer matches is
 refused with "run the dry run again" and nothing is written. The token guards
 against acting on a changed run; it is not a secret.
 
 **Half-done writes.** While the run has a pending intent, the dry run of
-`sbr_restore_origin` and `sbr_resume` shows that instead, and applying it only
+`sbr_restore_origin`, `sbr_repair_findings` and `sbr_resume` shows that instead, and applying it only
 finishes those writes (`step: "finish_half_done_writes"`); then run the dry
 run again.
 

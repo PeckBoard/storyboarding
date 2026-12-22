@@ -72,7 +72,7 @@ describe("page and routes", () => {
     expect(r.json.defaults).toEqual({ model: "claude:claude-opus-5", batchWindowSec: 60, roundCap: 3 });
     // The eleven reviewers plus the orchestrator, the environment builder,
     // the findings reviewer, the write-mode artist and the fix desk.
-    expect(r.json.roles.length).toBe(16);
+    expect(r.json.roles.length).toBe(17); // 1.10.0: and the arbiter
     expect(r.json.roles.filter((x: any) => x.reviewer).length).toBe(11);
     expect(r.json.roles.find((x: any) => x.id === "dialogue")).toMatchObject({ name: "Dialogue", text_only: true });
     expect(r.json.roles.find((x: any) => x.id === "anatomy")).toMatchObject({ text_only: false });
@@ -128,7 +128,7 @@ describe("page and routes", () => {
   });
 
   it("an unknown hook is skipped", () => {
-    expect(JSON.parse(dispatch("timer.tick", {}))).toEqual({ verdict: "skip" });
+    expect(JSON.parse(dispatch("card.step.after", {}))).toEqual({ verdict: "skip" });
   });
 
   it("session.agent.ended is acknowledged (the watchdog is card 2)", () => {

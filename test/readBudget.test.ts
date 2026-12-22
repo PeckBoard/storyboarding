@@ -87,7 +87,8 @@ function migratedBudget(name: string, shape: Shape): number {
   const ledger = buckets(shape.entries);
   if (name === "GET run") return BUDGET[name] + ledger + buckets(shape.findings) + buckets(shape.sweeps) + ON_SCREEN + HEAL;
   if (name === "GET sessions") return BUDGET[name] + ledger;
-  if (name === "agent.ended (tick)") return BUDGET[name] + ledger + HEAL;
+  // It finds its run before it takes the run's lock, and reads it again after.
+  if (name === "agent.ended (tick)") return BUDGET[name] + ledger + HEAL + 6;
   return BUDGET[name];
 }
 
@@ -146,11 +147,14 @@ describe("read budgets of a migrated run (per-item records)", () => {
     it(`holds every read path to its budget at ${label}`, () => {
       const s = legacyScaleRun(shape);
       expect(migrateRun(s.runId).state).toBe("migrated");
-      // The first read of a run builds its digests, once: each record is read
-      // for it once, and nothing twice.
+      // The first read of a run builds its digests, once. A page poll reads
+      // without the run's lock, so it builds them for its answer and, holding
+      // the lock, once more to store them: each record is read twice.
       const cold = countReads(() => get("/run", `id=${s.runId}`));
       expect(cold.out.status).toBe(200);
-      expect(cold.reads).toBeLessThanOrEqual(migratedBudget("GET run", shape) + shape.entries + shape.findings + shape.sweeps + buckets(shape.entries) + buckets(shape.findings) + buckets(shape.sweeps));
+      expect(cold.reads).toBeLessThanOrEqual(migratedBudget("GET run", shape) + 2 * (shape.entries + shape.findings + shape.sweeps + buckets(shape.entries) + buckets(shape.findings) + buckets(shape.sweeps)) + 20);
+      // Stored: the second read is a warm one.
+      expect(countReads(() => get("/run", `id=${s.runId}`)).reads).toBeLessThanOrEqual(migratedBudget("GET run", shape));
       expectBudgets(measureAll(s.runId), false, shape);
       const run = get("/run", `id=${s.runId}`).json;
       expect(run.run.needs_migration).toBe(false);

@@ -72,10 +72,24 @@ function save(runId: string, sid: string, d: WakeDoc): void {
   }
 }
 
+/// The session a usage-limit probe is being sent to (autopilot.ts): the one
+/// message a paused run may send, to learn whether that session works again.
+let probe: string | null = null;
+
+export function sendProbe(sid: string, text: string): void {
+  probe = sid;
+  try {
+    orchestrateSend(sid, text);
+  } finally {
+    probe = null;
+  }
+}
+
 function mayWake(sid: string, text: string): boolean {
   const entry = getSessionIndex(sid);
   const run = entry ? getRun(entry.run_id) : null;
   if (!run || isLive(run)) return true;
+  if (probe === sid && run.owner_pause?.kind === "usage_limit" && run.owner_pause.auto) return true;
   const d = load(run.id, sid);
   if (!d.held.includes(text)) {
     d.held = [...d.held, text.slice(0, WAKE_LIMITS.heldChars)].slice(-WAKE_LIMITS.held);

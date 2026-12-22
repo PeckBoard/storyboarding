@@ -35,7 +35,7 @@ function seed(opts: { write?: false; fixModel?: string | null; fixSeverities?: s
     return { models: [...out.models, { id: "codex:gpt-5-codex", display_name: "Codex", provider: "codex", account_id: null, thinking: true, tier: 3 }] };
   };
   setHandlers(host.handlers);
-  const settings: any = { roles: ["anatomy", "character"], batchWindowSec: 60, roundCap: 3 };
+  const settings: any = { roles: ["anatomy", "character"], batchWindowSec: 60, roundCap: 3, autonomous: false };
   if (opts.fixModel !== null) settings.fix_model = opts.fixModel ?? "codex:gpt-5-codex";
   if (opts.fixSeverities) settings.fix_severities = opts.fixSeverities;
   const started = ok(

@@ -318,6 +318,7 @@ describe("POST restore-origin", () => {
 describe("GET run repair_needed", () => {
   it("lists the dangling sweep (read-only, within the GET run read budget) and clears after the restore", () => {
     const s = dangling();
+    get("/run", `id=${s.runId}`); // builds the digests, once
     const m = countReads(() => get("/run", `id=${s.runId}`));
     expect(m.out.status).toBe(200);
     // GET run ticks the run's clock; the repair check itself writes nothing.

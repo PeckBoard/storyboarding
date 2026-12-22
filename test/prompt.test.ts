@@ -20,6 +20,7 @@ function baseRun(extra: Record<string, unknown> = {}): Run {
     status: "intake",
     phase: "intake",
     settings: {
+      autonomous: false,
       batchWindowSec: 60,
       roundCap: 3,
       roles: ["dialogue", "character"],

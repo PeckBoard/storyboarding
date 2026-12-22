@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -17,7 +17,8 @@
     "mcp.tool.invoke",
     "http.request.before",
     "http.request.authed",
-    "session.agent.ended"
+    "session.agent.ended",
+    "timer.tick"
   ],
   "mcp_tools": [
     {
@@ -98,7 +99,15 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 20,
-                "description": "Change reviews that may leave a blocker or major open before the run pauses for the owner (default 3)."
+                "description": "Change reviews that may leave a blocker or major open before the run goes on to its last review and closes (with autonomous false: pauses for the owner) (default 3)."
+              },
+              "autonomous": {
+                "type": "boolean",
+                "description": "Default true: the run goes from start to finish without asking anybody. What its sessions cannot settle an independent arbiter session decides, and it closes with a report of what is still open. false: disputes, fix images and the round cap wait for the owner on the page."
+              },
+              "arbiter_model": {
+                "type": "string",
+                "description": "Model id of the arbiter (it must read images). Default: the model of the reviewers that read drawings. Fable models are not used."
               },
               "roles": {
                 "type": "array",
@@ -304,7 +313,7 @@
           },
           "confirm": {
             "type": "string",
-            "description": "The confirm token of the dry run (or, for sbr_migrate, of the last step)."
+            "description": "The confirm token of the dry run (or, for sbr_migrate and sbr_repair_findings, of the last step)."
           },
           "abort": {
             "type": "boolean",
@@ -354,12 +363,37 @@
           },
           "confirm": {
             "type": "string",
-            "description": "The confirm token of the dry run (or, for sbr_migrate, of the last step)."
+            "description": "The confirm token of the dry run (or, for sbr_migrate and sbr_repair_findings, of the last step)."
           }
         },
         "required": [
           "run_id",
           "finding_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_repair_findings",
+      "description": "Repair EVERY finding, ledger entry and issue sweep a run lost, whatever its status (needs-owner and cancelled too): what is stored without its index row gets the row back unchanged; a finding never saved whose own ledger entry is there is bound to it; any other is restored from its issue sweep under a new id. Each repair is backed up, verified, and rolled back on a mismatch. Box and evidence are not known for a recreated finding: they stay empty and it says so. Each applying call does up to 20 and answers done and a NEW confirm token; call again with that token until done is true. It settles, waives and reopens nothing. Use it only when the owner asks. It takes two calls: the dry run (the default) writes nothing and answers exactly what would change plus a confirm token; to apply, call again with the same arguments, dry_run: false and that token. A token that no longer matches the run is refused: run the dry run again. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse. So is a subagent of one.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Run id from sbr_list."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Default true: report only, write nothing. false applies, and needs confirm."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The confirm token of the dry run (or, for sbr_migrate and sbr_repair_findings, of the last step)."
+          }
+        },
+        "required": [
+          "run_id"
         ],
         "additionalProperties": false
       }
@@ -388,7 +422,7 @@
           },
           "confirm": {
             "type": "string",
-            "description": "The confirm token of the dry run (or, for sbr_migrate, of the last step)."
+            "description": "The confirm token of the dry run (or, for sbr_migrate and sbr_repair_findings, of the last step)."
           }
         },
         "required": [
@@ -535,7 +569,7 @@
           },
           "ledger_ids": {
             "type": "array",
-            "description": "The open (or needs-decision) ledger entries this change addresses, on the panes you name. Required from the orchestrator when those panes have such entries. Recorded only: a change never sets a status; the change review, the findings reviewer and the owner decide.",
+            "description": "The open (or needs-decision) ledger entries this change addresses, on the panes you name. Required from the orchestrator when those panes have such entries. Recorded only: a change never sets a status; the change review and the findings reviewer look at it afresh.",
             "items": {
               "type": "string"
             }
@@ -596,6 +630,10 @@
           "page": {
             "type": "boolean",
             "description": "Answer with the whole page image the pane is drawn on (default false)."
+          },
+          "fix": {
+            "type": "string",
+            "description": "Arbiter only: a fix ticket id, to see its proposed fix image of this pane."
           }
         },
         "required": [
@@ -773,7 +811,7 @@
     },
     {
       "name": "sbr_ledger_update",
-      "description": "Triage one findings-ledger entry (findings reviewer only; the orchestrator is refused). fixed or resolved-by-evidence (the drawing proves the finding wrong) — and open on a needs-decision entry — do NOT resolve it: they become a PENDING RESOLUTION on its room channel that only the reviewer that filed it can agree to (or the owner); the note is the rationale it is sent. needs-decision (only the owner can settle it) applies at once. A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
+      "description": "Triage one findings-ledger entry (findings reviewer only; the orchestrator is refused). fixed or resolved-by-evidence (the drawing proves the finding wrong) — and open on a needs-decision entry — do NOT resolve it: they become a PENDING RESOLUTION on its room channel that only the reviewer that filed it can agree to (or the arbiter, or the owner, decides); the note is the rationale it is sent. needs-decision (the evidence cannot settle it) applies at once. A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1466,7 +1504,7 @@
     },
     {
       "name": "sbr_fix_proposed",
-      "description": "Fix desk only: hand in the composited fix image of a ticket — the ORIGINAL pane with ONLY the ticket's padded boxes replaced by your edited image (the ticket gives the exact command). It must be under <work>/fixes/, a JPEG or PNG of at most 1 MiB with the original's exact pixel size. The owner accepts or rejects it; the next ticket comes when your turn ends.",
+      "description": "Fix desk only: hand in the composited fix image of a ticket — the ORIGINAL pane with ONLY the ticket's padded boxes replaced by your edited image (the ticket gives the exact command). It must be under <work>/fixes/, a JPEG or PNG of at most 1 MiB with the original's exact pixel size. The arbiter (or the owner on the page) accepts or rejects it; the next ticket comes when your turn ends.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1488,7 +1526,7 @@
     },
     {
       "name": "sbr_fix_conflict",
-      "description": "Fix desk only: some asks of a ticket contradict each other and only the owner can decide. The named ledger entries become needs-decision and leave the ticket; paint the rest, or, with nothing left, the ticket closes as a conflict.",
+      "description": "Fix desk only: some asks of a ticket contradict each other: the arbiter (or the owner) decides. The named ledger entries become needs-decision and leave the ticket; paint the rest, or, with nothing left, the ticket closes as a conflict.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1501,7 +1539,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The asks (ledger ids) the owner must decide."
+            "description": "The asks (ledger ids) that contradict each other: name both sides."
           },
           "note": {
             "type": "string",
@@ -1518,7 +1556,7 @@
     },
     {
       "name": "sbr_fix_accept",
-      "description": "Refused for every session: only the owner accepts or rejects a proposed fix, on the Storyboards page. The orchestrator orchestrates, it does not decide — it never accepts or rejects a fix. Kept so a call is answered with that reason.",
+      "description": "Refused for every session: only the run's arbiter (sbr_arbiter_decide), or the owner on the Storyboards page, accepts or rejects a proposed fix. The orchestrator orchestrates, it does not decide — it never accepts or rejects a fix. Kept so a call is answered with that reason.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1710,7 +1748,7 @@
     },
     {
       "name": "sbr_thread_open",
-      "description": "Open an issue thread (any run session except the orchestrator): a debate with other sessions of the run about the environment, a character's placement, an object, a camera, a look or an art fix, until it is decided what change should happen. Name at least one ledger id or a pane, and invite the roles present on the run that must settle it. Decided when every active participant agrees on one proposal; after 4 rounds the findings reviewer rules, or the owner decides. The plugin applies the outcome.",
+      "description": "Open an issue thread (any run session except the orchestrator): a debate with other sessions of the run about the environment, a character's placement, an object, a camera, a look or an art fix, until it is decided what change should happen. Name at least one ledger id or a pane, and invite the roles present on the run that must settle it. Decided when every active participant agrees on one proposal; after 4 rounds the findings reviewer rules, or the arbiter (or the owner) decides. The plugin applies the outcome.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1830,7 +1868,7 @@
     },
     {
       "name": "sbr_thread_rule",
-      "description": "Findings reviewer only, and only for a thread sent to it (split after the round cap, or too few active participants) that it does not take part in: rule on the evidence for one proposal, or proposal_id null when only the owner can decide (its ledger entries become needs-decision).",
+      "description": "Findings reviewer only, and only for a thread sent to it (split after the round cap, or too few active participants) that it does not take part in: rule on the evidence for one proposal, or proposal_id null when the evidence cannot settle it (the arbiter, or the owner, decides).",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1847,7 +1885,7 @@
               "string",
               "null"
             ],
-            "description": "The proposal the evidence supports, or null for the owner."
+            "description": "The proposal the evidence supports, or null when it cannot settle it."
           },
           "reason": {
             "type": "string",
@@ -1882,7 +1920,7 @@
     },
     {
       "name": "sbr_room_post",
-      "description": "Post in the run's chat room (every run session but the cold reader): channel \"general\" or a finding's ledger id (SB-F010). kind note | evidence (anyone), proposal { status: fixed | resolved-by-evidence | open } or { withdraw: true }, counter (a reply to a finding's stored rationale, required before re-raising it on unchanged evidence), agree / disagree with a pending resolution (proposal: its PR id; disagree needs the counterargument). Only the finding's ORIGINATING session's agree (or the owner) resolves it; silence never does. The orchestrator mediates: notes only.",
+      "description": "Post in the run's chat room (every run session but the cold reader): channel \"general\" or a finding's ledger id (SB-F010). kind note | evidence (anyone), proposal { status: fixed | resolved-by-evidence | open } or { withdraw: true }, counter (a reply to a finding's stored rationale, required before re-raising it on unchanged evidence), agree / disagree with a pending resolution (proposal: its PR id; disagree needs the counterargument). Only the finding's ORIGINATING session's agree (or the arbiter, or the owner on the page) resolves it; silence never does. The orchestrator mediates: notes only.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1955,6 +1993,123 @@
             "type": "integer",
             "minimum": 0,
             "description": "Only posts after this post number."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_arbiter_next",
+      "description": "Arbiter only (the session the plugin creates to decide what a run's sessions could not settle; every other session is refused): the next case with the finding, both sides' arguments, the proposal, the panes to look at, the manuscript lines, references, looks and environment facts, and the evidence id the decision must name. same_view: more cases on the same view or likely the same problem, to decide in the same call; likely_duplicates only points at entries.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional: the arbiter's own)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_arbiter_decide",
+      "description": "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept or reject after looking at the pane before and after. It never waives, never changes a severity and decides nothing but the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional: the arbiter's own)."
+          },
+          "case_id": {
+            "type": "string",
+            "description": "The case_id of the case you were given."
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "resolved-by-evidence",
+              "open",
+              "choose",
+              "no-change",
+              "accept",
+              "reject"
+            ],
+            "description": "The decision, of those its kind takes."
+          },
+          "reason": {
+            "type": "string",
+            "description": "What the evidence shows that settles it (20 to 400 characters)."
+          },
+          "evidence": {
+            "type": "string",
+            "description": "The case's evidence id, exactly as given."
+          },
+          "must_change": {
+            "type": "string",
+            "description": "With open: what exactly has to change (max 600 characters)."
+          },
+          "proposal_id": {
+            "type": "string",
+            "description": "With choose on a thread: the proposal (P1, …)."
+          },
+          "keep": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With choose on a conflict: the ledger ids to do."
+          },
+          "decisions": {
+            "type": "array",
+            "description": "Instead of the fields above: up to 8 decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "case_id": {
+                  "type": "string"
+                },
+                "decision": {
+                  "type": "string",
+                  "enum": [
+                    "fixed",
+                    "resolved-by-evidence",
+                    "open",
+                    "choose",
+                    "no-change",
+                    "accept",
+                    "reject"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "must_change": {
+                  "type": "string"
+                },
+                "proposal_id": {
+                  "type": "string"
+                },
+                "keep": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "case_id",
+                "decision",
+                "reason",
+                "evidence"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "additionalProperties": false

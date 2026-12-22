@@ -25,7 +25,7 @@ import {
 } from "./prompt";
 import { allPanes } from "./rules";
 import { failRun, resumeFromPause, workDir } from "./runs";
-import { findingsById, findingsLite, ledgerLiteMap } from "./records";
+import { findingsById, findingsLite, getLedgerEntry, ledgerLiteMap } from "./records";
 import { wakeAfterPause } from "./room";
 import { ingest, registerPanes, runOfSession } from "./sessionTools";
 import { isRestage } from "./fixdesk";
@@ -61,6 +61,8 @@ import {
   CONVERTERS,
   SHOT_SIZES,
   MOTIVATIONS,
+  decider,
+  isAutonomous,
   runMode,
 } from "./types";
 import {
@@ -524,9 +526,12 @@ function finishDrawing(run: Run, plan: ShotPane[], doc: DrawingDoc): { sb_rev: n
   const entries = plan.map((p) => ({ label: p.id, image: doc.drawn[p.id].path }));
   const reg = registerPanes(run, entries, `All ${plan.length} panes drawn`, seed);
   const review = createReview(run, "full", allPanes(run.pane_count), [], null);
-  run.status = "reviewing";
-  run.owner_reason = null;
-  run.owner_pause = null;
+  // A run paused before 1.10.0 stays paused until it is resumed.
+  if (run.status !== "needs-owner" || !isAutonomous(run)) {
+    run.status = "reviewing";
+    run.owner_reason = null;
+    run.owner_pause = null;
+  }
   run.phase = "review";
   run.now = clip(`${review.label}: all ${run.pane_count} panes`, LIMITS.activityLine);
   run.updated_at = nowIso();
@@ -785,7 +790,7 @@ export function redrawLedger(
     if (e.status !== "open") {
       throw new Error(
         `ledger_ids[${i}] '${id}' is ${e.status}, not open: only an open entry is redrawn. Its status is the ` +
-          "findings reviewer's or the owner's to decide, never the orchestrator's",
+          `findings reviewer's or ${decider(run)}'s to decide, never the orchestrator's`,
       );
     }
     const label = current[e.pane]?.label ?? oldPlan[e.pane]?.id;
@@ -797,7 +802,8 @@ export function redrawLedger(
     const fix = f?.fix ?? "";
     ids.push(id);
     paneOf.set(id, label);
-    lines.push(`${id} (${e.role}, ${e.severity}, ${label}): ${message}` + (fix ? ` Fix: ${fix}` : ""));
+    const must = e.ruling ? getLedgerEntry(run.id, id)?.ruling?.text : "";
+    lines.push(`${id} (${e.role}, ${e.severity}, ${label}): ${message}` + (fix ? ` Fix: ${fix}` : "") + (must ? ` The arbiter ruled what must change: ${must}` : ""));
     if (isRestage(message) || isRestage(e.message)) restageIds.push(id);
   });
   if (restage === true && !restageIds.length) {
@@ -889,11 +895,15 @@ export function redrawLedger(
 /// After the findings reviewer has triaged a write-mode review: every open
 /// RESTAGE entry it found goes to the artist as one redraw, with no
 /// orchestrator step. Returns the entries sent, or null.
-export function autoRedrawRestage(run: Run, review: Review): string[] | null {
+/// `ruled` (an autonomous run): entries the arbiter kept open that no area
+/// fix carries; they are redrawn too, with what it ruled.
+export function autoRedrawRestage(run: Run, review: Review, ruled: string[] = []): string[] | null {
   if (runMode(run) !== "write" || !run.artist_session_id) return null;
   const ledger = ledgerLiteMap(run.id);
-  const ids = [...new Set(findingsLite(run.id, review.id).map((f) => f.ledger_id))].filter((id) => {
+  if (run.closing) return null;
+  const ids = [...new Set([...findingsLite(run.id, review.id).map((f) => f.ledger_id), ...ruled])].filter((id) => {
     const e = ledger[id];
+    if (e && ruled.includes(id) && e.status === "open" && !e.pending_resolution) return true;
     return !!e && e.status === "open" && !e.pending_resolution && (isRestage(e.message) || isRestage(latestFinding(run, id)?.message ?? ""));
   });
   if (!ids.length) return null;
@@ -902,7 +912,7 @@ export function autoRedrawRestage(run: Run, review: Review): string[] | null {
     return null;
   }
   try {
-    redrawLedger(run, ids, true, "the plugin, after triage");
+    redrawLedger(run, ids, ruled.length ? undefined : true, "the plugin, after triage");
     return ids;
   } catch (e) {
     appendActivity(run.id, `The automatic redraw of ${ids.join(", ")} could not start: ${errMsg(e)}`, "failed");
@@ -926,6 +936,7 @@ export function toolRedraw(args: any, context: any): unknown {
   }
   const a = argsOf(args, ["run_id", "ledger_ids", "restage"]);
   const { run } = writeRun(context, a, ["orchestrator"], "ask for a redraw");
+  if (run.closing) throw new Error(`run ${run.id} is closing (${run.closing.reason}); no more redraws are made`);
   if (a.restage !== undefined && typeof a.restage !== "boolean") {
     throw new Error(
       "restage is true or false: the restage itself (shot size, camera) comes from the reviewer's " +

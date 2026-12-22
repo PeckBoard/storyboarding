@@ -218,6 +218,7 @@ describe("who is refused", () => {
     ["sbr_repair_check", {}],
     ["sbr_migrate", {}],
     ["sbr_restore_origin", { finding_id: "fd-1" }],
+    ["sbr_repair_findings", {}],
     ["sbr_resume", {}],
   ];
 

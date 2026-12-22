@@ -37,7 +37,7 @@ const START = {
   mode: "write",
   source: { path: "chapters/ch1.docx" },
   artist_model: CODEX,
-  settings: { roles: ["dialogue", "anatomy"], batchWindowSec: 60, roundCap: 3 },
+  settings: { roles: ["dialogue", "anatomy"], batchWindowSec: 60, roundCap: 3, autonomous: false },
 };
 
 function startWrite(host: Host, extra: Record<string, unknown> = {}): string {
@@ -402,6 +402,32 @@ describe("the artist watchdog", () => {
     expect(run(runId).status).toBe("needs-owner");
     // The page shows why.
     expect(page("/run", `id=${runId}`).run.owner_reason).toContain("S1-01");
+  });
+
+  it("autonomous: a silent artist is replaced twice with what it still owes, then the run fails with a partial report", () => {
+    const { host, runId } = seedPlanned();
+    const r = getRun(runId)!;
+    putRun({ ...r, settings: { ...r.settings, autonomous: true } });
+    ok("sbr_draw_start", { run_id: runId });
+    let sid = getRun(runId)!.artist_session_id!;
+    const seen = [sid];
+    for (let n = 1; n <= 2; n++) {
+      ended(sid);
+      ended(sid);
+      expect(ended(sid)).toMatchObject({ replaced: true });
+      sid = getRun(runId)!.artist_session_id!;
+      expect(seen).not.toContain(sid);
+      seen.push(sid);
+      const brief = host.sent.filter((m) => m.session_id === sid).pop()!.text;
+      expect(brief).toContain("Still owed: S1-01");
+      expect(brief).toContain("Pane 1 of 2: S1-01");
+    }
+    // The fresh one works: it draws, and the next brief comes to it.
+    ok("sbr_pane_drawn", { run_id: runId, pane_id: "S1-01", path: `${work(runId)}/panes/S1-01.png` }, { sessionId: sid });
+    ended(sid);
+    for (let i = 0; i < 3; i++) ended(sid);
+    expect(getRun(runId)).toMatchObject({ status: "failed", error: expect.stringContaining("the artist could not be kept running (2 replacements)") });
+    expect(host.docs[`report/${runId}`]).toMatchObject({ partial: true, outcome: null, models: { artist: CODEX } });
   });
 
   it("picks a paused run back up when the artist hands the pane in", () => {

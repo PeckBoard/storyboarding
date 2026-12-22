@@ -52,7 +52,7 @@ function drawnWrite(ids = ["S1-01", "S1-02", "S1-03"]): { host: ReturnType<typeo
       mode: "write",
       source: { path: "chapters/ch1.docx" },
       artist_model: CODEX,
-      settings: { roles: ["dialogue", "framing"], batchWindowSec: 60, roundCap: 3 },
+      settings: { roles: ["dialogue", "framing"], batchWindowSec: 60, roundCap: 3, autonomous: false },
     },
     USER,
   ).run.id as string;

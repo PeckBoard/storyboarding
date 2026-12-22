@@ -12,7 +12,7 @@ import { get, post } from "./legacySeed";
 import { USER, ok } from "./seed";
 import { BIG_ID, bigDocs, didOf, sidOf, uidOf } from "./bigSeed.mjs";
 
-const SMALL = new Set(["runs", "session_index", "intent", "library"]);
+const SMALL = new Set(["runs", "session_index", "intent", "library", "missed_end"]);
 
 function big(scale: number, status = "needs-owner") {
   const host = runHost(bigDocs(scale, status) as Record<string, unknown>);

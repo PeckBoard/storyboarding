@@ -60,7 +60,8 @@ describe("a run that waits for its owner, or is over", () => {
         for (const c of channels) {
           const r = ok("sbr_room_post", note(c, `No change (${round}); the run is still paused. Does anyone disagree?`, { mentions: ["orchestrator", "findings_reviewer"] }), { sessionId: sid });
           expect(r.woken).toEqual([]);
-          expect(r.next).toContain("waits for the owner");
+          // The run has no `autonomous` setting (it is older): autonomous.
+          expect(r.next).toContain("paused and nobody is woken");
         }
         ended({ sessionId: sid });
       }

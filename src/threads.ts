@@ -30,7 +30,7 @@
 import { applyEnvPatch, ENV_PATCH_FIELDS } from "./env";
 import { draftRev, paneCountOf } from "./envTools";
 import { submitChange, tick } from "./flow";
-import { requestLedgerStatus, roomSystemPost } from "./room";
+import { arbiterApply, requestLedgerStatus, roomSystemPost } from "./room";
 import { listRounds, putRound, ticketBrief } from "./fixdesk";
 import { ledgerLiteMap } from "./records";
 import { orchestrateSend, storeList } from "./host";
@@ -42,6 +42,7 @@ import {
   clearSessionIdle,
   clip,
   getDoc,
+  getDrawing,
   getEnv,
   getPanes,
   getReview,
@@ -63,6 +64,8 @@ import {
   THREAD_ROUND_CAP,
   THREAD_STANCES,
   THREAD_TOPICS,
+  decider,
+  isAutonomous,
   isLive,
   roleName,
   runMode,
@@ -70,6 +73,21 @@ import {
 import { argsOf, idList, intArg, isObj, onlyKeys, reqEnum, reqString, str } from "./validate";
 import { errMsg } from "./verdict";
 import { redrawLedger } from "./writeTools";
+
+/// Decided threads whose change waits for a commit (autopilot.ts).
+export function threadsAwaitingCommit(runId: string): Thread[] {
+  return listThreads(runId).filter((t) => (t.status === "decided" || t.status === "ruled") && !!t.apply && !t.apply.change_id && (t.apply.kind === "env" || t.apply.kind === "look"));
+}
+
+/// Nobody can apply a decided change: the thread ends without one, and its
+/// findings stay open.
+export function abandonThread(t: Thread, why: string): void {
+  t.status = "closed";
+  t.notes.push(`The decided change was not applied: ${why}`);
+  if (t.apply) t.apply.note = why;
+  putThread(t);
+  appendActivity(t.run_id, clip(`Issue thread ${t.id}: the decided change was not applied (${why})`, 200), "failed");
+}
 
 export const THREADS = "threads";
 
@@ -142,9 +160,9 @@ export interface Thread {
   round_posted: string[];
   status: ThreadStatus;
   /// Waiting for the findings reviewer's ruling: why and since when.
-  ruling_requested: { why: string; session_id: string; at: string } | null;
+  ruling_requested: { why: string; session_id: string; at: string; ends?: number } | null;
   decided_proposal_id: string | null;
-  decided_by: "consensus" | "findings_reviewer" | "owner" | null;
+  decided_by: "consensus" | "findings_reviewer" | "owner" | "arbiter" | null;
   ruling: { by: string; proposal_id: string | null; reason: string; at: string } | null;
   owner_reason: string | null;
   apply: ThreadApply | null;
@@ -195,6 +213,7 @@ export function threadsBusy(run: Run): boolean {
   // One thread at a time: a debate can be long.
   return threadIds(run.id).some((id) => {
     const t = getThread(run.id, id);
+    if (t && isAutonomous(run) && t.apply?.kind === "redraw" && !t.apply.change_id && getDrawing(run.id)?.redraw?.thread_id !== t.id) return false;
     return !!t && (t.status === "open" || ((t.status === "decided" || t.status === "ruled") && !!t.apply));
   });
 }
@@ -650,13 +669,13 @@ function escalate(run: Run, t: Thread, why: string): void {
   const fr = findingsReviewerSid(run);
   const isParticipant = !!fr && t.participants.some((p) => p.session_id === fr || p.role === "findings_reviewer");
   if (!fr || isParticipant) {
-    toOwner(run, t, `${why}; ${fr ? "the findings reviewer is a participant" : "there is no findings reviewer"}, so the owner decides`);
+    toOwner(run, t, `${why}; ${fr ? "the findings reviewer is a participant" : "there is no findings reviewer"}, so ${decider(run)} decides`);
     return;
   }
   t.ruling_requested = { why, session_id: fr, at: nowIso() };
   t.notes.push(`To the findings reviewer to rule: ${why}`);
   appendActivity(run.id, `Issue thread ${t.id}: ${why}; the findings reviewer rules`, "info");
-  send(
+  const asked = send(
     fr,
     [
       `Storyboarding run ${run.id}: issue thread ${t.id} (${t.topic}) is ${why}. You RULE on the evidence alone.`,
@@ -664,9 +683,10 @@ function escalate(run: Run, t: Thread, why: string): void {
       "Linked:",
       ...linkedLines(run, t),
       `Rule with sbr_thread_rule({ thread_id: "${t.id}", proposal_id, reason }) — the proposal the evidence supports,`,
-      "or proposal_id null when only the owner can decide. LOOK at the panes first (sbr_pane_image).",
+      `or proposal_id null when only ${decider(run)} can decide. LOOK at the panes first (sbr_pane_image).`,
     ].join("\n"),
   );
+  if (!asked && isAutonomous(run)) toOwner(run, t, `${why}; the findings reviewer cannot be reached`);
 }
 
 /// The owner decides: the linked ledger entries become needs-decision.
@@ -674,7 +694,7 @@ function toOwner(run: Run, t: Thread, why: string): void {
   t.status = "owner";
   t.ruling_requested = null;
   t.owner_reason = why;
-  t.notes.push(`To the owner: ${why}`);
+  t.notes.push(`To ${decider(run)}: ${why}`);
   const ledger = ledgerLiteMap(run.id);
   for (const id of t.ledger_ids) {
     const e = ledger[id];
@@ -692,19 +712,19 @@ function toOwner(run: Run, t: Thread, why: string): void {
       // the thread note is the record
     }
   }
-  appendActivity(run.id, clip(`Issue thread ${t.id} goes to the owner: ${why}`, 200), "info");
+  appendActivity(run.id, clip(`Issue thread ${t.id} goes to ${decider(run)}: ${why}`, 200), "info");
   for (const p of t.participants) {
-    if (p.active) send(p.session_id, `Storyboarding run ${run.id}: issue thread ${t.id} goes to the owner (${why}). Stop posting in it.`);
+    if (p.active) send(p.session_id, `Storyboarding run ${run.id}: issue thread ${t.id} goes to ${decider(run)} (${why}). Stop posting in it.`);
   }
 }
 
-function decide(run: Run, t: Thread, pid: string, by: "consensus" | "findings_reviewer" | "owner", why: string): void {
+function decide(run: Run, t: Thread, pid: string, by: "consensus" | "findings_reviewer" | "owner" | "arbiter", why: string): void {
   t.status = by === "findings_reviewer" ? "ruled" : "decided";
   t.decided_proposal_id = pid;
   t.decided_by = by;
   t.ruling_requested = null;
   const p = t.proposals.find((x) => x.id === pid)!;
-  t.notes.push(`${by === "consensus" ? "Decided" : by === "owner" ? "Owner decided" : "Ruled"}: ${pid} (${why})`);
+  t.notes.push(`${by === "consensus" ? "Decided" : by === "owner" ? "Owner decided" : by === "arbiter" ? "The arbiter decided" : "Ruled"}: ${pid} (${why})`);
   appendActivity(run.id, clip(`Issue thread ${t.id} ${t.status}: ${pid} — ${p.lines.join("; ")}`, 200), "info");
   for (const x of t.participants) {
     if (x.active) send(x.session_id, `Storyboarding run ${run.id}: issue thread ${t.id} is ${t.status} on ${pid} (${p.lines.join("; ")}). The plugin applies it; stop posting in it.`);
@@ -713,7 +733,7 @@ function decide(run: Run, t: Thread, pid: string, by: "consensus" | "findings_re
     run,
     t,
     `${t.status} on ${pid} (${p.lines.join("; ")}). This decides the CHANGE, not the finding: the linked entries stay ` +
-      "unresolved until their originating reviewer agrees (or the owner decides).",
+      `unresolved until their originating reviewer agrees (or ${decider(run)} decides).`,
   );
   applyDecision(requireRun(run.id), t, p);
 }
@@ -913,6 +933,8 @@ export function toolThreadOpen(args: any, context: any): unknown {
   const { run, sid, role } = threadCaller(a, context, "open an issue thread");
   refuseOrchestrator(role, "open an issue thread");
   refuseClosedRun(run, "open an issue thread");
+  if (role === "arbiter") throw new Error("the arbiter takes no part in a debate, so it cannot open an issue thread");
+  if (run.closing) throw new Error(`run ${run.id} is closing (${run.closing.reason}): no new thread. Report what you see as a finding`);
   if (threadIds(run.id).length >= THREAD_LIMITS.perRun) throw new Error(`run ${run.id} already has ${THREAD_LIMITS.perRun} threads, the limit`);
   const topic = reqEnum(a, "topic", THREAD_TOPICS);
   const question = reqString(a, "question", THREAD_LIMITS.question);
@@ -1063,13 +1085,13 @@ export function toolThreadRule(args: any, context: any): unknown {
   refuseOrchestrator(role, "rule an issue thread");
   if (role !== "findings_reviewer") throw new Error(`a ${role} session cannot rule a thread; only the findings reviewer rules`);
   const t = requireThread(run.id, a.thread_id);
-  if (participantOf(t, sid)) throw new Error(`you are a participant of thread ${t.id}, so you cannot rule it; the owner decides`);
+  if (participantOf(t, sid)) throw new Error(`you are a participant of thread ${t.id}, so you cannot rule it; ${decider(run)} decides`);
   if (t.status !== "open" || !t.ruling_requested) {
     throw new Error(`thread ${t.id} is ${t.status}${t.status === "open" ? " and still debating" : ""}; only a thread sent to you for a ruling can be ruled`);
   }
   const reason = reqString(a, "reason", LIMITS.note);
   const pidRaw = a.proposal_id;
-  if (pidRaw !== null && pidRaw !== undefined && typeof pidRaw !== "string") throw new Error("proposal_id is a proposal id, or null when only the owner can decide");
+  if (pidRaw !== null && pidRaw !== undefined && typeof pidRaw !== "string") throw new Error(`proposal_id is a proposal id, or null when only ${decider(run)} can decide`);
   const pid = str(pidRaw);
   t.ruling = { by: `session:${sid}`, proposal_id: pid || null, reason, at: nowIso() };
   if (!pid) {
@@ -1146,6 +1168,32 @@ export function threadDecideRoute(body: any, by: string): Record<string, unknown
   return { thread_id: t.id, status: t.status, decided_proposal_id: pid };
 }
 
+/// The arbiter's decision on a thread sent to it (arbiter.ts): one of its
+/// proposals, or no change (its findings then come to it one by one).
+export function arbiterThread(run: Run, id: string, pid: string | null, sid: string, reason: string): Record<string, unknown> {
+  const t = requireThread(run.id, id);
+  if (t.status !== "owner") throw new Error(`thread ${t.id} is ${t.status}; there is nothing to decide`);
+  if (participantOf(t, sid)) throw new Error(`you took part in thread ${t.id}, so you cannot decide it`);
+  if (pid !== null && !t.proposals.some((p) => p.id === pid)) {
+    throw new Error(`proposal_id '${pid}' is not a proposal of thread ${t.id}: ${t.proposals.map((p) => p.id).join(", ") || "none, so decide no-change"}`);
+  }
+  t.ruling = { by: `session:${sid}`, proposal_id: pid, reason, at: nowIso() };
+  if (pid === null) {
+    t.status = "closed";
+    t.notes.push(`The arbiter decided no change: ${reason}`);
+    mirror(run, t, `the arbiter decided no change: ${reason}`);
+    putThread(t);
+    return { thread_id: t.id, status: t.status };
+  }
+  const ledger = ledgerLiteMap(run.id);
+  for (const lid of t.ledger_ids) {
+    if (ledger[lid]?.status === "needs-decision") arbiterApply(requireRun(run.id), lid, "open", sid, `issue thread ${t.id}: ${pid} (${reason})`, null, false);
+  }
+  decide(requireRun(run.id), t, pid, "arbiter", reason);
+  putThread(t);
+  return { thread_id: t.id, status: t.status, decided_proposal_id: pid };
+}
+
 // ── The watchdog ────────────────────────────────────────────────────────────
 
 /// `session.agent.ended` for any run session: a participant that owed the
@@ -1156,6 +1204,15 @@ export function threadsEnded(run: Run, sid: string): void {
     // A paused run's debates wait with it: nobody is nudged or dropped.
     if (!isLive(run)) return;
     for (const t of listThreads(run.id)) {
+      // A findings reviewer that does not rule: after two turn ends the
+      // arbiter does (an autonomous run).
+      if (t.status === "open" && t.ruling_requested?.session_id === sid && isAutonomous(run)) {
+        t.ruling_requested.ends = (Number(t.ruling_requested.ends) || 0) + 1;
+        if (t.ruling_requested.ends >= LIMITS.idleEnds) toOwner(run, t, `${t.ruling_requested.why}; the findings reviewer did not rule`);
+        else send(sid, `Storyboarding run ${run.id}: issue thread ${t.id} still waits for your ruling. Rule it now with sbr_thread_rule({ thread_id: "${t.id}", proposal_id, reason }), or proposal_id null.`);
+        putThread(t);
+        continue;
+      }
       if (t.status !== "open" || t.ruling_requested) continue;
       const me = participantOf(t, sid);
       if (!me || !me.active) continue;
@@ -1213,7 +1270,7 @@ export const THREAD_TOOL_SCHEMAS = [
       "about the environment, a character's placement, an object, a camera, a look or an art fix, until it is " +
       "decided what change should happen. Name at least one ledger id or a pane, and invite the roles present " +
       `on the run that must settle it. Decided when every active participant agrees on one proposal; after ` +
-      `${THREAD_ROUND_CAP} rounds the findings reviewer rules, or the owner decides. The plugin applies the outcome.`,
+      `${THREAD_ROUND_CAP} rounds the findings reviewer rules, or the arbiter (or the owner) decides. The plugin applies the outcome.`,
     input_schema: {
       type: "object",
       properties: {
@@ -1261,13 +1318,13 @@ export const THREAD_TOOL_SCHEMAS = [
     description:
       "Findings reviewer only, and only for a thread sent to it (split after the round cap, or too few active " +
       "participants) that it does not take part in: rule on the evidence for one proposal, or proposal_id null " +
-      "when only the owner can decide (its ledger entries become needs-decision).",
+      "when the evidence cannot settle it (the arbiter, or the owner, decides).",
     input_schema: {
       type: "object",
       properties: {
         run_id: { type: "string", description: "The run (optional inside a run session)." },
         thread_id: { type: "string", description: "The thread id." },
-        proposal_id: { type: ["string", "null"], description: "The proposal the evidence supports, or null for the owner." },
+        proposal_id: { type: ["string", "null"], description: "The proposal the evidence supports, or null when it cannot settle it." },
         reason: { type: "string", description: `Why, on the evidence (max ${LIMITS.note} characters).` },
       },
       required: ["thread_id", "proposal_id", "reason"],

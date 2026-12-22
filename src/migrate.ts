@@ -102,6 +102,7 @@ import {
 } from "./legacy";
 import { fingerprint, ledgerId } from "./rules";
 import { repairLine } from "./provenance";
+import { isBusyError } from "./lock";
 import { StorageError, appendActivity, clip, docBytes, getReview, getRun, nowIso, putRun } from "./store";
 import { type Finding, type LedgerEntry, type Run, LIMITS, isLive } from "./types";
 import type { SweepItem } from "./sweep";
@@ -1336,7 +1337,7 @@ function runSteps(run: Run, existing: Marker | null, opts: MigrateOptions): Migr
           u.run(tally);
         } catch (e) {
           Object.assign(tally, JSON.parse(before));
-          if (e instanceof StorageError) throw e;
+          if (e instanceof StorageError || isBusyError(e)) throw e;
           problem(tally, `verification failed: ${errText(e)}`);
         }
         m.cursor++;

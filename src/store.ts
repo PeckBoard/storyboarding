@@ -27,6 +27,7 @@
 // step 2 and step 3 add their shapes without moving the layout.
 
 import { storeDelete, storeGet, storeList, storePut } from "./host";
+import { isBusyError } from "./lock";
 import {
   type ActivityDoc,
   type ActivityLine,
@@ -77,6 +78,11 @@ export const DOC_BUDGET_BYTES = 250000;
 
 /// UTF-8 byte length of a string (no TextEncoder in every Extism runtime).
 export function utf8Bytes(s: string): number {
+  // Nearly every document is plain ASCII, and the engine finds that out far
+  // faster than this loop runs in the component: every write counts its bytes
+  // while it holds the run's lock.
+  // eslint-disable-next-line no-control-regex
+  if (!/[^\x00-\x7f]/.test(s)) return s.length;
   let n = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
@@ -132,7 +138,7 @@ export function putDoc(collection: string, key: string, data: unknown): void {
   try {
     storePut(collection, key, data);
   } catch (e) {
-    if (e instanceof StorageError) throw e;
+    if (e instanceof StorageError || isBusyError(e)) throw e;
     throw new StorageError(`writing ${collection}/${key} failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }

@@ -15,6 +15,7 @@ export const HOST_FUNCTIONS = [
   "store_get",
   "store_list",
   "store_delete",
+  "store_put_if_absent",
   "list_folders",
   "list_models",
   "orchestrate_create_session",
@@ -40,6 +41,8 @@ function installFake(): void {
     table[short] = (raw: string) => {
       const input = JSON.parse(raw || "{}");
       hostCalls.push({ name, input });
+      // A store that declares no documents has every key free.
+      if (short === "store_put_if_absent" && !handlers[name]) return JSON.stringify({ acquired: true });
       return JSON.stringify(handlers[name] ? handlers[name](input) : {});
     };
   }
@@ -71,6 +74,13 @@ export function docStore(seed: Record<string, unknown> = {}): {
       peckboard_store_put: ({ collection, key, data }: any) => {
         docs[`${collection}/${key}`] = JSON.parse(JSON.stringify(data));
         return {};
+      },
+      // Core steals a row not written for `ttl_secs`; the lock writes its time.
+      peckboard_store_put_if_absent: ({ collection, key, data, ttl_secs }: any) => {
+        const cur = docs[`${collection}/${key}`] as any;
+        if (cur !== undefined && !(ttl_secs > 0 && Date.now() - cur.at >= ttl_secs * 1000)) return { acquired: false };
+        docs[`${collection}/${key}`] = JSON.parse(JSON.stringify(data));
+        return { acquired: true };
       },
       peckboard_store_list: ({ collection }: any) => ({
         items: Object.entries(docs)

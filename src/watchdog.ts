@@ -34,7 +34,12 @@ import {
   putRun,
   putSessionIndex,
 } from "./store";
-import { type Review, type RoleState, type RoleStatus, type Run, LIMITS, isLive, roleName } from "./types";
+import { type Review, type RoleState, type RoleStatus, type Run, LIMITS, isAutonomous, isLive, roleName } from "./types";
+import { arbiterBusy, arbiterEnded } from "./arbiter";
+import { REPLACE_MAX, advance, approvalHold, failUnreplaced, liftLimit, mayReplace, triagerEnded } from "./autopilot";
+import { AUTONOMOUS_LINE } from "./prompt";
+import { freshArtist, freshEnvBuilder, freshOrchestrator, freshReviewer } from "./resume";
+import { abandonThread, threadsAwaitingCommit } from "./threads";
 import { errMsg } from "./verdict";
 import { artistBusy, artistNextMessage, artistPending } from "./writeTools";
 import { isFrozen } from "./legacy";
@@ -94,18 +99,29 @@ export function orchestratorHasWork(run: Run, reviews: Review[]): boolean {
   if (threadsBusy(run)) return false;
   // An originator is answering a pending resolution (room.ts).
   if (roomBusy(run)) return false;
+  // From round 1 on an autonomous run is moved on by the plugin itself, which
+  // also starts the sessions nobody spawned (autopilot.ts).
+  if (isAutonomous(run) && (arbiterBusy(run) || reviews.some((r) => r.kind === "full" && r.status === "done"))) return false;
   return true;
 }
 
 /// `session.agent.ended`. Never throws: the host ignores the verdict, and a
 /// watchdog that threw would leave the run without one.
 export function onAgentEnded(payload: any): Record<string, unknown> {
+  const out = agentEnded(payload);
+  // What this turn settled may be what the run was waiting for.
+  const entry = getSessionIndex(str(payload?.session_id));
+  const run = entry && !isFrozen(entry.run_id) ? getRun(entry.run_id) : null;
+  if (run) advance(run);
+  return out;
+}
+
+function agentEnded(payload: any): Record<string, unknown> {
   const sid = str(payload?.session_id);
   if (!sid) return { ok: true };
   const entry = getSessionIndex(sid);
   if (!entry) return { ok: true };
   const run = getRun(entry.run_id);
-  if (!run) return { ok: true, run: entry.run_id, missing: true };
   if (!run) return { ok: true, run: entry.run_id, missing: true };
   // A run in the old storage layout is on hold until the owner migrates it:
   // no tick, no nudge, no failing a role, nothing written (legacy.ts).
@@ -120,17 +136,88 @@ export function onAgentEnded(payload: any): Record<string, unknown> {
   }
 
   healLedgerDigest(fresh.id);
+  // The session a usage-limit pause waits for works again.
+  if (!limitReason(payload)) liftLimit(fresh, sid);
+  // A command that waits for a person's approval ends the turn silently:
+  // nudging or replacing the session would not help.
+  if (isLive(fresh) && approvalHold(fresh, sid, entry.role)) return { ok: true, approval: true };
   // A participant of an issue thread that owed a post: nudge once, then drop.
   threadsEnded(fresh, sid);
   // An originator that owed a pending resolution an answer: nudge, then the owner.
   roomEnded(getRun(fresh.id) ?? fresh, sid);
   if (entry.role === "orchestrator") return orchestratorEnded(fresh, sid, payload);
   if (entry.role === "artist") return artistEnded(fresh, sid, payload);
-  if (entry.role === "fix_desk") return fixDeskEnded(fresh, sid, entry.review_id, howEnded(payload));
+  if (entry.role === "arbiter") return arbiterTurnEnded(fresh, sid, payload);
+  if (entry.role === "fix_desk") {
+    const limit = isAutonomous(fresh) ? limitReason(payload) : null;
+    if (limit) return pauseForLimit(fresh, sid, "fix_desk", limit);
+    return fixDeskEnded(fresh, sid, entry.review_id, howEnded(payload), isAutonomous(fresh) ? () => mayReplace(fresh.id, "fix_desk") : undefined);
+  }
   if (entry.review_id && entry.role !== "environment_builder" && entry.role !== "findings_reviewer") {
     return reviewerEnded(fresh, sid, entry.review_id, entry.role, payload);
   }
   return helperEnded(fresh, sid, entry.role, payload);
+}
+
+/// The arbiter's turn ended: more cases, a nudge, or a fresh session.
+function arbiterTurnEnded(run: Run, sid: string, payload: any): Record<string, unknown> {
+  const entry = getSessionIndex(sid)!;
+  const seq = Number(entry.progress_seq) || 0;
+  const progressed = seq !== (Number(entry.seq_at_last_end) || 0);
+  const limit = limitReason(payload);
+  if (limit) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    return pauseForLimit(run, sid, "arbiter", limit);
+  }
+  if (!isLive(run)) return { ok: true, paused: true };
+  const idle = progressed ? 0 : (Number(entry.idle_ends) || 0) + 1;
+  putSessionIndex(sid, { ...entry, idle_ends: idle, seq_at_last_end: seq });
+  return arbiterEnded(run, sid, progressed, idle, () => mayReplace(run.id, "arbiter"));
+}
+
+/// An autonomous run's orchestrator stopped: a fresh one gets the resume
+/// brief, at most REPLACE_MAX times a round; then the run fails.
+function replaceOrchestrator(run: Run, why: string): Record<string, unknown> {
+  while (mayReplace(run.id, "orchestrator")) {
+    try {
+      freshOrchestrator(getRun(run.id)!, why);
+      return { ok: true, replaced: true };
+    } catch (e) {
+      appendActivity(run.id, `A fresh orchestrator could not be started: ${errMsg(e)}`, "failed");
+    }
+  }
+  return failUnreplaced(run, "orchestrator", why);
+}
+
+function replaceArtist(run: Run, why: string): Record<string, unknown> {
+  while (mayReplace(run.id, "artist")) {
+    try {
+      freshArtist(getRun(run.id)!);
+      return { ok: true, replaced: true };
+    } catch (e) {
+      appendActivity(run.id, `A fresh artist could not be started: ${errMsg(e)}`, "failed");
+    }
+  }
+  return failUnreplaced(run, "artist", why);
+}
+
+/// A reviewer that stopped: a fresh one takes the panes it still owes, at
+/// most REPLACE_MAX times in this review; then the role is marked failed.
+function replaceReviewer(run: Run, review: Review, role: RoleState, why: string): Record<string, unknown> {
+  while (isAutonomous(run) && (Number(role.replaced) || 0) < REPLACE_MAX) {
+    role.replaced = (Number(role.replaced) || 0) + 1;
+    putReview(review);
+    try {
+      freshReviewer(run, review, role);
+      appendActivity(run.id, `${role.role} stopped (${why}); a fresh reviewer took over (${role.replaced} of ${REPLACE_MAX})`, "info");
+      return { ok: true, replaced: true };
+    } catch (e) {
+      appendActivity(run.id, `A fresh ${role.role} reviewer could not be started: ${errMsg(e)}`, "failed");
+    }
+  }
+  failRole(run, review, role, why);
+  finishReviewIfDone(run, review);
+  return { ok: true, failed: true };
 }
 
 // ── The orchestrator ────────────────────────────────────────────────────────
@@ -178,6 +265,10 @@ function orchestratorEnded(run: Run, sid: string, payload: any): Record<string, 
 
   run.idle_ends = (Number(run.idle_ends) || 0) + 1;
   const how = howEnded(payload);
+  if (run.idle_ends >= LIMITS.idleEnds && isAutonomous(run)) {
+    putRun(run);
+    return replaceOrchestrator(run, `it ended ${run.idle_ends} turns in a row without calling an sbr_* tool while the run waited for it`);
+  }
   if (run.idle_ends >= LIMITS.idleEnds) {
     failRun(
       run,
@@ -192,6 +283,7 @@ function orchestratorEnded(run: Run, sid: string, payload: any): Record<string, 
   try {
     orchestrateSend(sid, nudgeMessage(run));
   } catch (e) {
+    if (isAutonomous(run)) return replaceOrchestrator(run, `it stopped and could not be resumed: ${errMsg(e)}`);
     failRun(run, `the orchestrator stopped and could not be resumed: ${errMsg(e)}`);
     return { ok: true, failed: true };
   }
@@ -208,6 +300,7 @@ function orchestratorStalled(run: Run, sid: string, how: string): Record<string,
   if (run.stall_ends >= LIMITS.idleEnds) {
     run.stall_ends = 0;
     putRun(run);
+    if (isAutonomous(run)) return replaceOrchestrator(run, `it stopped with the run waiting on it: ${run.now || "no reason given"}`);
     const paused = pauseForOwner(
       run,
       { kind: "orchestrator_stopped", role: "orchestrator", session_id: sid },
@@ -221,6 +314,7 @@ function orchestratorStalled(run: Run, sid: string, how: string): Record<string,
   try {
     orchestrateSend(sid, nudgeMessage(run));
   } catch (_e) {
+    if (isAutonomous(run)) return replaceOrchestrator(run, "it stopped and could not be resumed");
     pauseForOwner(
       run,
       { kind: "orchestrator_stopped", role: "orchestrator", session_id: sid },
@@ -301,7 +395,7 @@ function reviewerEnded(
   if (!isLive(run)) {
     // The run waits for the owner: an unfinished role is neither counted nor
     // failed for it. It is told to go on when the run does.
-    role.activity = "Waiting: the run is paused for the owner";
+    role.activity = isAutonomous(run) ? "Waiting: the run is paused" : "Waiting: the run is paused for the owner";
     putReview(review);
     holdMessage(sid, roleNudgeMessage(review, roleId, { panes: paneLabelsOf(run, review, panesWithoutResult(review, role)), reported: role.reports >= 1, sweeps: owedSweeps.length ? owedText(owedSweeps) : undefined, progressed: true }));
     return { ok: true, paused: true };
@@ -316,30 +410,16 @@ function reviewerEnded(
     role.idle_ends = 0;
     role.nudges = (Number(role.nudges) || 0) + 1;
     if (role.nudges > LIMITS.roleNudges) {
-      failRole(
-        run,
-        review,
-        role,
-        `its session ended ${role.nudges} turns without finishing its part or sending sbr_report (last turn ${how})`,
-      );
-      finishReviewIfDone(run, review);
-      return { ok: true, failed: true };
+      return replaceReviewer(run, review, role, `its session ended ${role.nudges} turns without finishing its part or sending sbr_report (last turn ${how})`);
     }
     return nudgeRole(run, review, role, how, { ...missing, progressed: true });
   }
 
   role.idle_ends = (Number(role.idle_ends) || 0) + 1;
   if (role.idle_ends >= LIMITS.idleEnds) {
-    failRole(
-      run,
-      review,
-      role,
-      `its session ended ${role.idle_ends} turns in a row without calling an sbr_* tool (last turn ${how})`,
-    );
     // A failed role must not hold the review open; its ledger entries are
     // simply not called fixed by this review (rules.ts, reconcile).
-    finishReviewIfDone(run, review);
-    return { ok: true, failed: true };
+    return replaceReviewer(run, review, role, `its session ended ${role.idle_ends} turns in a row without calling an sbr_* tool (last turn ${how})`);
   }
   return nudgeRole(
     run,
@@ -383,11 +463,9 @@ function nudgeRole(
     "info",
   );
   try {
-    orchestrateSend(role.session_id ?? "", roleNudgeMessage(review, role.role, missing));
+    orchestrateSend(role.session_id ?? "", roleNudgeMessage(review, role.role, missing) + (isAutonomous(run) ? ` ${AUTONOMOUS_LINE}` : ""));
   } catch (e) {
-    failRole(run, review, role, `its session could not be resumed: ${errMsg(e)}`);
-    finishReviewIfDone(run, review);
-    return { ok: true, failed: true };
+    return replaceReviewer(run, review, role, `its session could not be resumed: ${errMsg(e)}`);
   }
   return { ok: true, nudged: true };
 }
@@ -416,10 +494,12 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
     putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
     // The findings reviewer has set the ledger: the fix desk can start.
     if (roleId === "findings_reviewer") maybeAutoFixDesk(getRun(run.id) ?? run);
-    return { ok: true, progress: true };
+    const more = roleId === "findings_reviewer" && isAutonomous(run) && isLive(run) ? triagerEnded(getRun(run.id) ?? run, sid) : null;
+    return more ?? { ok: true, progress: true };
   }
   // A helper of a paused run is not silent: there is nothing for it to do.
   if (!isLive(run)) return { ok: true, paused: true };
+  if (isAutonomous(run)) return helperSilent(getRun(run.id) ?? run, sid, roleId, howEnded(payload));
   const idle = (Number(entry.idle_ends) || 0) + 1;
   putSessionIndex(sid, { ...entry, idle_ends: idle });
   const how = howEnded(payload);
@@ -458,6 +538,46 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
     appendActivity(run.id, `The ${roleId} session could not be resumed`, "failed");
   }
   return { ok: true, nudged: true };
+}
+
+/// A silent turn of a helper in an autonomous run. It counts only while the
+/// run waits for that session: a findings reviewer with entries left, an
+/// environment builder with a model or a decided change to commit.
+function helperSilent(run: Run, sid: string, roleId: string, how: string): Record<string, unknown> {
+  if (roleId === "findings_reviewer") return triagerEnded(run, sid) ?? { ok: true, idle: true };
+  const waiting = threadsAwaitingCommit(run.id);
+  if (roleId !== "environment_builder" || run.env_session_id !== sid || (Number(run.env_rev) > 0 && !waiting.length)) return { ok: true, idle: true };
+  const entry = getSessionIndex(sid)!;
+  const idle = (Number(entry.idle_ends) || 0) + 1;
+  putSessionIndex(sid, { ...entry, idle_ends: idle });
+  if (idle < LIMITS.idleEnds) {
+    appendActivity(run.id, `Watchdog: the ${roleId} session ended a turn (${how}) without progress; nudged it`, "info");
+    try {
+      orchestrateSend(
+        sid,
+        `Storyboarding run ${run.id}: your last turn ended without calling any sbr_* tool. Finish what you were asked to do: ` +
+          `${waiting.length ? `apply the decided change of issue thread ${waiting[0].id} (sbr_thread_get shows it) and commit it` : "build the environment model with sbr_env_upsert and commit it with sbr_env_commit"}. ${AUTONOMOUS_LINE}`,
+      );
+      return { ok: true, nudged: true };
+    } catch (_e) {
+      // gone: replaced below
+    }
+  }
+  while (mayReplace(run.id, "environment_builder")) {
+    try {
+      freshEnvBuilder(getRun(run.id)!);
+      return { ok: true, replaced: true };
+    } catch (e) {
+      appendActivity(run.id, `A fresh environment builder could not be started: ${errMsg(e)}`, "failed");
+    }
+  }
+  // With a model committed the run can go on without the change; with none
+  // there is nothing to review against.
+  if (waiting.length) {
+    for (const t of waiting) abandonThread(t, "no environment builder could be kept running");
+    return { ok: true, given_up: true };
+  }
+  return failUnreplaced(run, "environment_builder", "no environment model was committed");
 }
 
 // ── The write-mode artist ─────────────────────────────────────────────────────
@@ -528,6 +648,7 @@ function artistEnded(run: Run, sid: string, payload: any): Record<string, unknow
   const idle = (Number(entry.idle_ends) || 0) + 1;
   putSessionIndex(sid, { ...entry, idle_ends: idle, seq_at_last_end: seq });
   const how = howEnded(payload);
+  if (idle >= LIMITS.artistIdleEnds && isAutonomous(run)) return replaceArtist(run, `it ended ${idle} turns without handing in ${pending[0]}`);
   if (idle >= LIMITS.artistIdleEnds) {
     const paused = pauseForOwner(
       run,
@@ -552,6 +673,7 @@ function sendArtist(run: Run, sid: string, text: string, ok: Record<string, unkn
   try {
     orchestrateSend(sid, text);
   } catch (e) {
+    if (isAutonomous(run)) return replaceArtist(run, `it could not be resumed: ${errMsg(e)}`);
     failRun(run, `the artist stopped and could not be resumed: ${errMsg(e)}`);
     return { ok: true, failed: true };
   }

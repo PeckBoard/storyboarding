@@ -11,6 +11,7 @@ import {
   orchestrateTerminate,
   requireFolder,
 } from "./host";
+import { lockNew } from "./lock";
 import { capsOf, kickoffMessage, systemPrompt } from "./prompt";
 import { ENV_TOOL_NAMES } from "./envTools";
 import { SESSION_TOOL_NAMES } from "./sessionTools";
@@ -41,11 +42,13 @@ import {
   LIMITS,
   REVIEWER_ROLES,
   ROLE_INFO,
+  isAutonomous,
   isLive,
 } from "./types";
 import { assertRelPath, modeArg, sourceArg } from "./validate";
 import { loadLibrary, seedFromLibrary } from "./library";
 import { errMsg } from "./verdict";
+import { arbiterSid, writeReport } from "./report";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -95,6 +98,7 @@ export function failRun(run: Run, reason: string): void {
   run.updated_at = nowIso();
   putRun(run);
   appendActivity(run.id, run.now, "failed");
+  if (isAutonomous(run)) writeReport(run, { outcome: null, reason: error });
 }
 
 /// Pause a live run for the owner (`needs-owner`) on something a session is
@@ -103,11 +107,20 @@ export function failRun(run: Run, reason: string): void {
 /// that session makes progress again. A run already paused keeps its first
 /// reason.
 export function pauseForOwner(run: Run, pause: Omit<OwnerPause, "resume_status">, reason: string): boolean {
-  if (!isLive(run)) return false;
-  run.owner_pause = { ...pause, resume_status: run.status === "reviewing" ? "reviewing" : "intake" };
+  const auto = isAutonomous(run);
+  if (!isLive(run)) {
+    // Another session hit its limit meanwhile: it is told to go on too.
+    const p = run.owner_pause;
+    if (p?.auto && p.session_id !== pause.session_id && !(p.also ?? []).includes(pause.session_id)) {
+      p.also = [...(p.also ?? []), pause.session_id].slice(-40);
+      putRun(run);
+    }
+    return false;
+  }
+  run.owner_pause = { ...pause, resume_status: run.status === "reviewing" ? "reviewing" : "intake", ...(auto ? { auto: true } : {}) };
   run.status = "needs-owner";
   run.owner_reason = clip(reason, LIMITS.activityLine);
-  run.now = clip(`Paused for you: ${run.owner_reason}`, LIMITS.activityLine);
+  run.now = clip(`${auto ? "Paused, goes on by itself" : "Paused for you"}: ${run.owner_reason}`, LIMITS.activityLine);
   run.updated_at = nowIso();
   putRun(run);
   appendActivity(run.id, run.now, "failed");
@@ -121,6 +134,8 @@ export function resumeFromPause(run: Run, sid: string): boolean {
   if (run.status !== "needs-owner" || !pause || pause.session_id !== sid) return false;
   // A storage pause is the owner's to lift (resume), never a session's progress.
   if (pause.kind === "storage") return false;
+  // A run paused before 1.10.0 never starts by itself (docs/WRITER.md).
+  if (isAutonomous(run) && !pause.auto) return false;
   run.status = pause.resume_status;
   run.owner_reason = null;
   run.owner_pause = null;
@@ -209,7 +224,7 @@ function intField(obj: Record<string, any>, field: string, def: number, min: num
   return v;
 }
 
-const SETTINGS_FIELDS = ["batchWindowSec", "roundCap", "roles", "models", "fix_model", "fix_severities"];
+const SETTINGS_FIELDS = ["batchWindowSec", "roundCap", "roles", "models", "fix_model", "fix_severities", "autonomous", "arbiter_model"];
 /// Validate `settings`, filling the plan's defaults. Enabled roles keep
 /// REVIEWER_ROLES order; every enabled role ends with a model.
 export function parseSettings(raw: unknown, runModel: string, models: ModelChoice[]): RunSettings {
@@ -276,6 +291,11 @@ export function parseSettings(raw: unknown, runModel: string, models: ModelChoic
     fixSeverities = SEVERITIES.filter((x) => picked.has(x));
   }
 
+  if (s.autonomous !== undefined && s.autonomous !== null && typeof s.autonomous !== "boolean") {
+    throw new Error("settings.autonomous must be true or false");
+  }
+  const arbiterModel = str(s.arbiter_model) ? chooseModel(s.arbiter_model, models, "settings.arbiter_model") : null;
+
   return {
     batchWindowSec: intField(s, "batchWindowSec", DEFAULT_BATCH_WINDOW_SEC, LIMITS.batchWindowSecMin, LIMITS.batchWindowSecMax, "settings"),
     roundCap: intField(s, "roundCap", DEFAULT_ROUND_CAP, LIMITS.roundCapMin, LIMITS.roundCapMax, "settings"),
@@ -283,6 +303,8 @@ export function parseSettings(raw: unknown, runModel: string, models: ModelChoic
     models: out,
     ...(fixModel ? { fix_model: fixModel } : {}),
     ...(fixSeverities ? { fix_severities: fixSeverities } : {}),
+    autonomous: s.autonomous !== false,
+    ...(arbiterModel ? { arbiter_model: arbiterModel } : {}),
   };
 }
 
@@ -426,6 +448,7 @@ export function startRun(body: StartInput, startedBy: string): Run {
   };
   const prompt = systemPrompt(run, capsOf([...SESSION_TOOL_NAMES, ...ENV_TOOL_NAMES]));
   assertFits(RUNS, run.id, run);
+  lockNew(run.id);
   putRun(run);
   if (lib) seedFromLibrary(run, lib);
   appendActivity(
@@ -468,7 +491,7 @@ export function startRun(body: StartInput, startedBy: string): Run {
 
 /// Stop the orchestrator and, in write mode, the artist.
 function stopSession(run: Run): void {
-  for (const sid of [run.session_id, run.artist_session_id]) {
+  for (const sid of [run.session_id, run.artist_session_id, arbiterSid(run.id)]) {
     if (!sid) continue;
     try {
       orchestrateTerminate(sid);

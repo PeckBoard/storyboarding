@@ -31,6 +31,9 @@ export const ROLES = [
   "artist",
   /// The fix desk (docs/WRITER.md, Fix Desk): paints area-only fix images.
   "fix_desk",
+  /// The arbiter (docs/WRITER.md, Autonomous Runs): decides what the run's
+  /// sessions could not settle. Created by the plugin, never by a session.
+  "arbiter",
 ] as const;
 
 export type Role = (typeof ROLES)[number];
@@ -58,6 +61,7 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   findings_reviewer: { name: "Findings reviewer", initials: "FR", colour: "#c0c6d4" },
   artist: { name: "Artist", initials: "AR", colour: "#ffb86b" },
   fix_desk: { name: "Fix desk", initials: "FX", colour: "#ffa3a3" },
+  arbiter: { name: "Arbiter", initials: "AB", colour: "#e6d5a8" },
 };
 
 export function roleName(role: string): string {
@@ -319,6 +323,35 @@ export interface RunSettings {
   fix_model?: string;
   /// Severities the fix desk paints fixes for; absent = all three.
   fix_severities?: Severity[];
+  /// The run goes from start to finish without a person (docs/WRITER.md,
+  /// Autonomous Runs). Absent (a run from before 1.10.0) = true.
+  autonomous?: boolean;
+  /// The arbiter's model (it must read images); absent = a reviewer's.
+  arbiter_model?: string;
+}
+
+/// Does this run settle everything itself? (docs/WRITER.md, Autonomous Runs)
+export function isAutonomous(run: { settings?: Partial<RunSettings> | null }): boolean {
+  return run.settings?.autonomous !== false;
+}
+
+/// Who decides what the run's sessions could not settle.
+export function decider(run: { settings?: Partial<RunSettings> | null }): string {
+  return isAutonomous(run) ? "the arbiter" : "the owner";
+}
+
+/// How a closed run ended.
+export const RUN_OUTCOMES = ["clear", "closed_with_open_findings"] as const;
+export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+
+/// A run on its way to its end: no further change review starts. The arbiter
+/// clears its queue, one last full review runs if anything changed since the
+/// last full one, and the run closes with its report.
+export interface RunClosing {
+  reason: string;
+  at: string;
+  /// The one last review, once it was started.
+  final_review_id: string | null;
 }
 
 /// `runs/<run>`.
@@ -403,6 +436,29 @@ export interface Run {
   repair_required?: { reason: string } | null;
   /// Every time the owner resumed the run (resume.ts), oldest first.
   resumes?: ResumeRecord[];
+  /// Autonomous runs (autopilot.ts). `closing`: on the way to the end;
+  /// `outcome`: how a closed run ended.
+  closing?: RunClosing | null;
+  outcome?: RunOutcome | null;
+  /// Sessions replaced per role in the current round (`round`: its review).
+  replacements?: { round: string; n: Record<string, number> } | null;
+  /// Who triages the newest finished review, its turn ends that set nothing,
+  /// and whether the plugin gave up on the triage.
+  /// `batch`: the entries its session was given (one fresh session a batch);
+  /// `left`: how many of those it had not set at its last turn end.
+  triage?: { review_id: string; session_id: string | null; batch?: string[]; batches?: number; left: number; ends: number; given_up: boolean } | null;
+  /// The review whose triage the fix desk waits for, already in the activity
+  /// log (written once, not at every turn end).
+  triage_waiting?: string | null;
+  /// Originators are asked once, for everything, when the triage under way is
+  /// done (room.ts `askOriginators`).
+  asks_due?: boolean;
+  /// A session that waits for a person to approve a command: its silence is
+  /// not counted and it is not replaced.
+  approval_wait?: { session_id: string; role: string; at: string } | null;
+  /// Reviews the run already had when it was last resumed (the review bound
+  /// counts from there).
+  review_base?: number;
   created_at: string;
   updated_at: string;
 }
@@ -429,6 +485,13 @@ export interface OwnerPause {
   role: string;
   session_id: string;
   resume_status: "intake" | "reviewing";
+  /// Made by an autonomous run: it ends by itself once the session works
+  /// again. A pause without it (made before 1.10.0) waits for a resume.
+  auto?: boolean;
+  /// Other sessions that hit a limit while the run was paused, and when the
+  /// plugin last tried whether the session works again.
+  also?: string[];
+  probed_at?: string;
 }
 
 export const CONVERTERS = ["magick", "convert", "ffmpeg"] as const;
@@ -615,6 +678,9 @@ export interface RoleState {
   /// kept in step by sweep.ts. While it is above 0 the role is not finished:
   /// it holds its review open until it answers them or the watchdog fails it.
   sweep_owed?: number;
+  /// Fresh sessions this role was given in this review because the one before
+  /// went silent or was lost (autopilot.ts).
+  replaced?: number;
   briefed_at: string | null;
   finished_at: string | null;
 }
@@ -634,6 +700,7 @@ export interface Review {
   /// (0 while it is still batching).
   sb_rev: number;
   env_rev: number;
+  looks_rev?: number;
   /// Epoch milliseconds the batch window closes; null once it is running.
   batch_deadline: number | null;
   /// 0 for the full and final reviews, 1…n for change reviews.
@@ -708,6 +775,8 @@ export interface RestoredProvenance {
   from: "sweep item";
   by: string;
   at: string;
+  /// What the sweep item does not keep and nobody supplied: left empty.
+  missing?: ("box" | "evidence")[];
 }
 
 /// `findings/<run>:<review>`.
@@ -759,6 +828,10 @@ export interface LedgerEntry {
   pending_resolution?: PendingResolution | null;
   /// The rationale the latest resolution was agreed (or decided) on.
   settled?: SettledRationale | null;
+  /// How often the arbiter decided it on the evidence `fp`: at most twice.
+  arbitrated?: { n: number; fp: EvidenceFingerprint } | null;
+  /// Kept open: what must change, and whether it went to a fix yet.
+  ruling?: { text: string; at: string; routed: boolean } | null;
 }
 
 /// A ledger entry without its long texts and its waiver: a row of the
@@ -780,6 +853,8 @@ export type LedgerLite = Pick<
   | "regressions"
   | "updated_at"
   | "originator"
+  | "arbitrated"
+  | "ruling"
 > & {
   pending_resolution?: Omit<PendingResolution, "rationale" | "evidence" | "counter"> | null;
   settled?: Pick<SettledRationale, "status" | "kind" | "at"> | null;
@@ -815,6 +890,8 @@ export interface PendingResolution {
   notified: boolean;
   /// Turn ends of the originator without an answer since it was messaged.
   nudges: number;
+  /// Autonomous runs: a turn that only posted about it was let pass once.
+  excused?: boolean;
   /// The originator disagreed: discussion goes on, nothing is applied.
   disputed: boolean;
   /// The originator's counterargument (its last disagree), once disputed.
@@ -831,8 +908,9 @@ export interface PendingResolution {
 
 export interface SettledRationale {
   status: LedgerStatus;
-  /// `agree`: the originator agreed; `owner`: the owner decided.
-  kind: "agree" | "owner";
+  /// `agree`: the originator agreed; `owner`: the owner decided;
+  /// `arbiter`: the run's arbiter decided (the owner may overturn it).
+  kind: "agree" | "owner" | "arbiter";
   rationale: string;
   evidence: EvidenceFingerprint;
   by_role: string;

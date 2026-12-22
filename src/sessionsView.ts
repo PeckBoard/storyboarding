@@ -21,6 +21,8 @@
 
 import { type SlimEvent, listSessionsBrief, sessionEvents, storeList } from "./host";
 import { listRounds } from "./fixdesk";
+import { LOCK_MS, runLocked } from "./lock";
+import { arbiterBusy, arbiterDoc, openCases } from "./arbiter";
 import { findingsLite, ledgerLite } from "./records";
 import { geoForRevision } from "./geo";
 import { roomBusy } from "./room";
@@ -273,9 +275,8 @@ export function compactEvents(tail: SlimEvent[] | null, feed: FeedItem[], max: n
 export function recordToolCall(context: any, tool: string, args: unknown, result: unknown): void {
   try {
     const sid = callerSessionId(context);
-    if (!sid || !getSessionIndex(sid)) return;
-    const prev = getDoc(FEED, sid);
-    const items: FeedItem[] = prev && Array.isArray(prev.items) ? prev.items : [];
+    const entry = sid ? getSessionIndex(sid) : null;
+    if (!entry) return;
     const err = result && typeof result === "object" && typeof (result as any).error === "string" ? (result as any).error : null;
     const item: FeedItem = {
       at: nowIso(),
@@ -283,7 +284,12 @@ export function recordToolCall(context: any, tool: string, args: unknown, result
       args: shortArgs(args),
       error: err ? clip(err, SV_LIMITS.text) : null,
     };
-    putDoc(FEED, sid, { items: [...items, item].slice(-SV_LIMITS.feed) });
+    // A call that only read does not hold the lock; its line is not worth a wait.
+    runLocked(entry.run_id, LOCK_MS.timer, () => {
+      const prev = getDoc(FEED, sid);
+      const items: FeedItem[] = prev && Array.isArray(prev.items) ? prev.items : [];
+      putDoc(FEED, sid, { items: [...items, item].slice(-SV_LIMITS.feed) });
+    });
   } catch (_e) {
     // the feed is a convenience for the page
   }
@@ -436,6 +442,7 @@ function orchestratorWaitsOn(run: Run, reviews: Review[]): string | null {
     if (listRounds(run.id).some((r) => r.status === "working")) return "the fix desk";
     if (threadsBusy(run)) return "an issue thread";
     if (roomBusy(run)) return "an originator's answer";
+    if (arbiterBusy(run)) return "the arbiter";
   } catch (_e) {
     // best effort
   }
@@ -464,7 +471,7 @@ export interface Tile {
   links: { session: string; room: string | null };
 }
 
-const ROLE_ORDER: string[] = ["orchestrator", ...REVIEWER_ROLES, "findings_reviewer", "environment_builder", "artist", "fix_desk"];
+const ROLE_ORDER: string[] = ["orchestrator", ...REVIEWER_ROLES, "findings_reviewer", "arbiter", "environment_builder", "artist", "fix_desk"];
 
 /// Blocked first, then working, then waiting, then idle; within a group the
 /// run's role order, then newer reviews first.
@@ -577,6 +584,21 @@ function sources(run: Run, reviews: Review[], current: Review | null): Source[] 
   })();
   for (const sid of helperSids("findings_reviewer")) {
     add({ sid, role: "findings_reviewer", model: null, review: done, earlier: false, live: false, failed: false, progress: triage });
+  }
+
+  const arb = arbiterDoc(run.id);
+  if (arb.session_id) {
+    const waiting = openCases(run).length;
+    add({
+      sid: arb.session_id,
+      role: "arbiter",
+      model: arb.model,
+      review: null,
+      earlier: false,
+      live: arb.status === "working",
+      failed: !!arb.given_up,
+      progress: prog(`Decided ${arb.decisions} · ${waiting} waiting`, arb.decisions, arb.decisions + waiting),
+    });
   }
 
   const envRev = Number(run.env_rev) || 0;

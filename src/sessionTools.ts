@@ -22,6 +22,7 @@
 import { geoBlock, geoForReview, rolesWithGeo } from "./geo";
 import { readFileBase64 } from "./host";
 import { contentId, imageSize, mimeOf } from "./image";
+import { LOCK_MS, isBusyError, runLocked } from "./lock";
 import {
   type ChangeInput,
   type FindingInput,
@@ -53,6 +54,9 @@ import { assertMayReraise, requestLedgerStatus, settledRationales } from "./room
 import type { LedgerLite } from "./types";
 import { assertRelPath } from "./validate";
 import { noteTriaged } from "./fixdesk";
+import { fixImageSha, noteLooked } from "./arbiter";
+import { takeTriageBatch } from "./autopilot";
+import { similarFinder } from "./similar";
 import { type SweepItem, owedText, planSweep, startSweep, sweepAsk, sweepsOwed } from "./sweep";
 import { validateReport } from "./schemas";
 import { assertLooksForReview, characterLookLines, looksForPanes } from "./looks";
@@ -86,6 +90,7 @@ import {
   type Role,
   type RoleState,
   type Run,
+  type SessionIndex,
   LEDGER_SETTABLE,
   LIMITS,
   PANE_RESULTS,
@@ -95,6 +100,8 @@ import {
   WRITE_PHASES,
   isRoleDone,
   roleName,
+  decider,
+  isAutonomous,
   runMode,
 } from "./types";
 import {
@@ -220,6 +227,9 @@ export function reviewerContext(
       `your part of ${review.label} is ${role.status}; end your turn. A new round gets a fresh ` +
         "session.",
     );
+  }
+  if (Number(role.replaced) > 0 && role.session_id && role.session_id !== sid) {
+    throw new Error(`a fresh session took over your part of ${review.label}; end your turn`);
   }
   return { run: fresh, review, role, sid };
 }
@@ -468,7 +478,7 @@ export function toolPhase(args: any, context: any): unknown {
   const judged = note ? judgementIn(note) : null;
   if (judged && findingsOpen(run)) {
     throw new Error(
-      `the orchestrator does not judge findings; the findings reviewer or the owner decides. The note says ` +
+      `the orchestrator does not judge findings; the findings reviewer or ${decider(run)} decides. The note says ` +
         `"${judged}": an sbr_phase note is progress text only (what you are doing), never a view on a finding`,
     );
   }
@@ -565,6 +575,7 @@ function unsettled(status: string): boolean {
 export function toolSubmitChange(args: any, context: any): unknown {
   const a = argsOf(args, ["run_id", "summary", "panes", "env_touched", "items", "set_states", "ledger_ids"]);
   const { sid, entry } = callerOf(context);
+  if (entry?.role === "arbiter") throw new Error("the arbiter records no change: it decides the case it was given with sbr_arbiter_decide");
   const runId = str(a.run_id) || entry?.run_id || "";
   if (!runId) {
     throw new Error("run_id is required: this session does not belong to a storyboarding run");
@@ -606,9 +617,9 @@ export function toolSubmitChange(args: any, context: any): unknown {
     if (onPanes.length) {
       throw new Error(
         "ledger_ids is required: the panes you name have open ledger entries " +
-          `(${onPanes.slice(0, 12).map((e) => `${e.id} on pane ${e.pane}`).join(", ")}). Cite the ones the owner's ` +
+          `(${onPanes.slice(0, 12).map((e) => `${e.id} on pane ${e.pane}`).join(", ")}). Cite the ones the ${isAutonomous(run) ? "" : "owner's "}` +
           "fix addresses; the summary is free text and never changes a status — the change review and the " +
-          "findings reviewer or the owner decide",
+          `findings reviewer or ${decider(run)} decide`,
       );
     }
   }
@@ -785,7 +796,7 @@ export function toolBrief(args: any, context: any): unknown {
     instructions: [
       ...ROLE_BRIEFS[role],
       "",
-      ...reviewerInstructions(review, role, paneLabels(fresh, review, review.scope), showLedger),
+      ...reviewerInstructions(review, role, paneLabels(fresh, review, review.scope), showLedger, isAutonomous(fresh)),
       ...(write ? writeModeReviewerLines(role, redrawn) : []),
       ...(role === "character"
         ? characterLookLines(fresh, review.scope, (i) => panes[i]?.label ?? `pane ${i}`)
@@ -859,6 +870,8 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
   } else {
     clearSessionIdle(sid);
   }
+  // An autonomous run hands out bounded batches, one fresh session each.
+  const batch = takeTriageBatch(fresh.id, review.id, sid);
   const panes = getPanes(fresh.id, fresh.sb_rev);
   // What this review found and nobody has set yet comes first; entries that
   // already wait for their originator or the owner come last. A big ledger is
@@ -867,8 +880,11 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
   const found = new Set(findingsLite(fresh.id, review.id).map((f) => f.ledger_id));
   const done = new Set(review.triaged ?? []);
   const rank = (e: LedgerLite) => (e.status !== "open" || e.pending_resolution || done.has(e.id) ? 2 : found.has(e.id) ? 0 : 1);
-  const shown =
-    unresolved.length > BRIEF_LEDGER_MAX
+  const mine = batch ? new Set(batch.ids) : null;
+  const similar = batch ? similarFinder(ledgerLite(fresh.id)) : null;
+  const shown = mine
+    ? unresolved.filter((e) => mine.has(e.id)).sort((x, y) => x.pane - y.pane)
+    : unresolved.length > BRIEF_LEDGER_MAX
       ? unresolved.map((e, i) => ({ e, i })).sort((x, y) => rank(x.e) - rank(y.e) || x.i - y.i).slice(0, BRIEF_LEDGER_MAX).map((x) => x.e)
       : unresolved;
   return {
@@ -897,15 +913,19 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
         pending_resolution: e.pending_resolution
           ? { id: e.pending_resolution.id, status: e.pending_resolution.status, disputed: e.pending_resolution.disputed }
           : null,
+        // The same problem under another id, perhaps: only pointed at.
+        ...(similar ? { likely_duplicates: similar(e) } : {}),
       })),
     ledger_total: unresolved.length,
-    ...(shown.length < unresolved.length
+    ...(batch
+      ? { batch: { entries: batch.ids.length, waiting: batch.waiting, note: "This is your whole part: set every entry in `ledger`, then end your turn. Fresh sessions take the rest." } }
+      : shown.length < unresolved.length
       ? { ledger_cut: `${unresolved.length - shown.length} more unresolved entries are not listed; set these, then call sbr_brief again for the rest` }
       : {}),
     instructions: findingsReviewerInstructions(fresh, review, runMode(fresh) === "write").join("\n"),
     next:
       "Take the entries in `ledger` in turn: LOOK at each one's pane with sbr_pane_image, then set it. A resolution you " +
-      "set is a PROPOSAL to the reviewer that filed it; only its agreement (or the owner) applies it.",
+      "set is a PROPOSAL to the reviewer that filed it; only its agreement (or " + decider(fresh) + ") applies it.",
   };
 }
 
@@ -1056,7 +1076,7 @@ export function toolReport(args: any, context: any): unknown {
   if (entry?.role === "orchestrator") {
     throw new Error(
       "the orchestrator cannot send or amend a role report: it orchestrates, it does not decide. " +
-        "Each reviewer reports its own role, and the findings reviewer or the owner decides the rest",
+        `Each reviewer reports its own role, and the findings reviewer or ${decider(requireRun(entry.run_id))} decides the rest`,
     );
   }
   const amending = !!entry && entry.role === "findings_reviewer";
@@ -1160,7 +1180,9 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   if (entry?.role === "orchestrator") {
     throw new Error(
       "the orchestrator cannot change the ledger: it orchestrates, it does not decide. The findings " +
-        "reviewer or the owner decides a finding's status; relay the entry to them verbatim",
+        (isAutonomous(requireRun(entry.run_id))
+          ? "reviewer triages a finding, and its originator or the arbiter decides it"
+          : "reviewer or the owner decides a finding's status; relay the entry to them verbatim"),
     );
   }
   if (entry && entry.role !== "findings_reviewer") {
@@ -1222,7 +1244,7 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
     next:
       (gate.pending && !gate.applied
         ? `${updated.id} stays ${updated.status}: ${gate.pending.id} (${gate.pending.status}) waits for the agreement of the ` +
-          `reviewer that filed it, who was messaged with your rationale; only its agree (or the owner) resolves it. `
+          `reviewer that filed it, who was messaged with your rationale; only its agree (or ${decider(after)}) resolves it. `
         : "") +
       (openCount(entries) === 0
         ? "Nothing is open. The plugin starts the final review by itself when nothing is pending."
@@ -1241,8 +1263,39 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
 /// Core turns `_image_base64` (+ `_image_mime`) in a tool result into an MCP
 /// image content block and leaves the rest as text (`peckboard/src/routes/
 /// mcp.rs`), which is how `browser_screenshot` shows pixels to a model.
+/// The image is read WITHOUT the run's lock (it may be a megabyte, and it is
+/// what a reviewer does most); only this note of the look takes it.
+///
+/// Reading a pane is NOT a pane result and never changes a pane's state: a
+/// reviewer opens neighbouring, out-of-scope panes to compare, and the card
+/// 5 runs showed an image read leaving such a pane `checking` holds the role
+/// open for good. It only moves the page's live line, and only follows the
+/// reviewer onto a pane in its scope. It is not progress for the watchdog
+/// either: a turn that only looked is a silent turn.
+function noteLook(runId: string, sid: string, entry: SessionIndex, pane: number, at: { ticket: string; label: string; page: boolean }): void {
+  // The arbiter may not decide what it has not looked at: that note counts.
+  if (entry.role === "arbiter") {
+    runLocked(runId, LOCK_MS.call, () => noteLooked(runId, sid, at.ticket ? `fix:${at.ticket}` : `pane:${pane}`));
+    return;
+  }
+  if (!entry.review_id) return;
+  try {
+    runLocked(runId, LOCK_MS.timer, () => {
+      const review = getReview(runId, entry.review_id!);
+      const state = review?.status === "running" ? review.roles[entry.role as ReviewerRole] : undefined;
+      if (!review || !state || isRoleDone(state.status)) return;
+      const inScope = review.scope.includes(pane);
+      if (inScope) state.current_pane = pane;
+      state.activity = clip(`${inScope ? "Looking at" : "Comparing with"} ${at.label}${at.page ? " (page image)" : ""}`, LIMITS.activityLine);
+      putReview(review);
+    });
+  } catch (e) {
+    if (!isBusyError(e)) throw e; // only the page's live line
+  }
+}
+
 export function toolPaneImage(args: any, context: any): unknown {
-  const a = argsOf(args, ["pane", "page"]);
+  const a = argsOf(args, ["pane", "page", "fix"]);
   const { sid, entry } = callerOf(context);
   if (!entry) {
     throw new Error(
@@ -1265,7 +1318,10 @@ export function toolPaneImage(args: any, context: any): unknown {
   const pane = paneArg(a, "pane", panes.length);
   const wantPage = optBool(a, "page") ?? false;
   const p = panes[pane];
-  const sha = wantPage ? p.page_image : p.image;
+  const ticket = optString(a, "fix", 80);
+  if (ticket && entry.role !== "arbiter") throw new Error("fix is the arbiter's look at a proposed fix image; leave it out");
+  const sha = ticket ? fixImageSha(fresh.id, ticket) : wantPage ? p.page_image : p.image;
+  if (ticket && !sha) throw new Error(`ticket ${ticket} has no proposed fix image`);
   if (!sha) {
     throw new Error(
       `pane ${pane} (${p.label}) has no ${wantPage ? "page image" : "image of its own"}; ` +
@@ -1276,28 +1332,11 @@ export function toolPaneImage(args: any, context: any): unknown {
   }
   const img = readImage(sha);
   if (!img) throw new Error(`image ${sha} of pane ${pane} (${p.label}) is not stored`);
-  // Reading a pane is NOT a pane result and never changes a pane's state: a
-  // reviewer opens neighbouring, out-of-scope panes to compare, and the card
-  // 5 runs showed an image read leaving such a pane `checking` holds the role
-  // open for good. It only moves the page's live line, and only follows the
-  // reviewer onto a pane in its scope. It is not progress for the watchdog
-  // either: a turn that only looked is a silent turn.
-  if (review && review.status === "running" && entry.role) {
-    const state = review.roles[entry.role as ReviewerRole];
-    if (state && !isRoleDone(state.status)) {
-      const inScope = review.scope.includes(pane);
-      if (inScope) state.current_pane = pane;
-      state.activity = clip(
-        `${inScope ? "Looking at" : "Comparing with"} ${p.label}${wantPage ? " (page image)" : ""}`,
-        LIMITS.activityLine,
-      );
-      putReview(review);
-    }
-  }
+  noteLook(fresh.id, sid, entry, pane, { ticket, label: p.label, page: wantPage });
   return {
     pane,
     label: p.label,
-    kind: wantPage ? "page" : "pane",
+    kind: ticket ? "proposed_fix" : wantPage ? "page" : "pane",
     sb_rev: sbRev,
     sha,
     mime: img.meta.mime,
@@ -1306,7 +1345,9 @@ export function toolPaneImage(args: any, context: any): unknown {
     box: wantPage ? p.box : null,
     scene: p.scene,
     session: sid,
-    note: wantPage
+    note: ticket
+      ? `The PROPOSED fix image of ${ticket}. sbr_pane_image({ pane: ${pane} }) is the pane as it is now.`
+      : wantPage
       ? `The whole page this pane is drawn on. Its rectangle on the page is ${JSON.stringify(p.box)} in 0–1 coordinates.`
       : "The drawn pane itself. Report what you SEE in it.",
     _image_base64: img.base64,
@@ -1461,7 +1502,7 @@ export const SESSION_TOOL_SCHEMAS = [
           description:
             "The open (or needs-decision) ledger entries this change addresses, on the panes you name. " +
             "Required from the orchestrator when those panes have such entries. Recorded only: a change " +
-            "never sets a status; the change review, the findings reviewer and the owner decide.",
+            "never sets a status; the change review and the findings reviewer look at it afresh.",
           items: { type: "string" },
         },
       },
@@ -1512,6 +1553,7 @@ export const SESSION_TOOL_SCHEMAS = [
           type: "boolean",
           description: "Answer with the whole page image the pane is drawn on (default false).",
         },
+        fix: { type: "string", description: "Arbiter only: a fix ticket id, to see its proposed fix image of this pane." },
       },
       required: ["pane"],
       additionalProperties: false,
@@ -1631,7 +1673,7 @@ export const SESSION_TOOL_SCHEMAS = [
       "Triage one findings-ledger entry (findings reviewer only; the orchestrator is refused). fixed or " +
       "resolved-by-evidence (the drawing proves the finding wrong) — and open on a needs-decision entry — do NOT " +
       "resolve it: they become a PENDING RESOLUTION on its room channel that only the reviewer that filed it can agree " +
-      "to (or the owner); the note is the rationale it is sent. needs-decision (only the owner can settle it) applies " +
+      "to (or the arbiter, or the owner, decides); the note is the rationale it is sent. needs-decision (the evidence cannot settle it) applies " +
       "at once. A waiver is the owner's alone, on the Storyboards page, and only for a MINOR.",
     input_schema: {
       type: "object",

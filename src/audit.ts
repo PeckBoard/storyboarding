@@ -21,6 +21,7 @@ import { findingKey, findingRows, findingsById, findingsLite, isObj, ledgerEntry
 import { BACKUP, readBackupDoc } from "./migrate";
 import { isLegacyRun, migrationMarker } from "./legacy";
 import { allOwed } from "./sweep";
+import { ownEntry } from "./lost";
 import { getReport, getReview, getRun } from "./store";
 import type { Finding, LedgerEntry, Review, Run } from "./types";
 
@@ -31,7 +32,10 @@ export const AUDIT_CAPS = { findings: 20, sweeps: 20, rows: 20, answers: 120 } a
 /// `missing_origin`: no finding record exists in any review, but sweep items
 /// (current or in the backup) still name the finding as their origin: its
 /// write failed after its sweep was stored (restore.ts restores it).
-export type Verdict = "bound_to_own_entry" | "bound_to_other_role_entry" | "unbound" | "orphan_label_only" | "missing_origin";
+/// `lost_index_row`: the finding is bound to its own entry, but it or the
+/// entry has no row in its index, so no list, count or brief shows it
+/// (restore.ts and sbr_repair_findings put the row back).
+export type Verdict = "lost_index_row" | "bound_to_own_entry" | "bound_to_other_role_entry" | "unbound" | "orphan_label_only" | "missing_origin";
 
 export interface AuditArgs {
   run_id: string;
@@ -271,7 +275,11 @@ function locateFinding(run: Run, fid: string): Located | null {
     const v = rget("findings", findingKey(run.id, fid));
     if (isObj(v)) return { review_id: rv, f: v as Finding };
   }
-  return null;
+  // In no index: the record itself, by its key.
+  const v = rget("findings", findingKey(run.id, fid));
+  if (!isObj(v)) return null;
+  const rv = (run.review_ids ?? []).find((r) => sweepFids(run.id, r).includes(fid)) ?? v.review_id ?? run.active_review_id;
+  return { review_id: String(rv ?? ""), f: v as Finding };
 }
 
 /// Every finding bound to an entry (by uid), or naming one of its labels.
@@ -551,7 +559,9 @@ export function audit(a: AuditArgs, opts: { backup?: boolean } = {}): Record<str
     const uid = missing[0] && typeof first.ledger_uid === "string" && first.ledger_uid ? (first.ledger_uid as string) : null;
     const bound = uid ? L.entry(uid) : null;
     const owner = ownerView(L, label);
+    const own = missing[0] && !L.legacy ? ownEntry(run, missing[0].review_id, missing[0].item) : null;
     mapping = {
+      own_entry: own ? { ...entryView(own), indexed: L.rows.some((r) => r.uid === own.uid) } : null,
       finding_id: fid,
       verdict: "missing_origin",
       display_id_owner: owner,
@@ -564,11 +574,22 @@ export function audit(a: AuditArgs, opts: { backup?: boolean } = {}): Record<str
         `${missingBackup.length} backup sweep item(s) of ${first.role} name it as their origin (pane ${first.origin}, label ${label || "none"})` +
         (owner ? `; ${label} belongs to ${owner.role} pane ${owner.pane} (uid ${owner.uid})` : "") +
         (bound && (bound.role !== first.role || bound.pane !== first.origin) ? `; the sweep is bound to that entry, not its own` : "") +
-        ". The owner's restore-origin action restores it from the sweep item.",
+        (own ? `. The entry it opened is there (${own.id}, uid ${own.uid}${L.rows.some((r) => r.uid === own.uid) ? "" : ", without its index row"})` : "") +
+        `. The owner's restore-origin action ${own ? "binds it to that entry" : "restores it from the sweep item"}.`,
     };
   } else if (fid) {
     const v = verdicts[0].v;
     const f = verdicts[0].x.f;
+    const lost = L.legacy
+      ? []
+      : [
+          ...(findingIndexRows(verdicts[0].x.review_id, fid).length ? [] : ["the finding"]),
+          ...(v.entry?.uid && !L.rows.some((r) => r.uid === v.entry!.uid) ? [`its entry ${v.entry.id}`] : []),
+        ];
+    if (lost.length && v.verdict === "bound_to_own_entry") {
+      v.verdict = "lost_index_row";
+      v.explanation += `; but ${lost.join(" and ")} lost the row in its index, so nothing shows it. sbr_repair_findings (or the owner's restore-origin action) puts it back`;
+    }
     mapping = {
       finding_id: fid,
       verdict: v.verdict,

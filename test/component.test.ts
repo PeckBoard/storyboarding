@@ -80,7 +80,7 @@ beforeEach(() => {
 
 describe("handle (component export)", () => {
   it("parses the payload string and tolerates a malformed one", () => {
-    expect(JSON.parse(handle("timer.tick", "{}"))).toEqual({ verdict: "skip" });
+    expect(JSON.parse(handle("card.step.after", "{}"))).toEqual({ verdict: "skip" });
     const v = JSON.parse(handle("mcp.tool.invoke", "not json"));
     expect(v.verdict).toBe("cancel");
     const page = JSON.parse(

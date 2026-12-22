@@ -7,11 +7,16 @@
 import { describe, expect, it } from "vitest";
 import { hostCalls } from "./fakeHost";
 import { get, post, storeSnapshot } from "./legacySeed";
+import { LOCK_MS } from "../src/lock";
 import { restoreTesting } from "../src/restore";
 import { LIVE_BOX, LIVE_FID, LIVE_FIX, LIVE_MSG, LIVE_SOURCE, liveRun } from "./liveSeed";
 import { countReads } from "./scaleSeed";
 import { USER, ok } from "./seed";
 
+/// A killed call cannot give its run's lock back: it lapses (lock.ts).
+const lapse = (docs: Record<string, any>) => {
+  for (const k of Object.keys(docs)) if (k.startsWith("lock/")) docs[k].at -= LOCK_MS.ttl;
+};
 const puts = () => hostCalls.filter((c) => c.name === "peckboard_store_put" || c.name === "peckboard_store_delete").length;
 /// The page's own request bodies (page/restore.js).
 const DRY = { finding_id: LIVE_FID, dry_run: true };
@@ -32,11 +37,12 @@ describe("restore-origin at the live run's size", () => {
 
   it("dry run, apply, audit, an empty repair list, then Resume — within a fixed read budget", () => {
     const s = liveRun();
+    get("/run", `id=${s.runId}`); // the page is open: the digests are built
     const before = storeSnapshot(s.host);
     const d = countReads(() => post("/restore-origin", { id: s.runId, ...DRY }));
     expect(d.out.status).toBe(200);
     expect(d.out.json).toMatchObject({ display_id: "SB-F326", finding: { message: LIVE_MSG, fix: LIVE_FIX, pane: 99, severity: "MAJOR" } });
-    expect(d.reads).toBeLessThanOrEqual(25);
+    expect(d.reads).toBeLessThanOrEqual(35);
     expect(puts()).toBe(0);
     expect(storeSnapshot(s.host)).toBe(before);
 
@@ -44,8 +50,8 @@ describe("restore-origin at the live run's size", () => {
     const a = countReads(() => post("/restore-origin", { id: s.runId, ...APPLY }));
     expect(a.out.json.error).toBeUndefined();
     expect(a.out.json).toMatchObject({ applied: true, verified: true, display_id: "SB-F326" });
-    expect(a.reads).toBeLessThanOrEqual(30);
-    expect(puts()).toBeLessThanOrEqual(30);
+    expect(a.reads).toBeLessThanOrEqual(45);
+    expect(puts()).toBeLessThanOrEqual(35);
     expect(JSON.stringify(s.docs[`ledger/${s.runId}/${s.framingUid}`])).toBe(framing);
     expect(ok("sbr_audit", { run_id: s.runId, finding_id: LIVE_FID }, USER).mapping.verdict).toBe("bound_to_own_entry");
     expect(get("/run", `id=${s.runId}`).json.repair_needed).toEqual([]);
@@ -76,6 +82,8 @@ describe("restore-origin at the live run's size", () => {
     expect(s.docs[`findings/${s.runId}/${LIVE_FID}`]).toBeUndefined();
     s.host.handlers.peckboard_store_put = put;
     s.host.handlers.peckboard_store_delete = del;
+    // Until the lock lapses nobody else writes the run.
+    lapse(s.docs);
 
     const again = post("/restore-origin", { id: s.runId, ...APPLY });
     expect(again.json.error).toBeUndefined();
@@ -116,6 +124,7 @@ describe("restore-origin at the live run's size", () => {
       limited(k);
       post("/restore-origin", { id: seeded.runId, ...APPLY });
       limited(Infinity);
+      lapse(docs);
       const r = post("/restore-origin", { id: seeded.runId, ...APPLY });
       expect(r.json.error, `killed after write ${k} of ${writes}`).toBeUndefined();
       expect(r.json.display_id).toBe("SB-F326");
@@ -148,6 +157,7 @@ describe("restore-origin at the live run's size", () => {
       restoreTesting.afterApply = null;
       s.host.handlers.peckboard_store_put = put;
       s.host.handlers.peckboard_store_delete = del;
+      lapse(s.docs);
       const r = post("/restore-origin", { id: s.runId, ...APPLY });
       expect(r.json.error, `rollback killed after write ${k}`).toBeUndefined();
       expect(r.json.display_id).toBe("SB-F326");

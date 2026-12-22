@@ -9,13 +9,20 @@
 // here: the component imports only the functions of requested capabilities,
 // and a missing one fails at run time (test/manifest.test.ts guards it).
 
-import { hostCall } from "peckboard-plugin-sdk";
+import { HostError, hostCallRaw, hostCall as sdkCall } from "peckboard-plugin-sdk";
+import { assertMayWrite, holding, keepLock } from "./lock";
+
+/// Every host call of the plugin's own modules: a call that works for long
+/// keeps its run's lock (lock.ts).
+function hostCall(name: string, input: unknown): any {
+  keepLock();
+  return sdkCall(name, input);
+}
 
 // ── Plugin document store (capability `store`) ──────────────────────────────
 // One document is capped at 256 KiB by core (PLUGIN_DOC_MAX_BYTES); this
 // plugin keeps every document under 250,000 bytes (store.ts, DOC_BUDGET_BYTES).
 
-/// A check every store write passes first (legacy.ts installs it: a run in
 /// A check every store write passes first (legacy.ts installs it: a run in
 /// the old storage layout is never written until the owner migrates it).
 /// It throws to refuse the write.
@@ -33,6 +40,28 @@ let writeHook: WriteHook | null = null;
 
 export function setWriteHook(hook: WriteHook | null): void {
   writeHook = hook;
+}
+
+/// Collections whose documents belong to no run: each is written whole by one
+/// call and never changed from what it was (an image under its own hash, a
+/// folder's file list, an exported library), or has a key of its own.
+const NO_RUN: ReadonlySet<string> = new Set(["img", "files", "library", "missed_end"]);
+
+/// The run whose lock a write needs, or null for none. Every document of a
+/// run is keyed `<run>`, `<run>:…` or `<run>/…`; a session's documents name
+/// their run.
+function runOfWrite(collection: string, key: string, data: unknown): string | null {
+  if (NO_RUN.has(collection)) return null;
+  if (collection === "session_index" || collection === "feed") {
+    const doc = collection === "session_index" && data ? (data as any) : storeGet("session_index", key);
+    return typeof doc?.run_id === "string" && doc.run_id ? doc.run_id : null;
+  }
+  return String(key).split(/[:/]/)[0] || null;
+}
+
+function assertLocked(collection: string, key: string, data: unknown): void {
+  const run = runOfWrite(collection, key, data);
+  if (run) assertMayWrite(run);
 }
 
 // ── The per-call read cache ─────────────────────────────────────────────────
@@ -92,6 +121,7 @@ function cacheForget(collection: string, key: string): void {
 }
 
 export function storePut(collection: string, key: string, data: unknown): void {
+  assertLocked(collection, key, data);
   writeGuard?.("put", collection, key, data);
   try {
     hostCall("peckboard_store_put", { collection, key, data });
@@ -108,16 +138,35 @@ export function storeGet(collection: string, key: string): any {
     const hit = docCache.get(ck(collection, key));
     if (hit !== undefined) return hit === null ? null : JSON.parse(hit);
   }
-  return storeGetFresh(collection, key);
+  return readThrough(collection, key);
 }
 
-/// Read from the host even when the cache holds the document: another call
-/// may be running beside this one (core runs several at once), so a
-/// read-modify-write of a document they share starts from here.
+/// Read from the host even when the cache holds the document, unless this
+/// call holds the run's lock: then nobody else can have changed it since.
 export function storeGetFresh(collection: string, key: string): any {
-  const result = hostCall("peckboard_store_get", { collection, key });
+  if (holding() && docCache?.has(ck(collection, key))) return storeGet(collection, key);
+  return readThrough(collection, key);
+}
+
+function readThrough(collection: string, key: string): any {
+  keepLock();
+  const raw = hostCallRaw("peckboard_store_get", JSON.stringify({ collection, key }));
+  // Core answers `{"value":<the document>}`: the document's own JSON goes into
+  // the cache as it is, not parsed and written out again.
+  if (raw.startsWith('{"value":') && raw.endsWith("}")) {
+    const json = raw.slice(9, -1);
+    try {
+      const v = JSON.parse(json);
+      cachePut(collection, key, v === null ? null : json);
+      return v;
+    } catch (_e) {
+      // more than the value in it: read as any other answer
+    }
+  }
+  const result = raw ? JSON.parse(raw) : null;
+  if (result?.error !== undefined && result?.error !== null) throw new HostError("store_get", String(result.error));
   const v = result?.value ?? null;
-  if (docCache) cachePut(collection, key, v === null ? null : JSON.stringify(v));
+  cachePut(collection, key, v === null ? null : JSON.stringify(v));
   return v;
 }
 
@@ -128,7 +177,27 @@ export function storeList(collection: string): { key: string; value: any }[] {
   return Array.isArray(result?.items) ? result.items : [];
 }
 
+/// The keys of a collection that start with `prefix`, the values never read
+/// into objects: core answers a listing as one text, and only that text is
+/// held (about twice the collection's size for a moment; a parsed listing
+/// takes many times that, which is what ran 1.8.6 out of memory). For the
+/// owner's repair alone (lost.ts): nothing a run or an open page does calls it.
+export function storeKeys(collection: string, prefix: string): string[] {
+  keepLock();
+  const raw = hostCallRaw("peckboard_store_list", JSON.stringify({ collection }));
+  const out: string[] = [];
+  // A quote inside a value is escaped, so this text is only ever a key of the
+  // listing (or a document's own `key` field, which no document here has).
+  const mark = `"key":"${prefix}`;
+  for (let i = raw.indexOf(mark); i >= 0; i = raw.indexOf(mark, i + mark.length)) {
+    const from = i + 7;
+    out.push(raw.slice(from, raw.indexOf('"', from)));
+  }
+  return out;
+}
+
 export function storeDelete(collection: string, key: string): void {
+  assertLocked(collection, key, null);
   writeGuard?.("delete", collection, key, undefined);
   try {
     hostCall("peckboard_store_delete", { collection, key });
@@ -194,6 +263,7 @@ export function orchestrateCreateSession(input: {
   model: string;
   system_prompt: string;
 }): string {
+  assertMayWrite(null);
   const result = hostCall("peckboard_orchestrate_create_session", input);
   const id = result?.session?.id;
   if (typeof id !== "string" || !id) {
@@ -216,6 +286,7 @@ export function setSendGuard(guard: SendGuard | null): void {
 /// session is ever woken: returns false when the run's state holds the
 /// message back (wake.ts); throws when the session cannot be reached.
 export function orchestrateSend(sessionId: string, text: string): boolean {
+  assertMayWrite(null);
   if (sendGuard && !sendGuard(sessionId, text)) return false;
   hostCall("peckboard_orchestrate_send", { session_id: sessionId, text });
   return true;
@@ -223,6 +294,7 @@ export function orchestrateSend(sessionId: string, text: string): boolean {
 
 /// Stop a session's agent process; the transcript stays. Fire-and-forget.
 export function orchestrateTerminate(sessionId: string): void {
+  assertMayWrite(null);
   hostCall("peckboard_orchestrate_terminate", { session_id: sessionId });
 }
 

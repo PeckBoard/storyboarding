@@ -16,6 +16,9 @@
 // ORIGINAL pane with the run's converter, hand it in with `sbr_fix_proposed`.
 // Conflicting asks go to the owner with `sbr_fix_conflict` (needs-decision).
 //
+// In an autonomous run the ARBITER accepts or rejects a proposal, through the
+// same code (`acceptTicket` / `rejectTicket`); whoever acts first wins.
+//
 // The owner accepts or rejects per ticket on the page; no session can (the
 // orchestrator's `sbr_fix_accept` is refused: it orchestrates, it does not decide).
 // the fixed pane, and every accept while the change review it started is
@@ -35,8 +38,8 @@
 
 import { envScope, submitChange, tick } from "./flow";
 import { decidedArtFix } from "./threads";
-import { autoRedrawRestage } from "./writeTools";
-import { orchestrateCreateSession, orchestrateSend, readFileBase64 } from "./host";
+import { autoRedrawRestage, latestFinding } from "./writeTools";
+import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, readFileBase64 } from "./host";
 import { imageSize, contentId } from "./image";
 import { computeScope, unionScope } from "./rules";
 import { workDir } from "./runs";
@@ -64,10 +67,11 @@ import {
   requireRun,
   StorageError,
 } from "./store";
-import { requestLedgerStatus } from "./room";
-import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, isLive, runMode } from "./types";
+import { arbiterApply, requestLedgerStatus } from "./room";
+import { AUTONOMOUS_LINE } from "./prompt";
+import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, decider, isAutonomous, isLedgerSettled, isLive, runMode } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
-import { LAYOUT, type Op, commitOrdered, findingRows, findingsById, findingsLite, ledgerLiteMap, readShards, rget } from "./records";
+import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById, findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap, readShards, rget, saveLedgerEntry } from "./records";
 import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { errMsg } from "./verdict";
@@ -126,7 +130,7 @@ export interface FixTicket {
   rects: [number, number, number, number][];
   status: TicketStatus;
   proposal: FixProposal | null;
-  conflicts: { ledger_ids: string[]; note: string; at: string }[];
+  conflicts: { ledger_ids: string[]; note: string; at: string; decided?: { by: string; keep: string[]; note: string; at: string } }[];
   decided: { by: string; at: string; note: string } | null;
 }
 
@@ -297,7 +301,11 @@ export function changedOutside(
 /// Build the tickets of one review: its findings whose ledger entry is still
 /// open, BLOCKER or MAJOR, with a box, not RESTAGE, not computed, grouped by
 /// pane. Returns the tickets and a note per kind of finding left out.
-export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
+///
+/// An autonomous run adds the entries the arbiter kept open (`ruling`, not
+/// routed yet) whichever review found them, asking for what it ruled.
+/// `rulingsOnly`: those alone, for a round that already painted the rest.
+export function buildTickets(run: Run, review: Review, rulingsOnly = false): { tickets: FixTicket[]; notes: string[] } {
   const ledger = ledgerLiteMap(run.id);
   const severities = fixSeveritiesOf(run);
   const reviewPanes = getPanes(run.id, review.sb_rev);
@@ -312,11 +320,21 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
   // The latest finding per ledger id.
   const latest = new Map<string, Finding>();
   const open = new Map<string, string>();
-  for (const f of findingsLite(run.id, review.id)) {
-    const e = ledger[f.ledger_id];
-    if (e?.status === "open" && !e.pending_resolution) open.set(f.ledger_id, f.id);
+  if (!rulingsOnly) {
+    for (const f of findingsLite(run.id, review.id)) {
+      const e = ledger[f.ledger_id];
+      if (e?.status === "open" && !e.pending_resolution) open.set(f.ledger_id, f.id);
+    }
+    for (const f of findingsById(run.id, review.id, [...open.values()])) latest.set(f.ledger_id, f);
   }
-  for (const f of findingsById(run.id, review.id, [...open.values()])) latest.set(f.ledger_id, f);
+  const ruled = new Map<string, string>();
+  for (const id of unroutedRulings(run)) {
+    const text = getLedgerEntry(run.id, id)?.ruling?.text;
+    const f = latest.get(id) ?? latestFinding(run, id);
+    if (!text || !f) continue;
+    ruled.set(id, text);
+    latest.set(id, f);
+  }
   const byPane = new Map<string, FixAsk[]>();
   for (const f of latest.values()) {
     const e = ledger[f.ledger_id];
@@ -345,7 +363,7 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
       severity: e.severity,
       message: f.message,
       // An issue thread's decided art text replaces the reviewer's fix (threads.ts).
-      fix: decidedArtFix(run.id, f.ledger_id) ?? f.fix,
+      fix: ruled.get(f.ledger_id) ?? decidedArtFix(run.id, f.ledger_id) ?? f.fix,
       box: f.box,
     };
     byPane.set(label, [...(byPane.get(label) ?? []), ask]);
@@ -391,6 +409,25 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
   if (left.page.length) notes.push(`panes cut from a page image (no pane file to composite): ${left.page.join(", ")}`);
   if (left.size.length) notes.push(`panes of unknown pixel size: ${left.size.join(", ")}`);
   return { tickets, notes };
+}
+
+/// Entries the arbiter (or the owner) kept open that went to no fix yet.
+export function unroutedRulings(run: Run): string[] {
+  if (!isAutonomous(run)) return [];
+  return ledgerLite(run.id)
+    .filter((e) => e.ruling && !e.ruling.routed && e.status === "open" && !e.pending_resolution)
+    .map((e) => e.id);
+}
+
+function markRouted(run: Run, ids: string[]): void {
+  batchDigests(() => {
+    for (const id of ids) {
+      const e = getLedgerEntry(run.id, id);
+      if (!e?.ruling) continue;
+      e.ruling.routed = true;
+      saveLedgerEntry(run.id, e);
+    }
+  });
 }
 
 // ── Commands and briefs ─────────────────────────────────────────────────────
@@ -447,6 +484,7 @@ export function compositeCommands(run: Run, t: FixTicket, edit: string, out: str
 }
 
 export function fixDeskPrompt(run: Run): string {
+  const auto = isAutonomous(run);
   return [
     `You are the FIX DESK of Peckboard storyboarding run ${run.id} (${run.title}).`,
     "Reviewers reported problems on panes with a box and a proposed fix. You paint area-only fixes:",
@@ -461,13 +499,16 @@ export function fixDeskPrompt(run: Run): string {
     "3. Next turn: composite ONLY the ticket's boxes onto the ORIGINAL with the ONE run_command the",
     "   ticket gives (fill in the generated file name; plain command, no shell). Pixels outside the",
     "   boxes must stay the original's.",
-    "4. Hand it in: sbr_fix_proposed({ ticket_id, path }). The owner accepts or rejects it.",
+    `4. Hand it in: sbr_fix_proposed({ ticket_id, path }). ${auto ? "The arbiter" : "The owner"} accepts or rejects it.`,
     "If two asks contradict each other and you cannot satisfy both, call",
-    "sbr_fix_conflict({ ticket_id, ledger_ids, note }) for the ones only the owner can decide.",
+    auto
+      ? "sbr_fix_conflict({ ticket_id, ledger_ids, note }) naming BOTH sides: the arbiter chooses."
+      : "sbr_fix_conflict({ ticket_id, ledger_ids, note }) for the ones only the owner can decide.",
     "Do not change other panes, the shot plan, the ledger or the environment. One ticket per turn.",
-    "You never resolve a finding: an accepted fix is the OWNER's decision, and anything else only",
+    `You never resolve a finding: an accepted fix is the ${auto ? "ARBITER's" : "OWNER's"} decision, and anything else only`,
     "proposes a resolution its originating reviewer must agree to. The run room (sbr_room_read /",
     "sbr_room_post) is where findings are discussed; post a note or evidence there when you are mentioned.",
+    ...(auto ? [AUTONOMOUS_LINE] : []),
   ].join("\n");
 }
 
@@ -531,6 +572,46 @@ function nextQueued(round: FixRound): FixTicket | null {
   return round.tickets.find((t) => t.status === "queued" || t.status === "briefed") ?? null;
 }
 
+/// Add tickets for the arbiter's rulings to a round that is done painting.
+function supplementRound(run: Run, review: Review, round: FixRound): boolean {
+  const built = buildTickets(run, review, true);
+  const have = new Set(round.tickets.map((t) => t.id));
+  const more = built.tickets.map((t) => {
+    let id = t.id;
+    for (let k = 2; have.has(id); k++) id = `${t.id}-${k}`;
+    have.add(id);
+    return { ...t, id };
+  });
+  if (!more.length || !round.model || !round.session_id) return false;
+  round.tickets.push(...more);
+  // A fresh session for them, like a restart.
+  round.status = "stalled";
+  putRound(round);
+  return startFixDesk(run, review, false).round?.status === "working";
+}
+
+/// AUTONOMOUS RUNS: every open entry nobody works on yet goes to a fix, once
+/// the triage, the originators, the threads and the arbiter are done
+/// (autopilot.ts asks only then). True when something is being fixed now.
+export function routeOpen(run: Run): boolean {
+  const review = [...listReviews(run)].reverse().find((r) => r.status === "done");
+  if (!review) return false;
+  const rulings = unroutedRulings(run);
+  const round = getRound(run.id, review.id);
+  let started = false;
+  if (!round) {
+    if (findingRows(run.id, review.id).length || rulings.length) started = startFixDesk(run, review, false).round?.status === "working";
+  } else if (rulings.length && round.status === "done") {
+    started = supplementRound(run, review, round);
+  }
+  // Write mode: RESTAGE entries, and ruled ones no area fix can carry.
+  const painted = new Set((getRound(run.id, review.id)?.tickets ?? []).filter((t) => t.status === "queued" || t.status === "briefed").flatMap((t) => t.asks.map((a) => a.ledger_id)));
+  const redrawn = !round || rulings.length ? autoRedrawRestage(requireRun(run.id), review, rulings.filter((id) => !painted.has(id))) : null;
+  if (rulings.length) markRouted(run, rulings);
+  if (redrawn) appendActivity(run.id, clip(`Redraw of ${redrawn.join(", ")} sent to the artist`, LIMITS.activityLine), "info");
+  return started || !!redrawn;
+}
+
 /// Open the fix desk for a finished review. `explicit` (the orchestrator's
 /// sbr_fix_desk_start) refuses what the automatic start skips quietly; a
 /// stalled round is restarted with a fresh session.
@@ -542,6 +623,10 @@ export function startFixDesk(run: Run, review: Review, explicit: boolean): { rou
   if (!isLive(run)) {
     if (explicit) throw new Error(`run ${run.id} waits for the owner (${run.owner_reason ?? run.status}); the fix desk starts when it goes on`);
     return { round: null, note: "run is paused" };
+  }
+  if (run.closing) {
+    if (explicit) throw new Error(`run ${run.id} is closing (${run.closing.reason}); no more fixes are made`);
+    return { round: null, note: "run is closing" };
   }
   if (review.status !== "done") {
     if (explicit) throw new Error(`${review.label} is ${review.status}; the fix desk works on a finished review`);
@@ -615,10 +700,18 @@ export function startFixDesk(run: Run, review: Review, explicit: boolean): { rou
   putSessionIndex(sid, { run_id: run.id, review_id: review.id, role: "fix_desk" });
   const first = nextQueued(round)!;
   first.status = "briefed";
+  const before = round.session_id;
   round.current = first.id;
   round.session_id = sid;
   round.status = "working";
   putRound(round);
+  if (before && isAutonomous(run)) {
+    try {
+      orchestrateTerminate(before);
+    } catch (_e) {
+      // already stopped
+    }
+  }
   appendActivity(
     run.id,
     `Fix desk started for ${review.label} (${model}): ${round.tickets.length} ticket${round.tickets.length === 1 ? "" : "s"}` +
@@ -643,8 +736,11 @@ export function startFixDesk(run: Run, review: Review, explicit: boolean): { rou
 export function untriaged(run: Run, review: Review): string[] {
   const ledger = ledgerLiteMap(run.id);
   const touched = new Set(review.triaged ?? []);
+  // An entry with a proposal is being settled already (its originator, then
+  // the arbiter): an autonomous run triages only what nobody works on.
+  const auto = isAutonomous(run);
   const ids = new Set(findingsLite(run.id, review.id).map((f) => f.ledger_id));
-  return [...ids].filter((id) => ledger[id]?.status === "open" && !touched.has(id));
+  return [...ids].filter((id) => ledger[id]?.status === "open" && !ledger[id]?.ruling && !(auto && ledger[id]?.pending_resolution) && !touched.has(id));
 }
 
 /// `sbr_ledger_update` has set `ledgerId`: record it on the newest finished
@@ -673,6 +769,9 @@ export function noteTriaged(run: Run, ledgerId: string): void {
 /// go to the artist as one redraw (`autoRedrawRestage`). The orchestrator
 /// orchestrates; it does not pick which findings are worked.
 export function maybeAutoFixDesk(run: Run): void {
+  // An autonomous run routes everything at once, when nothing is still being
+  // decided (autopilot.ts).
+  if (isAutonomous(run)) return;
   try {
     if (!isLive(run) && run.status !== "needs-owner") return;
     const reviews = listReviews(run);
@@ -681,7 +780,10 @@ export function maybeAutoFixDesk(run: Run): void {
     if (!done || getRound(run.id, done.id)) return;
     if (!findingRows(run.id, done.id).length) return;
     const left = untriaged(run, done);
+    if (left.length && run.triage_waiting === done.id) return;
     if (left.length) {
+      run.triage_waiting = done.id;
+      putRun(run);
       appendActivity(
         run.id,
         `Fix desk waits for triage of ${done.label}: ${left.length} open entr${left.length === 1 ? "y" : "ies"} ` +
@@ -721,6 +823,7 @@ function advance(run: Run, round: FixRound): FixTicket | null {
     round.status = "done";
     const waiting = round.tickets.filter((t) => t.status === "proposed").length;
     appendActivity(run.id, `Fix desk done for ${round.review_label}: ${waiting} proposal${waiting === 1 ? "" : "s"} to decide`, "info");
+    if (isAutonomous(run)) return next;
     tell(
       run,
       `Storyboarding run ${run.id}: the fix desk finished ${round.review_label}: ${waiting} proposed fix` +
@@ -812,7 +915,7 @@ export function toolFixConflict(args: any, context: any): unknown {
     throw new Error(`ticket ${ticket.id} is ${ticket.status}; a conflict is reported before a proposal`);
   }
   if (!Array.isArray(a.ledger_ids) || !a.ledger_ids.length) {
-    throw new Error("ledger_ids is required: the asks of this ticket only the owner can decide");
+    throw new Error(`ledger_ids is required: the asks of this ticket only ${decider(run)} can decide`);
   }
   const ids: string[] = [];
   for (const [i, v] of (a.ledger_ids as unknown[]).entries()) {
@@ -848,17 +951,23 @@ export function toolFixConflict(args: any, context: any): unknown {
   };
 }
 
+/// Who decided a ticket first, for the one who comes second.
+function decidedBy(t: FixTicket): string {
+  return t.decided ? ` (decided already by ${t.decided.by.startsWith("the arbiter") ? "the arbiter" : "the owner"}${t.decided.note ? `: ${t.decided.note}` : ""})` : "";
+}
+
 // ── Accept / reject ─────────────────────────────────────────────────────────
 
 /// Accept a proposed fix: a new storyboard revision with the fixed pane, and
 /// one change for every fix accepted while its change review still batches.
-export function acceptTicket(runId: string, ticketId: string, by: string): Record<string, unknown> {
+/// `arb`: the arbiter accepts it (arbiter.ts), not the owner.
+export function acceptTicket(runId: string, ticketId: string, by: string, arb?: { sid: string; reason: string }): Record<string, unknown> {
   const run = requireRun(runId);
   tick(run);
   const fresh = requireRun(run.id);
   const { round, ticket } = findTicket(fresh.id, ticketId);
   if (ticket.status !== "proposed" || !ticket.proposal) {
-    throw new Error(`ticket ${ticket.id} is ${ticket.status}; only a proposed fix can be accepted`);
+    throw new Error(`ticket ${ticket.id} is ${ticket.status}${decidedBy(ticket)}; only a proposed fix can be accepted`);
   }
   if (fresh.status === "closed" || fresh.status === "cancelled" || fresh.status === "failed") {
     throw new Error(`run ${fresh.id} is ${fresh.status}; the fix cannot be recorded`);
@@ -943,13 +1052,18 @@ export function acceptTicket(runId: string, ticketId: string, by: string): Recor
     appendActivity(after.id, `Fix ${ticket.id} accepted by ${by}`, "info");
   }
   ticket.status = "accepted";
-  ticket.decided = { by, at: nowIso(), note: "" };
+  ticket.decided = { by, at: nowIso(), note: arb?.reason ?? "" };
   putRound(round);
-  // Accepting a fix is the OWNER's decision (only the page's route reaches
-  // here): the asks it paints are fixed on the owner's authority, recorded on
-  // each finding's channel.
+  // Accepting a fix is the OWNER's decision (the page's route) or, in an
+  // autonomous run, the ARBITER's: the asks it paints are fixed on that
+  // authority, recorded on each finding's channel.
   for (const id of ids) {
     try {
+      if (arb) {
+        const e = getLedgerEntry(fresh.id, id);
+        if (e && !isLedgerSettled(e.status)) arbiterApply(requireRun(fresh.id), id, "fixed", arb.sid, `fix image ${ticket.id} on ${ticket.label} accepted: ${arb.reason}`, null, false);
+        continue;
+      }
       requestLedgerStatus(requireRun(fresh.id), id, "fixed", { kind: "owner", by }, `the owner accepted fix ${ticket.id} on ${ticket.label}`);
     } catch (_e) {
       // a waived entry stays waived
@@ -962,7 +1076,7 @@ export function rejectTicket(runId: string, ticketId: string, by: string, note: 
   const run = requireRun(runId);
   const { round, ticket } = findTicket(run.id, ticketId);
   if (ticket.status !== "proposed") {
-    throw new Error(`ticket ${ticket.id} is ${ticket.status}; only a proposed fix can be rejected`);
+    throw new Error(`ticket ${ticket.id} is ${ticket.status}${decidedBy(ticket)}; only a proposed fix can be rejected`);
   }
   ticket.status = "rejected";
   ticket.decided = { by, at: nowIso(), note: clip(note, LIMITS.note) };
@@ -1002,7 +1116,9 @@ export function toolFixDeskStart(args: any, context: any): unknown {
     notes: r?.notes ?? [],
     next:
       r?.status === "working"
-        ? "The fix desk paints one ticket per turn. End your turn; the owner accepts or rejects each proposal on the page."
+        ? `The fix desk paints one ticket per turn. End your turn; ${isAutonomous(run) ? "the arbiter accepts or rejects each proposal" : "the owner accepts or rejects each proposal on the page"}.`
+        : isAutonomous(run)
+          ? "Nothing to paint. End your turn; the plugin goes on by itself."
         : r?.status === "skipped"
           ? "Skipped: review mode needs settings.fix_model. The owner fixes the open findings; record each fix they " +
             "hand you with sbr_submit_change, citing the ledger_ids it addresses."
@@ -1019,7 +1135,10 @@ export function toolFixAccept(args: any, context: any): unknown {
   const who = entry?.role === "orchestrator" ? "the orchestrator" : `a ${entry?.role ?? "non-run"} session`;
   throw new Error(
     `${who} cannot accept a fix: the orchestrator orchestrates, it does not decide, and no session accepts ` +
-      "or rejects a proposed fix. Only the owner does, on the Storyboards page. End your turn and wait.",
+      "or rejects a proposed fix. " +
+      (entry && isAutonomous(requireRun(entry.run_id))
+        ? "Only the run's arbiter does. End your turn."
+        : "Only the owner does, on the Storyboards page. End your turn and wait."),
   );
 }
 
@@ -1034,7 +1153,18 @@ export function fixDeskView(run: Run): { rounds: FixRound[]; model: string | nul
 /// moved on gets the next ticket's brief (never sent from inside a tool
 /// call); a silent one is nudged; FIX_IDLE_ENDS silent turns in a row stop
 /// the round (`stalled`; sbr_fix_desk_start restarts it).
-export function fixDeskEnded(run: Run, sid: string, reviewId: string | null, how: string): Record<string, unknown> {
+/// `replace` (an autonomous run): a stopped desk is started again in a fresh
+/// session while it answers true; then its tickets stay unpainted.
+export function fixDeskEnded(run: Run, sid: string, reviewId: string | null, how: string, replace?: () => boolean): Record<string, unknown> {
+  const out = deskEnded(run, sid, reviewId, how, !!replace);
+  while (replace && out.stalled && reviewId && isLive(requireRun(run.id)) && replace()) {
+    const review = getReview(run.id, reviewId);
+    if (review && startFixDesk(requireRun(run.id), review, false).round?.status === "working") return { ok: true, replaced: true };
+  }
+  return out;
+}
+
+function deskEnded(run: Run, sid: string, reviewId: string | null, how: string, auto: boolean): Record<string, unknown> {
   const round = reviewId ? getRound(run.id, reviewId) : null;
   if (!round || round.session_id !== sid || round.status !== "working") return { ok: true };
   const entry = getSessionIndex(sid);
@@ -1062,8 +1192,8 @@ export function fixDeskEnded(run: Run, sid: string, reviewId: string | null, how
   if (idle >= FIX_IDLE_ENDS) {
     round.status = "stalled";
     putRound(round);
-    appendActivity(run.id, `Fix desk stopped on ${current.id} (${how}); sbr_fix_desk_start restarts it`, "failed");
-    tell(
+    appendActivity(run.id, `Fix desk stopped on ${current.id} (${how})${auto ? "" : "; sbr_fix_desk_start restarts it"}`, "failed");
+    if (!auto) tell(
       run,
       `Storyboarding run ${run.id}: the fix desk stopped without handing in ${current.id} (it may be waiting for a ` +
         "command approval). Restart it with sbr_fix_desk_start({ run_id }), or relay to the owner that the fix desk stopped.",
@@ -1122,7 +1252,7 @@ export const FIXDESK_TOOL_SCHEMAS = [
     description:
       "Fix desk only: hand in the composited fix image of a ticket — the ORIGINAL pane with ONLY the ticket's " +
       "padded boxes replaced by your edited image (the ticket gives the exact command). It must be under " +
-      "<work>/fixes/, a JPEG or PNG of at most 1 MiB with the original's exact pixel size. The owner accepts or " +
+      "<work>/fixes/, a JPEG or PNG of at most 1 MiB with the original's exact pixel size. The arbiter (or the owner on the page) accepts or " +
       "rejects it; the next ticket comes when your turn ends.",
     input_schema: {
       type: "object",
@@ -1137,14 +1267,14 @@ export const FIXDESK_TOOL_SCHEMAS = [
   {
     name: "sbr_fix_conflict",
     description:
-      "Fix desk only: some asks of a ticket contradict each other and only the owner can decide. The named " +
+      "Fix desk only: some asks of a ticket contradict each other: the arbiter (or the owner) decides. The named " +
       "ledger entries become needs-decision and leave the ticket; paint the rest, or, with nothing left, the " +
       "ticket closes as a conflict.",
     input_schema: {
       type: "object",
       properties: {
         ticket_id: { type: "string", description: "The ticket id from the brief." },
-        ledger_ids: { type: "array", items: { type: "string" }, description: "The asks (ledger ids) the owner must decide." },
+        ledger_ids: { type: "array", items: { type: "string" }, description: "The asks (ledger ids) that contradict each other: name both sides." },
         note: { type: "string", description: `Why they conflict (max ${LIMITS.note} characters).` },
       },
       required: ["ticket_id", "ledger_ids", "note"],
@@ -1154,7 +1284,7 @@ export const FIXDESK_TOOL_SCHEMAS = [
   {
     name: "sbr_fix_accept",
     description:
-      "Refused for every session: only the owner accepts or rejects a proposed fix, on the Storyboards page. " +
+      "Refused for every session: only the run's arbiter (sbr_arbiter_decide), or the owner on the Storyboards page, accepts or rejects a proposed fix. " +
       "The orchestrator orchestrates, it does not decide — it never accepts or rejects a fix. Kept so a call " +
       "is answered with that reason.",
     input_schema: {

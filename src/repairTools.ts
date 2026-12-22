@@ -4,6 +4,8 @@
 //   sbr_repair_check    what is wrong with a run, and which tool fixes it
 //   sbr_migrate         the page's storage migration, one step per call
 //   sbr_restore_origin  the page's Restore finding…
+//   sbr_repair_findings the same for EVERY lost finding of a run, and every
+//                       index row the run lost (lost.ts), in bounded steps
 //   sbr_resume          the page's Resume run…
 //
 // They add no repair of their own: each runs the page route's code
@@ -21,14 +23,18 @@
 // in the room or raises the round cap: those stay the owner's, on the page.
 
 import { LEGACY_MESSAGE, isLegacyRun, migrationMarker } from "./legacy";
+import { type Lost, entryOf, findLost, labelOps, lostLinks, ownEntry } from "./lost";
+import { isBusyError } from "./lock";
 import { migratePreview, migrateStep, migrationState } from "./migrate";
 import { repairBy, repairLine } from "./provenance";
-import { findingRows, isObj, pendingIntents, readShards, repairIntents, rget, shortHash, sweepHeadKey, sweepItemKey } from "./records";
-import { restoreOriginRoute } from "./restore";
+import { abandonedIntents, findingRows, findingsLite, isObj, ledgerLite, ledgerNext, ledgerRows, readShards, readSweepItem, repairIntents, rget, shortHash, sweepHeadKey, sweepItemKey, sweepsLite, withoutDigestWrites } from "./records";
+import { reindexRow, restoreOriginRoute, rewriteDocs } from "./restore";
+import { openCount } from "./rules";
+import { type SweepItem, syncSweepOwed } from "./sweep";
 import { RESUME_NOTE_MAX, failedRoles, isResumable, previewResume, resumeRun, sweepItemIssue } from "./resume";
-import { appendActivity, clip, getDrawing, getReview, listRuns } from "./store";
+import { appendActivity, clip, getDrawing, getReview, listReviews, listRuns, putReview, putRun, requireRun } from "./store";
 import { NOT_RUN_SESSIONS, callerSessionId, refuseRunSession, runOf, sessionParents } from "./tools";
-import { type Run, LIMITS } from "./types";
+import { type Run, LIMITS, isAutonomous } from "./types";
 import { argsOf, optBool, optString, reqString } from "./validate";
 import { artistPending } from "./writeTools";
 
@@ -75,7 +81,7 @@ const APPLY_NEXT = "Nothing was written. To apply exactly this, call again with 
 /// when there is none.
 function finishHalfDone(tool: string, run: Run, dry: boolean, confirm: string, by: string): Record<string, unknown> | null {
   if (isLegacyRun(run.id)) return null; // read-only until migrated
-  const left = pendingIntents(run.id);
+  const left = abandonedIntents(run.id);
   if (!left.length) return null;
   const token = tokenOf(tool, run.id, ["half-done writes"], JSON.stringify(left));
   const writes = left.slice(0, CHECK_LIMITS.listed).map(({ key, value }) => ({
@@ -171,6 +177,193 @@ export function toolRestoreOrigin(args: any, context: any): unknown {
   return { ...out, next: "Restored and verified. Call sbr_repair_check for what is left to repair." };
 }
 
+// ── sbr_repair_findings ─────────────────────────────────────────────────────
+
+/// What one applying call repairs at most, and what one answer lists.
+export const FINDINGS_STEP = { items: 20, ms: 6000, listed: 60 } as const;
+
+type Action = "index_entry" | "index_finding" | "bind_finding" | "restore_finding" | "index_sweep";
+
+interface Repair {
+  action: Action;
+  id: string;
+  review_id: string | null;
+  role: string;
+  pane: number | null;
+  /// The display id it has or carried.
+  ledger_id: string | null;
+  /// It gets a new display id: another entry has that one by now, or it never
+  /// had an entry.
+  new_id: boolean;
+}
+
+/// Every repair the run needs, in the order they are made: entries first, so
+/// that a finding finds its own.
+function repairsOf(run: Run): Repair[] {
+  const lost = findLost(run, true);
+  const taken = new Set(ledgerRows(run.id).flatMap((r) => [r.id, ...(r.aliases ?? [])]));
+  const entries = lost.filter((l) => l.kind === "entry").map((l) => entryOf(run.id, l.id)!);
+  const one = (l: Lost): Repair => {
+    const base = { id: l.id, review_id: l.review_id, role: l.role, pane: l.pane };
+    if (l.kind === "entry") {
+      const id = entries.find((e) => e.uid === l.id)!.id;
+      const again = taken.has(id);
+      taken.add(id);
+      return { ...base, action: "index_entry", ledger_id: id, new_id: again };
+    }
+    if (l.kind === "sweep") return { ...base, action: "index_sweep", ledger_id: null, new_id: false };
+    if (l.record) return { ...base, action: "index_finding", ledger_id: strOf(rget("findings", `${run.id}/${l.id}`)?.ledger_id) || null, new_id: false };
+    const item = readSweepItem(run.id, l.review_id!, l.id) as SweepItem;
+    const own = ownEntry(run, l.review_id!, item, entries);
+    return { ...base, action: own ? "bind_finding" : "restore_finding", ledger_id: own ? own.id : item.ledger_id || null, new_id: !own };
+  };
+  return lost.map(one);
+}
+
+/// Labels rewritten in one intent.
+const RELABEL = 25;
+
+/// The labels and counts kept beside the indexes, from what those hold now.
+function recount(runId: string): string[] {
+  const out: string[] = [];
+  const labels = labelOps(requireRun(runId));
+  for (let i = 0; i < labels.length; i += RELABEL) rewriteDocs(requireRun(runId), `relabel ${i}`, labels.slice(i, i + RELABEL));
+  if (labels.length) out.push(`${labels.length} display id(s)`);
+  const run = requireRun(runId);
+  for (const review of listReviews(run)) {
+    const found = findingsLite(runId, review.id);
+    const before = JSON.stringify(review.roles);
+    for (const role of Object.values(review.roles)) role.findings = found.filter((f) => f.role === role.role).length;
+    if (review.status === "running" || review.status === "cancelled") syncSweepOwed(review, sweepsLite(runId, review.id));
+    if (JSON.stringify(review.roles) === before) continue;
+    putReview(review);
+    out.push(review.label);
+  }
+  const open = openCount(ledgerLite(runId));
+  if (run.open_findings !== open) {
+    run.open_findings = open;
+    putRun(run);
+    out.push("the run");
+  }
+  return out;
+}
+
+function countsWrong(run: Run): boolean {
+  return withoutDigestWrites(() => {
+    if (labelOps(run).length) return true;
+    for (const review of listReviews(run)) {
+      const found = findingsLite(run.id, review.id);
+      if (Object.values(review.roles).some((r) => (Number(r.findings) || 0) !== found.filter((f) => f.role === r.role).length)) return true;
+    }
+    return run.open_findings !== openCount(ledgerLite(run.id));
+  });
+}
+
+const ACTION_TEXT: Record<Action, string> = {
+  index_entry: "ledger entries stored without an index row: the row is put back",
+  index_finding: "findings stored without an index row: the row is put back",
+  bind_finding: "findings never saved whose ledger entry is there: recreated from the sweep item and bound to that entry, with its id",
+  restore_finding: "findings and entries never saved: restored from the sweep item under a new id",
+  index_sweep: "issue sweeps stored without an index row: the row is put back",
+};
+
+function tally(list: { action: Action }[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of list) out[r.action] = (out[r.action] ?? 0) + 1;
+  return out;
+}
+
+export function toolRepairFindings(args: any, context: any): unknown {
+  const by = repairCaller(context, "repair the findings of a run");
+  const a = argsOf(args, ["run_id", "dry_run", "confirm"]);
+  const run = runOf(reqString(a, "run_id", 80));
+  const { dry, confirm } = applyArgs(a);
+  if (isLegacyRun(run.id)) throw new Error(`${LEGACY_MESSAGE}, or with sbr_migrate`);
+  const half = finishHalfDone("sbr_repair_findings", run, dry, confirm, by);
+  if (half) return half;
+
+  const token = (list: Repair[]) => tokenOf("sbr_repair_findings", run.id, [], JSON.stringify([list.map((r) => [r.action, r.id]), ledgerNext(run.id), ledgerRows(run.id).length]));
+  const list = withoutDigestWrites(() => repairsOf(run));
+  const wrong = !list.length && countsWrong(run);
+  // Hits whose finding only a display id names; a lost entry of that id, role
+  // and pane is one of the repairs above.
+  const gone = () => lostLinks(requireRun(run.id)).filter((l) => !list.some((r) => r.action === "index_entry" && r.role === l.role && r.pane === l.pane));
+  const unrepairable = (links: ReturnType<typeof lostLinks>) =>
+    links.length
+      ? {
+          not_repairable: {
+            sweep_hits: links.length,
+            listed: links.slice(0, FINDINGS_STEP.listed),
+            note: "These panes were answered \"same problem\" in a sweep, but the finding that answer filed is not stored under that id. Nothing is invented for them: a reviewer has to look at the pane again.",
+          },
+        }
+      : {};
+  if (!list.length && !wrong) {
+    return { run_id: run.id, dry_run: dry, done: true, nothing_to_do: true, ...unrepairable(gone()), next: "Every finding, entry and sweep of this run that can be found has its index row." };
+  }
+  if (dry) {
+    const by_action = tally(list);
+    return {
+      run_id: run.id,
+      status: run.status,
+      dry_run: true,
+      repairs: list.length,
+      by_action,
+      what: Object.keys(by_action).map((k) => `${by_action[k]} ${ACTION_TEXT[k as Action]}`),
+      listed: list.slice(0, FINDINGS_STEP.listed),
+      not_listed: Math.max(0, list.length - FINDINGS_STEP.listed),
+      ...(wrong ? { recount: "Only display ids shown beside a uid, or the counts of the run or its reviews, are wrong; they are put right." } : {}),
+      ...unrepairable(gone()),
+      left_empty: "A recreated finding has no box and no evidence: the sweep item does not keep them. They stay empty and the finding says so.",
+      confirm: token(list),
+      next: `${APPLY_NEXT} Each call repairs up to ${FINDINGS_STEP.items} and answers the next confirm token until done is true. No finding is settled, waived or reopened.`,
+    };
+  }
+  checkToken(confirm, token(list));
+
+  const t0 = Date.now();
+  const did: (Repair & { display_id: string | null; backup: unknown })[] = [];
+  const failed: { id: string; action: Action; error: string }[] = [];
+  let tried = 0;
+  for (const r of list) {
+    if (did.length >= FINDINGS_STEP.items || Date.now() - t0 > FINDINGS_STEP.ms) break;
+    tried++;
+    try {
+      const now = requireRun(run.id);
+      if (r.action === "index_entry" || r.action === "index_sweep") {
+        const display_id = reindexRow(now, { kind: r.action === "index_entry" ? "entry" : "sweep", id: r.id, review_id: r.review_id, record: true, role: r.role, pane: r.pane });
+        did.push({ ...r, display_id, backup: null });
+      } else {
+        const out = restoreOriginRoute({ id: run.id, finding_id: r.id, dry_run: false, ...(r.action === "index_finding" ? {} : { source: "box and evidence are not on the sweep item" }) }, by, undefined, r.review_id) as Record<string, any>;
+        did.push({ ...r, display_id: String(out.display_id), backup: out.backup ?? null });
+      }
+    } catch (e) {
+      if (isBusyError(e)) throw e;
+      failed.push({ id: r.id, action: r.action, error: clip(e instanceof Error ? e.message : String(e), 400) });
+    }
+  }
+  // Every record is looked for again only once, at the end.
+  const made = new Set(did.map((r) => `${r.action} ${r.id}`));
+  const rest = list.filter((r) => !made.has(`${r.action} ${r.id}`));
+  const left = tried < list.length ? rest : repairsOf(requireRun(run.id));
+  // Nothing that is left can be repaired: say so instead of asking for ever.
+  const done = !left.length || (tried === list.length && !did.length);
+  const recounted = done ? recount(run.id) : [];
+  if (did.length || recounted.length) {
+    const n = tally(did);
+    const said = Object.keys(n).map((k) => `${n[k]} ${k.replace("_", " ")}`).join(", ");
+    note(run.id, by, `repaired lost findings: ${said || "nothing new"}${recounted.length ? `; counted again: ${recounted.join(", ")}` : ""}`);
+  }
+  const base = { run_id: run.id, dry_run: false, applied: did.length > 0 || recounted.length > 0, done, repaired: did.length, by_action: tally(did), items: did, ...(failed.length ? { failed } : {}), left: left.length };
+  if (!done) return { ...base, confirm: token(left), next: "Not finished: call again with the same arguments and THIS confirm token, until done is true." };
+  return {
+    ...base,
+    ...(recounted.length ? { recounted } : {}),
+    ...unrepairable(lostLinks(requireRun(run.id))),
+    next: left.length ? "What is left could not be repaired; `failed` says why. Nothing of it was changed. Tell the owner." : "Repaired and verified. Call sbr_repair_check for what is left to repair.",
+  };
+}
+
 // ── sbr_resume ──────────────────────────────────────────────────────────────
 
 export function toolResume(args: any, context: any): unknown {
@@ -191,7 +384,7 @@ export function toolResume(args: any, context: any): unknown {
       run_id: run.id,
       dry_run: true,
       would_change: p,
-      notes: "A session that is gone is replaced by a fresh one (session_id null: a fresh one, or the plugin looks it up). No ledger status changes and the round cap stays as it is.",
+      notes: "A session that is gone is replaced by a fresh one (session_id null: a fresh one, or the plugin looks it up). No ledger status changes and the round cap stays as it is; an autonomous run past its cap goes to its arbiter, one last review and its close.",
       confirm: token(state),
       next: APPLY_NEXT,
     };
@@ -251,7 +444,7 @@ function stopProblem(run: Run, ready: boolean): Problem | null {
       return {
         problem: "round_cap",
         text: `The round cap was reached: ${why}.`,
-        fix: `The owner settles the open findings on the Storyboards page; no tool raises the cap. ${resume} puts the run back to work with the cap unchanged, so it can pause again after the next change review.`,
+        fix: isAutonomous(run) ? `${resume} puts the run back to work by the autonomous rules: the arbiter decides what is unsettled, one last review runs if anything changed, and the run closes with its report.` : `The owner settles the open findings on the Storyboards page; no tool raises the cap. ${resume} puts the run back to work with the cap unchanged, so it can pause again after the next change review.`,
       };
     }
     return { problem: "paused", text: `The run is paused for the owner${run.owner_pause ? ` (${run.owner_pause.kind})` : ""}: ${why}.`, fix: `Clear what it waits for, then ${resume}.` };
@@ -284,9 +477,12 @@ function sweepProblems(run: Run, deep: boolean): { problems: Problem[]; unchecke
     const owed = i.owed.length ? `; ${i.owed.length} sweep pane(s) are still owed for it` : "";
     if (i.kind === "missing_origin") {
       const holder = i.label_owner?.role ? `, and ${i.label} now belongs to ${i.label_owner.role} on pane ${i.label_owner.pane}` : "";
+      const stored = isObj(rget("findings", `${run.id}/${fid}`));
       problems.push({
         problem: "missing_origin",
-        text: `The ${i.role} finding ${fid} on pane ${i.pane} was never saved, but the issue sweep it opened was${holder}${owed}.`,
+        text: stored
+          ? `The ${i.role} finding ${fid} on pane ${i.pane} is stored, but lost its place in the review's index${owed}.`
+          : `The ${i.role} finding ${fid} on pane ${i.pane} was never saved, but the issue sweep it opened was${holder}${owed}.`,
         fix: `sbr_restore_origin({ run_id: "${run.id}", finding_id: "${fid}" })`,
       });
     } else {
@@ -298,6 +494,27 @@ function sweepProblems(run: Run, deep: boolean): { problems: Problem[]; unchecke
     }
   }
   return { problems, unchecked: swept.length - scan.length };
+}
+
+/// Everything the run lost to calls that wrote an index at once, as ONE
+/// problem: more than a missing origin or two is not repaired one by one.
+function lostProblem(run: Run): Problem | null {
+  const lost = findLost(run, false);
+  const n = (kind: Lost["kind"], record: boolean) => lost.filter((l) => l.kind === kind && l.record === record).length;
+  const [entries, findings, sweeps, unsaved] = [n("entry", true), n("finding", true), n("sweep", true), n("finding", false)];
+  if (!entries && !findings && !sweeps && unsaved < 2) return null;
+  const parts = [
+    entries ? `${entries} ledger entr${entries === 1 ? "y" : "ies"}` : "",
+    findings ? `${findings} finding${findings === 1 ? "" : "s"}` : "",
+    sweeps ? `${sweeps} issue sweep${sweeps === 1 ? "" : "s"}` : "",
+  ].filter(Boolean);
+  return {
+    problem: "lost_findings",
+    text:
+      (parts.length ? `${parts.join(", ")} of this run ${entries + findings + sweeps === 1 ? "is" : "are"} stored but in no index, so nothing shows them. ` : "") +
+      (unsaved ? `${unsaved} finding(s) have an issue sweep but no record.` : ""),
+    fix: `sbr_repair_findings({ run_id: "${run.id}" }) repairs all of them, in steps.`,
+  };
 }
 
 /// Sessions the run still needs that are no longer in Peckboard.
@@ -331,7 +548,7 @@ export function checkRun(run: Run, alive: Map<string, unknown> | null, deep: boo
   const storage = storageProblem(run);
   if (storage) problems.push(storage);
   const legacy = isLegacyRun(run.id);
-  const half = legacy ? 0 : pendingIntents(run.id).length;
+  const half = legacy ? 0 : abandonedIntents(run.id).length;
   if (half) {
     problems.push({ problem: "half_done_writes", text: `${half} write(s) stopped half-way.`, fix: `sbr_resume({ run_id: "${run.id}" }) finishes them as its first step, whatever the run's status.` });
   }
@@ -341,6 +558,8 @@ export function checkRun(run: Run, alive: Map<string, unknown> | null, deep: boo
   }
   if (legacy) notes.push("Issue sweeps are checked once the run is migrated.");
   else {
+    const lost = deep ? lostProblem(run) : null;
+    if (lost) problems.push(lost);
     const s = sweepProblems(run, deep);
     problems.push(...s.problems.slice(0, CHECK_LIMITS.listed));
     if (s.problems.length > CHECK_LIMITS.listed) notes.push(`${s.problems.length - CHECK_LIMITS.listed} more broken sweep origin(s) are not listed.`);
@@ -355,6 +574,7 @@ export function checkRun(run: Run, alive: Map<string, unknown> | null, deep: boo
     if (deep) notes.push("The dry run of sbr_resume also checks that every finding of a failed role is bound to its own ledger entry.");
   }
   problems.push(...goneProblems(run, alive, ready));
+  if (deep && !legacy) notes.push("A finding that lost every row that names it is found only by the dry run of sbr_repair_findings, which looks at every stored record.");
   if (!alive && deep) notes.push("The session list could not be read, so sessions that are gone are not listed.");
   return { problems, notes };
 }
@@ -408,6 +628,7 @@ export const REPAIR_TOOLS: Record<string, (args: any, context: any) => unknown> 
   sbr_repair_check: toolRepairCheck,
   sbr_migrate: toolMigrate,
   sbr_restore_origin: toolRestoreOrigin,
+  sbr_repair_findings: toolRepairFindings,
   sbr_resume: toolResume,
 };
 
@@ -419,7 +640,7 @@ const SUBAGENTS = NOT_RUN_SESSIONS + " So is a subagent of one.";
 
 const RUN_ID = { type: "string", description: "Run id from sbr_list." };
 const DRY_RUN = { type: "boolean", description: "Default true: report only, write nothing. false applies, and needs confirm." };
-const CONFIRM = { type: "string", description: "The confirm token of the dry run (or, for sbr_migrate, of the last step)." };
+const CONFIRM = { type: "string", description: "The confirm token of the dry run (or, for sbr_migrate and sbr_repair_findings, of the last step)." };
 
 export const REPAIR_TOOL_SCHEMAS = [
   {
@@ -482,6 +703,24 @@ export const REPAIR_TOOL_SCHEMAS = [
         confirm: CONFIRM,
       },
       required: ["run_id", "finding_id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_repair_findings",
+    description:
+      "Repair EVERY finding, ledger entry and issue sweep a run lost, whatever its status (needs-owner and cancelled " +
+      "too): what is stored without its index row gets the row back unchanged; a finding never saved whose own ledger " +
+      "entry is there is bound to it; any other is restored from its issue sweep under a new id. Each repair is backed " +
+      "up, verified, and rolled back on a mismatch. Box and evidence are not known for a recreated finding: they stay " +
+      "empty and it says so. Each applying call does up to " + FINDINGS_STEP.items + " and answers done and a NEW confirm token; call again " +
+      "with that token until done is true. It settles, waives and reopens nothing." +
+      TWO_CALLS +
+      SUBAGENTS,
+    input_schema: {
+      type: "object",
+      properties: { run_id: RUN_ID, dry_run: DRY_RUN, confirm: CONFIRM },
+      required: ["run_id"],
       additionalProperties: false,
     },
   },

@@ -62,7 +62,7 @@ function fixture(opts: { fixModel?: boolean } = {}) {
     return { models: [...out.models, { id: "codex:gpt-5-codex", display_name: "Codex", provider: "codex", account_id: null, thinking: true, tier: 3 }] };
   };
   setHandlers(host.handlers);
-  const settings: any = { roles: ["character", "framing"], batchWindowSec: 60, roundCap: 5 };
+  const settings: any = { roles: ["character", "framing"], batchWindowSec: 60, roundCap: 5, autonomous: false };
   if (opts.fixModel) settings.fix_model = "codex:gpt-5-codex";
   const runId = ok(
     "sbr_start",

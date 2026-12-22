@@ -37,7 +37,9 @@ import {
 } from "./store";
 import { type EnvModel, type Review, type Role, type Run, LIMITS, emptyEnv } from "./types";
 import { argsOf, intArg, isObj, onlyKeys, optString, str } from "./validate";
+import { AUTONOMOUS_LINE } from "./prompt";
 import { threadsAfterCommit } from "./threads";
+import { isAutonomous } from "./types";
 import { callerSessionId } from "./sessionTools";
 
 /// The draft revision number: always one past the last committed one.
@@ -186,6 +188,7 @@ export function toolEnvGet(args: any, context: any): unknown {
         ? `Edit the draft (r${draft}) with sbr_env_upsert, then freeze it with sbr_env_commit. ` +
           "Positions and cameras are per pane, so every pane the review needs geometry for must " +
           "have both." +
+          (isAutonomous(run) ? ` ${AUTONOMOUS_LINE}` : "") +
           (getPanes(run.id, run.sb_rev).length === 0 && run.mode === "write"
             ? " The panes are not drawn yet: `panes` lists the shot plan's rows (pane = plan order, " +
               "which is how they will be registered), with each row's cast, props, room_id and camera_id."
