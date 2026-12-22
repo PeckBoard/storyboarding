@@ -48,9 +48,7 @@ import {
   getChange,
   getDoc,
   getDrawing,
-  getFindings,
   getImageMeta,
-  getLedger,
   getPanes,
   getReview,
   getSessionIndex,
@@ -69,7 +67,8 @@ import {
 import { requestLedgerStatus } from "./room";
 import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, isLive, runMode } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
-import { LAYOUT, type Op, commitOrdered, readShards, rget } from "./records";
+import { LAYOUT, type Op, commitOrdered, findingRows, findingsById, findingsLite, ledgerLiteMap, readShards, rget } from "./records";
+import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { errMsg } from "./verdict";
 
@@ -299,7 +298,7 @@ export function changedOutside(
 /// open, BLOCKER or MAJOR, with a box, not RESTAGE, not computed, grouped by
 /// pane. Returns the tickets and a note per kind of finding left out.
 export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   const severities = fixSeveritiesOf(run);
   const reviewPanes = getPanes(run.id, review.sb_rev);
   const current = getPanes(run.id, run.sb_rev);
@@ -311,8 +310,13 @@ export function buildTickets(run: Run, review: Review): { tickets: FixTicket[]; 
   // review instead.
   const restagePanes = new Set<string>();
   // The latest finding per ledger id.
-  const latest = new Map<string, ReturnType<typeof getFindings>[number]>();
-  for (const f of getFindings(run.id, review.id)) latest.set(f.ledger_id, f);
+  const latest = new Map<string, Finding>();
+  const open = new Map<string, string>();
+  for (const f of findingsLite(run.id, review.id)) {
+    const e = ledger[f.ledger_id];
+    if (e?.status === "open" && !e.pending_resolution) open.set(f.ledger_id, f.id);
+  }
+  for (const f of findingsById(run.id, review.id, [...open.values()])) latest.set(f.ledger_id, f);
   const byPane = new Map<string, FixAsk[]>();
   for (const f of latest.values()) {
     const e = ledger[f.ledger_id];
@@ -535,6 +539,10 @@ export function startFixDesk(run: Run, review: Review, explicit: boolean): { rou
     if (explicit) throw new Error(`run ${run.id} is ${run.status}; no fix desk`);
     return { round: null, note: `run is ${run.status}` };
   }
+  if (!isLive(run)) {
+    if (explicit) throw new Error(`run ${run.id} waits for the owner (${run.owner_reason ?? run.status}); the fix desk starts when it goes on`);
+    return { round: null, note: "run is paused" };
+  }
   if (review.status !== "done") {
     if (explicit) throw new Error(`${review.label} is ${review.status}; the fix desk works on a finished review`);
     return { round: null, note: "review not done" };
@@ -633,9 +641,9 @@ export function startFixDesk(run: Run, review: Review, explicit: boolean): { rou
 /// entry it settled (fixed, waived, resolved by evidence, needs-decision) is
 /// done whoever set it.
 export function untriaged(run: Run, review: Review): string[] {
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   const touched = new Set(review.triaged ?? []);
-  const ids = new Set(getFindings(run.id, review.id).map((f) => f.ledger_id));
+  const ids = new Set(findingsLite(run.id, review.id).map((f) => f.ledger_id));
   return [...ids].filter((id) => ledger[id]?.status === "open" && !touched.has(id));
 }
 
@@ -648,7 +656,7 @@ export function noteTriaged(run: Run, ledgerId: string): void {
       (r) =>
         r.status === "done" &&
         !getRound(run.id, r.id) &&
-        getFindings(run.id, r.id).some((f) => f.ledger_id === ledgerId),
+        findingsLite(run.id, r.id).some((f) => f.ledger_id === ledgerId),
     );
   if (!review) return;
   const triaged = review.triaged ?? [];
@@ -671,7 +679,7 @@ export function maybeAutoFixDesk(run: Run): void {
     if (reviews.some((r) => r.status === "batching" || r.status === "running")) return;
     const done = [...reviews].reverse().find((r) => r.status === "done");
     if (!done || getRound(run.id, done.id)) return;
-    if (!getFindings(run.id, done.id).length) return;
+    if (!findingRows(run.id, done.id).length) return;
     const left = untriaged(run, done);
     if (left.length) {
       appendActivity(
@@ -1047,6 +1055,8 @@ export function fixDeskEnded(run: Run, sid: string, reviewId: string | null, how
     }
     return send(run, round, sid, fixDeskNudge(run, current), { ok: true, continued: current.id });
   }
+  // A paused run's fix desk is not silent: it is told to go on with the run.
+  if (!isLive(run)) return send(run, round, sid, fixDeskNudge(run, current), { ok: true, paused: true });
   const idle = (Number(entry.idle_ends) || 0) + 1;
   putSessionIndex(sid, { ...entry, idle_ends: idle, seq_at_last_end: seq });
   if (idle >= FIX_IDLE_ENDS) {

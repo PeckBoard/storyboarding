@@ -203,6 +203,10 @@ and for a run whose folder or frozen storyboard/environment revision (the
 run's, or the current review's) is missing. `note` ≤ 2000 characters, kept
 verbatim; `model` is checked against the catalog like `sbr_start`'s (no Fable).
 
+The repair tool `sbr_resume` runs the same code for the owner's chat session
+(Repair Tools); it says "Resumed (repair by session <id>)" where the text
+below says "Resumed by owner".
+
 1. **Taking stock** (`takeStock`): phase; the current review (batching or
    running, else the one the cancel stopped, else the newest); the roles that
    finished it (`clear`/`findings`, no sweep owed); each unfinished role's owed
@@ -661,13 +665,16 @@ orchestrator as MEDIATOR; the cold reader is never a member.
   evidence fingerprint they refer to (`sb_rev`, `env_rev`, `looks_rev`, pane
   image sha). Up to `ROOM_LIMITS.posts` (120) per channel; text 600,
   evidence 400 characters.
-- **Notifications:** a post wakes (orchestrateSend) the sessions it mentions
-  (a role, a session id, `originator`; `owner` only counts unread) and, on a
-  finding channel, its originator, the pending proposer and everyone who
-  posted there — never the author, never the orchestrator unless mentioned,
-  never a session the content is hidden from.
+- **Notifications:** a post wakes only who owes a reply (Waking Sessions,
+  below).
 - **Unread** counts per member (`room_seen/<run>:<session>`) and for the
-  owner (`room_seen/<run>:owner`, marked by `POST room/read`).
+  owner (`room_seen/<run>:owner`, marked by `POST room/read`): the room's post
+  count less the read mark. One's own post moves the mark when nothing before
+  it was unread.
+- **Lists are cut.** `sbr_room_read` without a channel lists at most 100
+  (`ROOM_READ_MAX`): what the caller owes an answer on first
+  (`you_owe_an_answer`), then what it has not read; `channels_total` and `cut`
+  say how many there are.
 - **Independence:** a reviewer of a batching or running review sees no room
   content (channels of its scope panes and `general`) until its first
   `sbr_report`, like the ledger; the cold reader never gets room access.
@@ -688,7 +695,51 @@ orchestrator as MEDIATOR; the cold reader is never a member.
   {id, channel}`, `POST room/post {id, channel, text, mentions?}`, `POST
   room/decide {id, ledger_id, status, note}`.
 - **Store:** `room/<run>` `{counts, next_pr}`, `room/<run>:<channel>`
-  `{posts}`, `room_seen/<run>:<who>` `{seen}`.
+  `{posts}`, `room_seen/<run>:<who>` `{seen}`, `room_wake/<run>:<session>`
+  (below).
+
+## Waking Sessions (Both Modes)
+
+A message to a session starts a turn and costs tokens, so the plugin decides
+who gets one; a session cannot. (On 1.8.6 every post woke everyone who had
+posted on the channel, so the sessions of a run paused at its round cap
+answered each other's "still paused" for hundreds of turns.)
+
+- **A run that is not live wakes nobody** (`wake.ts`). `orchestrateSend`
+  (host.ts) is the only way a message leaves the plugin, and its guard holds
+  every message to a session whose run is `needs-owner`, `cancelled`,
+  `failed` or `closed`: posts, proposals, nudges, spawn requests, the
+  owner's notes. Posts and proposals are stored; `sbr_room_post` answers that
+  nobody was woken. The watchdog counts no silence, nudges nobody and fails no
+  role meanwhile, and no fix desk starts.
+- **When it goes on** — the owner's resume, a recorded change, or the paused
+  session's own progress — `wakeAfterPause` sends each session that owes
+  something ONE message: the findings waiting for its answer, and the newest
+  messages held for it (at most 3). Sessions the resume briefs itself get only
+  the room part.
+- **While it is live** a post wakes the one who owes the next move on that
+  finding (the originator of a pending resolution, the proposer of a
+  disputed one) and the sessions it mentions WITH A QUESTION. Nobody else:
+  not earlier posters, not the parties of a resolution that was agreed or
+  that the owner decided. The owner's own note goes to the finding's
+  originator and to who it mentions.
+- **An escalated or `needs-decision` finding is the owner's**: posts and
+  proposals on it are stored and wake nobody.
+- **Coalesced:** one message at a time. While a session has not ended the turn
+  a wake started, further wakes wait and reach it together in one message at
+  that turn's end (`roomEnded`). A turn that agreed or disagreed with
+  something counts as no silence.
+- **Capped:** a session is woken about one channel at most 4 times
+  (`WAKE_LIMITS.perChannel`) on the same evidence (pane image, storyboard,
+  environment and looks revisions). A proposal or dispute past the cap goes to
+  the owner as `needs-decision`.
+- **Repeats:** a post that repeats its author's last one (same kind, same
+  proposal, unchanged evidence) wakes nobody. A proposal of the status already
+  pending on the same evidence adds nothing (`already_pending`); after a
+  disagreement, the same reason on the same evidence is refused.
+- None of this resolves anything: only the originator's explicit agreement or
+  the owner does, and a session that cannot be reached sends its findings to
+  the owner.
 
 ## Originating-Reviewer Agreement (Both Modes)
 
@@ -717,7 +768,8 @@ its role's display name, e.g. "the findings reviewer"); only its `agree`
 (`sbr_room_post kind:"agree", proposal: "PR-n"`) applies it, storing
 `settled`. `disagree` needs a counterargument (≥ 12 characters); the
 originator's marks it `disputed` (`counter`: the counterargument, clipped)
-and the proposer is told how to answer.
+and the proposer is told how to answer. An agreement and an owner's decision
+are on the channel; nobody is messaged for them, because nobody owes a reply.
 
 - **Disputes escalate, never resolve on their own.** A disputed proposal
   stays open for the proposer's reply: a NEW proposal on the entry from any
@@ -801,6 +853,40 @@ The page shows the paused / stopped banner above the tiles with a
 limit, failed, gone, idle) with counts, and a `minmax(300px, 1fr)` grid; a
 clicked tile goes full width with its last 50 events. It polls every 2 s only
 while the tab is open and the document visible, and stops on tab change.
+
+## Memory (Both Modes)
+
+The component has 128 MiB for everything it holds during a call, and
+`store_list` answers every run's documents of a collection with their values.
+On 1.8.6 GET run and `sbr_get` listed the whole `room` collection and kept two
+more copies of it: at about 10 MB of posts both failed with "out of memory".
+
+- **List only small collections:** `runs`, `session_index`, `intent`,
+  `library`. Anything that grows with a run is read by key. A listing is never
+  cached, and the per-call read cache is bounded (`READ_CACHE_CHARS`).
+- **Digests** (`records.ts`): `digest/<run>:ledger:<b>`,
+  `digest/<run>:findings:<review>:<b>` and `digest/<run>:sweep:<review>:<b>`
+  hold 64 short rows each (`LedgerLite`, `FindingLite`, `SweepLite`: who,
+  where, status, the pending resolution's state, no long texts). Every count,
+  list and "who owes what" question reads them. They are a CACHE: built on
+  first read (an older run needs no migration), refreshed by a hook on every
+  record write, compared with a few records on every page poll and turn end
+  (`healLedgerDigest`). A decision is always made on the record itself.
+- **`sbr_get`** answers the run and its activity and reads no room, finding or
+  ledger entry.
+- **GET run** carries the newest 150 findings of the shown review, the first
+  150 ledger rows and the first 200 channels (short headers), with
+  `findings_total`, `ledger_total` and `room.channels_total`; its counts are
+  over everything. Reviews that are not shown come without their per-pane
+  maps, and past 300,000 characters a thread comes without its posts
+  (`posts_cut`). `GET run?id=&part=ledger|channels|findings|thread&from=`
+  answers the rest a page at a time (`page/parts.js`): findings are fetched by
+  the page itself, ledger rows, channels and long debates by "Load more".
+  `GET room` carries the selected channel's whole header.
+- **`sbr_brief`** for the findings reviewer lists at most 150 unresolved
+  entries (`BRIEF_LEDGER_MAX`), the untriaged ones of its review first.
+- Tests: `bigRun.test.ts` (reads and bytes per call at the live size and twice
+  it); `scripts/verify-scale.mjs` (the real wasm host).
 
 ## Storage and Identity (1.8.0)
 
@@ -956,8 +1042,8 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   marker, activity, Sessions-feed record (lib.ts `NO_WRITE_TOOLS`) or storage
   pause. It works on a legacy, mid-migration, migrated (`state: "current"`)
   or rolled-back run; a missing run is `run <id> not found; call sbr_list for
-  run ids`. There is no MCP tool that migrates: the real migration is the
-  owner's `POST migrate` on the page.
+  run ids`. The real migration is the owner's `POST migrate` on the page, or
+  `sbr_migrate` (Repair Tools).
   **`sbr_audit({ run_id, finding_id?, display_id?, uid?, role?, review_id? })`**
   (MCP tool, audit.ts) shows exactly what the migration did with one finding
   (`finding_id`) or one ledger entry (`display_id` or `uid`: the entry plus
@@ -1050,11 +1136,71 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
   restored; it never claims that nothing changed. A rollback is one intent
   too, so a kill at any write is completed by the next GET run or apply.
 
+## Repair Tools
+
+Four MCP tools (`repairTools.ts`) let the owner's own chat session repair a
+broken run when the owner asks. They run the page routes' own code, so the
+backup, verification, rollback, idempotency and every guard are the page's.
+
+- **`sbr_repair_check({ run_id? })`**: read-only (no tick, no intent repair, no
+  feed record). One run: `{ run_id, title, status, phase, ok, problems: [{
+  problem, text, fix }], notes, next }`, in the order to fix them. `problem` is
+  one of `old_storage_layout`, `migration_unfinished`,
+  `migration_rolled_back`, `half_done_writes`, `repair_required`,
+  `missing_origin`, `mis_bound_origin`, `round_cap`, `paused`, `failed`,
+  `cancelled`, `failed_roles`, `session_gone` (orchestrator, unfinished
+  reviewers of the active review, environment builder, artist). No `run_id`:
+  `{ runs: [{ run_id, ok, line }], total, not_checked }`, at most 100 runs or
+  8 s. It reads indexes and single records only: a missing origin is a sweep
+  index row with no findings index row; a wrong binding needs the item, so at
+  most 100 sweep items of the one run are read, and `notes` counts the rest
+  (the `sbr_resume` dry run checks all of them).
+- **`sbr_migrate({ run_id, dry_run, confirm?, abort? })`**: one bounded step of
+  `POST migrate` per applying call: `{ done, state, progress, confirm, next }`.
+  Each unfinished step answers the NEXT step's `confirm`, so only the first
+  needs a dry run. The report comes with the dry run and the last step.
+- **`sbr_restore_origin({ run_id, finding_id, dry_run, box?, evidence?, source?,
+  confirm? })`**: `POST restore-origin`, the same answer plus `confirm`.
+- **`sbr_resume({ run_id, dry_run, note?, model?, confirm? })`**: `POST resume`.
+  The dry run answers `would_change: { from_status, to_status, reason, note,
+  model, sessions: [{ role, session_id, owes }], stock }`.
+
+**Two calls.** `dry_run` defaults to true and writes nothing. Its `confirm`
+token is a hash of the tool, the run, the arguments and the state the repair
+starts from (migration: the old documents, or the marker; restore: every
+document it would touch; resume: the run, its current review and the stock).
+Applying needs `dry_run: false` and that token; one that no longer matches is
+refused with "run the dry run again" and nothing is written. The token guards
+against acting on a changed run; it is not a secret.
+
+**Half-done writes.** While the run has a pending intent, the dry run of
+`sbr_restore_origin` and `sbr_resume` shows that instead, and applying it only
+finishes those writes (`step: "finish_half_done_writes"`); then run the dry
+run again.
+
+**Who is refused.** `refuseRunSession` (`tools.ts`), shared with `sbr_start`,
+`sbr_cancel`, `sbr_migrate_dry_run` and `sbr_audit`: any session with a
+`session_index` entry for any run (the index is never pruned, so earlier
+reviews and replaced orchestrators count), and any session with such a session
+among its parents (core's `parent_session_id`), which covers a reviewer that
+has not called `sbr_brief` yet. The repair tools also refuse a call with no
+session id, or when core's session list cannot be read.
+
+**Who did it.** The tools write `repair by session <id>` where the page writes
+the owner: the activity line, `resumes[].by`, the migration marker's `by`, a
+restored finding's `provenance.by` with its entry's and room's note, and the
+messages to the resumed sessions, which call the note the session's, not the
+owner's.
+
+They never settle, waive or reopen a finding, accept or reject a fix, decide in
+the room or raise the round cap: those stay on the page.
+
 ## GET run Additions (page)
 Both modes: `looks: { rev, dirty, inherited_from, committed, draft } | null`
 (Look Timeline) and `run.looks_rev`, `run.inherited_from`; `threads: Thread[]`
 (Issue Threads); `room: { channels: [{id, kind, count, unread, header}],
-unread, pending, members: [{session_id, role, unread}] }` (Run Chat Room).
+channels_from, channels_total, unread, pending, members: [{session_id, role}] }`
+(Run Chat Room); `findings_total`, `ledger_total` (Memory).
 
 `run.mode`, `run.source`, `run.artist_model`, `run.artist_session_id`,
 `run.drawn`, and `shot_plan: (ShotPane & { drawn: boolean; image: string |

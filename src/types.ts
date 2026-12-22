@@ -761,6 +761,29 @@ export interface LedgerEntry {
   settled?: SettledRationale | null;
 }
 
+/// A ledger entry without its long texts and its waiver: a row of the
+/// ledger's digest (records.ts). A full LedgerEntry is one too.
+export type LedgerLite = Pick<
+  LedgerEntry,
+  | "id"
+  | "uid"
+  | "aliases"
+  | "provenance"
+  | "status"
+  | "role"
+  | "pane"
+  | "severity"
+  | "message"
+  | "fingerprint"
+  | "first_review"
+  | "last_review"
+  | "regressions"
+  | "updated_at"
+  | "originator"
+> & {
+  pending_resolution?: Omit<PendingResolution, "rationale" | "evidence" | "counter"> | null;
+  settled?: Pick<SettledRationale, "status" | "kind" | "at"> | null;
+};
 /// The session that first filed a ledger entry.
 export interface Originator {
   role: string;

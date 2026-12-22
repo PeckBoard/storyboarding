@@ -21,6 +21,7 @@
 
 import { type SlimEvent, listSessionsBrief, sessionEvents, storeList } from "./host";
 import { listRounds } from "./fixdesk";
+import { findingsLite, ledgerLite } from "./records";
 import { geoForRevision } from "./geo";
 import { roomBusy } from "./room";
 import { threadsBusy } from "./threads";
@@ -32,8 +33,6 @@ import {
   clip,
   getDoc,
   getDrawing,
-  getFindings,
-  getLedger,
   getSessionIndex,
   listReviews,
   nowIso,
@@ -43,7 +42,7 @@ import {
 } from "./store";
 import {
   type DrawingDoc,
-  type LedgerEntry,
+  type LedgerLite,
   type Review,
   type RoleState,
   type Run,
@@ -488,7 +487,7 @@ export function sortTiles<T extends Pick<Tile, "status" | "role"> & { review?: {
 
 /// The finding channel whose pending resolution waits on this session: it
 /// filed the entry and was asked, or it proposed and the originator disputed.
-function owedChannel(entries: LedgerEntry[], sid: string): string | null {
+function owedChannel(entries: LedgerLite[], sid: string): string | null {
   for (const e of entries) {
     const p = e.pending_resolution;
     if (!p || p.escalated) continue;
@@ -567,11 +566,11 @@ function sources(run: Run, reviews: Review[], current: Review | null): Source[] 
     index = [];
   }
   const helperSids = (role: string) => index.filter((x) => x.value.role === role).map((x) => x.key);
-  const entries = Object.values(getLedger(run.id).entries);
+  const entries = ledgerLite(run.id);
 
   const done = [...reviews].reverse().find((r) => r.status === "done") ?? null;
   const triage = (() => {
-    const ids = new Set(done ? getFindings(run.id, done.id).map((f) => f.ledger_id).filter(Boolean) : []);
+    const ids = new Set(done ? findingsLite(run.id, done.id).map((f) => f.ledger_id).filter(Boolean) : []);
     const triaged = (done?.triaged ?? []).filter((id) => ids.has(id)).length;
     const pending = entries.filter((e) => e.pending_resolution && !e.pending_resolution.escalated);
     return findingsProgress({ triaged, total: ids.size, pending: pending.length, disputed: pending.filter((e) => e.pending_resolution!.disputed).length });
@@ -691,7 +690,7 @@ export function sessionsView(id: unknown, full?: unknown): SessionsAnswer {
   } catch (_e) {
     brief = null; // unknown: never call a session gone on a failed read
   }
-  const entries = Object.values(getLedger(run.id).entries);
+  const entries = ledgerLite(run.id);
   const pause = run.status === "needs-owner" && run.owner_pause?.kind === "usage_limit" ? run.owner_pause.session_id : null;
 
   let coreOk = false;

@@ -186,7 +186,8 @@ describe("allocate first and repair", () => {
       // The first call wrote a few one-off documents (index heads); a later
       // one may make fewer writes than k, and then nothing was injected. The
       // ledger head only caches what the shards say: its failure is absorbed.
-      expect(threw || n < k || failedOn === `ledger/${s.runId}`).toBe(true);
+      // So is a digest's: it is built again from the records.
+      expect(threw || n < k || failedOn === `ledger/${s.runId}` || failedOn.startsWith("digest/")).toBe(true);
       if (threw) injected++;
       repairIntents(s.runId);
       assertConsistent(s.runId, s.reviewId);

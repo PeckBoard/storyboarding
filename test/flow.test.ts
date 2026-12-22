@@ -548,7 +548,8 @@ describe("the round cap", () => {
     const after = run(seeded.runId);
     expect(after.status).toBe("needs-owner");
     expect(after.owner_reason).toContain("round cap 1");
-    expect(lastSent(seeded.host).text).toContain("paused for the owner");
+    // Nobody is woken for it, the orchestrator included: the owner sees it.
+    expect(seeded.host.sent.some((m) => m.text.includes("paused for the owner"))).toBe(false);
     // No final review is started while the run is paused.
     expect(reviews(seeded.runId).some((r) => r.kind === "final")).toBe(false);
   });

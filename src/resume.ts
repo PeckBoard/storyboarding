@@ -4,8 +4,9 @@
 // resumes each unfinished session with only what it still owes (or spawns a
 // fresh one for the same job when its session is gone), and briefs the
 // orchestrator. The ledger is never written: every finding keeps its status,
-// byte for byte. A page route only (owner only, like room/decide): a session
-// can never resume a run.
+// byte for byte. The page's route (owner only, like room/decide), and the
+// repair tool `sbr_resume` (repairTools.ts): a session of a run can never
+// resume one.
 
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, requireFolder } from "./host";
 import { capsOf, artistPrompt, briefPrompt, systemPrompt } from "./prompt";
@@ -19,7 +20,6 @@ import {
   clip,
   getDrawing,
   getEnv,
-  getLedger,
   getPanesDoc,
   getSessionIndex,
   listReviews,
@@ -47,7 +47,9 @@ import { errMsg } from "./verdict";
 import { storageProblems } from "./migrate";
 import { migrationMarker } from "./legacy";
 import { audit } from "./audit";
-import { findingKey, findingRows, getFindings, isObj, ledgerEntryKey, readSweepItems, resolveUid, rget } from "./records";
+import { findingKey, findingRows, findingsLite, isObj, ledgerEntryKey, ledgerLite, readSweepItem, resolveUid, rget, sweepFids, sweepsLite, withoutDigestWrites } from "./records";
+import { wakeAfterPause } from "./room";
+import { isRepairBy, lastResumeBy, resumedText, resumerOf } from "./provenance";
 import { allOwed, type SweepItem } from "./sweep";
 
 /// Repair required before a failed role is put back to work: each of its
@@ -62,7 +64,7 @@ export function bindingProblems(run: Run): string[] {
   if (!run.active_review_id) return [];
   const roles = failedRoles(run);
   const out: string[] = [];
-  for (const f of roles.length ? getFindings(run.id, run.active_review_id) : []) {
+  for (const f of roles.length ? findingsLite(run.id, run.active_review_id) : []) {
     if (!roles.includes(f.role)) continue;
     let verdict = "unknown";
     try {
@@ -118,16 +120,67 @@ function labelOwner(runId: string, label: string): SweepBindingIssue["label_owne
   return { id: String(e.id ?? label), role: typeof e.role === "string" ? e.role : null, pane: typeof e.pane === "number" ? e.pane : null };
 }
 
+/// What is wrong with ONE sweep item's origin, or null. `fids` are the
+/// review's indexed findings. A few keyed reads (repairTools.ts checks a
+/// bounded number of items this way).
+export function sweepItemIssue(runId: string, reviewId: string, item: Record<string, any>, fids: ReadonlySet<string>): SweepBindingIssue | null {
+  const fid = String(item.finding_id ?? "");
+  const label = String(item.ledger_id ?? "");
+  const where = `${item.role} sweep of finding ${fid} (origin pane ${item.origin}, label ${label || "none"})`;
+  const issue = (kind: SweepBindingIssue["kind"], text: string): SweepBindingIssue => {
+    let owed: number[] = [];
+    try {
+      owed = allOwed(item as unknown as SweepItem);
+    } catch (_e) {
+      owed = [];
+    }
+    const pane = Number(item.origin);
+    return { text, kind, review_id: reviewId, finding_id: fid, role: String(item.role ?? ""), pane: Number.isInteger(pane) ? pane : null, label, label_owner: labelOwner(runId, label), owed };
+  };
+  const record = fid ? rget("findings", findingKey(runId, fid)) : null;
+  if (!isObj(record) || !fids.has(fid)) {
+    return issue("missing_origin", `${where} has no finding record; restore it with the owner's restore-origin action`);
+  }
+  const own = ownEntryProblem(runId, item.ledger_uid, label, String(item.role), Number(item.origin));
+  if (own) return issue("mis_bound", `${where}: ${own}`);
+  const rec = ownEntryProblem(runId, record.ledger_uid, String(record.ledger_id ?? ""), String(record.role), Number(record.pane));
+  return rec ? issue("mis_bound", `${where}: its finding record: ${rec}`) : null;
+}
+
+/// The sweep items whose origin is sound going by the digests alone: the
+/// finding is there, and it and the item are bound to an entry of their role
+/// and pane.
+function soundSweeps(runId: string, reviewId: string): Set<string> {
+  const entries = new Map(ledgerLite(runId).map((e) => [e.uid ?? e.id, e]));
+  const findings = new Map(findingsLite(runId, reviewId).map((f) => [f.id, f]));
+  const own = (uid: string | undefined, label: string, role: string, pane: number) => {
+    const e = entries.get(uid || resolveUid(runId, label) || "");
+    return !!e && e.role === role && e.pane === pane;
+  };
+  const out = new Set<string>();
+  for (const i of sweepsLite(runId, reviewId)) {
+    const f = findings.get(i.finding_id);
+    if (f && own(i.ledger_uid, i.ledger_id, i.role, i.origin) && own(f.ledger_uid, f.ledger_id, f.role, f.pane)) out.add(i.finding_id);
+  }
+  return out;
+}
+
 /// The sweep items of one review whose origin is broken: the origin finding
 /// has no record (its write failed; restore it with the owner's
 /// `POST restore-origin`), or the item (or its finding) is bound to an entry
 /// that is not the origin's own. Reads only. With `onlyFid`, only the items
 /// of that finding (restore.ts: a few reads instead of two per sweep item).
-export function sweepBindingIssues(runId: string, reviewId: string, onlyFid?: string): SweepBindingIssue[] {
+/// `quick` (the page's banner, asked every few seconds): an item whose
+/// digest rows all agree is passed without reading its records; the resume
+/// guard always reads them.
+export function sweepBindingIssues(runId: string, reviewId: string, onlyFid?: string, quick = false): SweepBindingIssue[] {
   const out: SweepBindingIssue[] = [];
   let items: any[] = [];
   try {
-    items = readSweepItems(runId, reviewId).items;
+    const sound = quick ? soundSweeps(runId, reviewId) : null;
+    items = sweepFids(runId, reviewId)
+      .filter((id) => (onlyFid === undefined || id === onlyFid) && !sound?.has(id))
+      .map((id) => readSweepItem(runId, reviewId, id));
   } catch (e) {
     const text = `the sweep items of review ${reviewId} are unreadable (${errMsg(e)})`;
     return [{ text, kind: "unreadable", review_id: reviewId, finding_id: "", role: "", pane: null, label: "", label_owner: null, owed: [] }];
@@ -135,32 +188,9 @@ export function sweepBindingIssues(runId: string, reviewId: string, onlyFid?: st
   const fids = new Set(findingRows(runId, reviewId).map((r) => r.fid));
   for (const item of items) {
     if (!isObj(item)) continue;
-    const fid = String(item.finding_id ?? "");
-    if (onlyFid !== undefined && fid !== onlyFid) continue;
-    const label = String(item.ledger_id ?? "");
-    const where = `${item.role} sweep of finding ${fid} (origin pane ${item.origin}, label ${label || "none"})`;
-    const issue = (kind: SweepBindingIssue["kind"], text: string): SweepBindingIssue => {
-      let owed: number[] = [];
-      try {
-        owed = allOwed(item as unknown as SweepItem);
-      } catch (_e) {
-        owed = [];
-      }
-      const pane = Number(item.origin);
-      return { text, kind, review_id: reviewId, finding_id: fid, role: String(item.role ?? ""), pane: Number.isInteger(pane) ? pane : null, label, label_owner: labelOwner(runId, label), owed };
-    };
-    const record = fid ? rget("findings", findingKey(runId, fid)) : null;
-    if (!isObj(record) || !fids.has(fid)) {
-      out.push(issue("missing_origin", `${where} has no finding record; restore it with the owner's restore-origin action`));
-      continue;
-    }
-    const own = ownEntryProblem(runId, item.ledger_uid, label, String(item.role), Number(item.origin));
-    if (own) {
-      out.push(issue("mis_bound", `${where}: ${own}`));
-      continue;
-    }
-    const rec = ownEntryProblem(runId, record.ledger_uid, String(record.ledger_id ?? ""), String(record.role), Number(record.pane));
-    if (rec) out.push(issue("mis_bound", `${where}: its finding record: ${rec}`));
+    if (onlyFid !== undefined && String(item.finding_id ?? "") !== onlyFid) continue;
+    const issue = sweepItemIssue(runId, reviewId, item, fids);
+    if (issue) out.push(issue);
   }
   return out;
 }
@@ -176,7 +206,7 @@ export function sweepBindingProblems(runId: string, reviewId: string, onlyFid?: 
 /// read-only until migrated).
 export function repairNeeded(run: Run): Omit<SweepBindingIssue, "text">[] {
   if (!run.active_review_id) return [];
-  return sweepBindingIssues(run.id, run.active_review_id).map(({ text: _t, ...rest }) => rest);
+  return sweepBindingIssues(run.id, run.active_review_id, undefined, true).map(({ text: _t, ...rest }) => rest);
 }
 /// The statuses a run can be resumed from. `closed` never is: the closing
 /// rules were met.
@@ -277,7 +307,7 @@ export function takeStock(run: Run): Stock {
   const pending: string[] = [];
   const disputed: string[] = [];
   const escalated: string[] = [];
-  for (const e of Object.values(getLedger(run.id).entries)) {
+  for (const e of ledgerLite(run.id)) {
     const p = e.pending_resolution;
     if (e.status === "needs-decision" || p?.escalated) escalated.push(e.id);
     else if (p?.disputed) disputed.push(e.id);
@@ -394,11 +424,12 @@ function list(ids: string[]): string {
   return ids.length ? ids.join(", ") : "none";
 }
 
-/// The orchestrator's "Resumed by owner" brief: where the run stands, what
-/// the plugin resumed itself, and the owner's note verbatim.
+/// The orchestrator's "Resumed by owner" brief (or "Resumed (repair by session
+/// …)"): where the run stands, what the plugin resumed itself, and the note
+/// verbatim. A session's note is never presented as the owner's.
 export function resumeBrief(run: Run, stock: Stock, from: RunStatus, reason: string, note: string, actions: SessionAction[]): string {
   const lines = [
-    `Resumed by owner. Storyboarding run ${run.id} (${run.title}) was ${from}` +
+    `${resumedText(lastResumeBy(run))}. Storyboarding run ${run.id} (${run.title}) was ${from}` +
       (reason ? `: ${reason}` : "") +
       `. It is ${run.status} again, in phase ${stock.phase}.`,
     "",
@@ -431,7 +462,7 @@ export function resumeBrief(run: Run, stock: Stock, from: RunStatus, reason: str
   }
   lines.push(
     "",
-    "Owner's note (verbatim):",
+    isRepairBy(lastResumeBy(run)) ? `Note from ${resumerOf(run)}, not the owner (verbatim):` : "Owner's note (verbatim):",
     note ? note : "(none)",
     "",
     "Carry on from where the run stopped, following your system prompt: do not redo finished work and do " +
@@ -445,7 +476,7 @@ function reviewerMessage(run: Run, review: Review, role: RoleState, owed: number
   const labels = owed.map((i) => `${i} (${panes[i]?.label ?? `pane ${i}`})`);
   const sweep = Number(role.sweep_owed) > 0 ? ` You also owe ${role.sweep_owed} issue-sweep pane(s); answer them with sbr_sweep.` : "";
   return (
-    `Storyboarding review ${review.id}: the owner resumed this run. ` +
+    `Storyboarding review ${review.id}: ${resumerOf(run)} resumed this run. ` +
     (fresh
       ? `You are a fresh ${role.role} reviewer taking over the panes the previous session left unchecked. `
       : "Carry on with your part. ") +
@@ -492,7 +523,7 @@ function resetSessionCounters(run: Run): void {
 /// Reopen the review the cancel stopped, and put every unfinished role of the
 /// current review back to work (counters from 0). Returns the review being
 /// worked on and each unfinished role's owed panes.
-function reopenReview(run: Run, from: RunStatus): { review: Review; owed: Map<string, number[]> } | null {
+function reopenReview(run: Run, from: RunStatus, by: string): { review: Review; owed: Map<string, number[]> } | null {
   const review = currentReview(run, listReviews(run));
   if (!review) return null;
   if (review.status === "cancelled" && from === "cancelled") {
@@ -523,7 +554,7 @@ function reopenReview(run: Run, from: RunStatus): { review: Review; owed: Map<st
     if (isFinished(role)) continue;
     const panes = panesWithoutResult(review, role);
     role.activity = clip(
-      `Resumed by owner: ${panes.length} pane${panes.length === 1 ? "" : "s"} owed`,
+      `${resumedText(by)}: ${panes.length} pane${panes.length === 1 ? "" : "s"} owed`,
       LIMITS.activityLine,
     );
     owed.set(role.role, panes);
@@ -551,7 +582,7 @@ function resumeReviewers(run: Run, review: Review, owed: Map<string, number[]>, 
     putSessionIndex(sid, { run_id: run.id, review_id: review.id, role: role.role });
     role.session_id = sid;
     role.status = "queued";
-    role.activity = clip(`Resumed by owner in a fresh session: ${panes.length} pane${panes.length === 1 ? "" : "s"} owed`, LIMITS.activityLine);
+    role.activity = clip(`${resumedText(lastResumeBy(run))} in a fresh session: ${panes.length} pane${panes.length === 1 ? "" : "s"} owed`, LIMITS.activityLine);
     putReview(review);
     trySend(sid, reviewerMessage(run, review, role, panes, true));
     actions.push({ role: roleId, session_id: sid, action: "replaced", review_id: review.id });
@@ -564,7 +595,7 @@ function resumeArtist(run: Run, actions: SessionAction[]): void {
   const pending = artistPending(doc);
   if (!doc || !pending.length) return;
   const next = artistNextMessage(run, doc, pending);
-  const intro = `Storyboarding run ${run.id}: the owner resumed this run. You still owe ${pending.join(", ")}.\n\n`;
+  const intro = `Storyboarding run ${run.id}: ${resumerOf(run)} resumed this run. You still owe ${pending.join(", ")}.\n\n`;
   if (trySend(run.artist_session_id, intro + next.text)) {
     actions.push({ role: "artist", session_id: run.artist_session_id!, action: "resumed" });
     return;
@@ -584,7 +615,7 @@ function resumeFixDesk(run: Run, actions: SessionAction[]): void {
     if (!open.length) continue;
     const current = round.tickets.find((t) => t.id === round.current && (t.status === "queued" || t.status === "briefed")) ?? open[0];
     const text = current.status === "briefed" ? fixDeskNudge(run, current) : ticketBrief(run, current);
-    if (trySend(round.session_id, `Storyboarding run ${run.id}: the owner resumed this run.\n\n${text}`)) {
+    if (trySend(round.session_id, `Storyboarding run ${run.id}: ${resumerOf(run)} resumed this run.\n\n${text}`)) {
       current.status = "briefed";
       round.current = current.id;
       round.status = "working";
@@ -607,7 +638,7 @@ function resumeFixDesk(run: Run, actions: SessionAction[]): void {
 function resumeEnvBuilder(run: Run, actions: SessionAction[]): void {
   if (run.phase !== "environment" || !run.env_session_id) return;
   const text =
-    `Storyboarding run ${run.id}: the owner resumed this run. Carry on building the environment model: ` +
+    `Storyboarding run ${run.id}: ${resumerOf(run)} resumed this run. Carry on building the environment model: ` +
     `sbr_env_get({ run_id: "${run.id}" }), then sbr_env_upsert / sbr_env_commit.`;
   if (trySend(run.env_session_id, text)) {
     actions.push({ role: "environment_builder", session_id: run.env_session_id, action: "resumed" });
@@ -631,7 +662,7 @@ function resumeFindingsReviewer(run: Run, stock: Stock, actions: SessionAction[]
   if (!stock.triage) return;
   const { review_id: reviewId, label } = stock.triage;
   const text =
-    `Storyboarding run ${run.id}: the owner resumed this run. Carry on triaging ${label}: call ` +
+    `Storyboarding run ${run.id}: ${resumerOf(run)} resumed this run. Carry on triaging ${label}: call ` +
     `sbr_brief({ review_id: "${reviewId}", role: "findings_reviewer" }) and finish the entries not triaged yet.`;
   let current: string | null = null;
   try {
@@ -669,8 +700,24 @@ export interface ResumeInput {
 
 const RESUME_FIELDS = ["id", "note", "model"];
 
-/// `POST /resume` (owner only): pick a stopped run back up.
-export function resumeRun(body: ResumeInput, by: string): { run: Run; stock: Stock; sessions: SessionAction[] } {
+interface PreparedResume {
+  run: Run;
+  note: string;
+  model: string | null;
+  from: RunStatus;
+  reason: string;
+  freshOrchestrator: boolean;
+  stock: Stock;
+}
+
+/// Every check of a resume and what it starts from. With no half-done write
+/// pending it only reads (assertResumable finishes one first).
+function prepareResume(body: ResumeInput): PreparedResume {
+  // A refusal or a preview writes nothing, not even a digest it had to build.
+  return withoutDigestWrites(() => prepare(body));
+}
+
+function prepare(body: ResumeInput): PreparedResume {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("the body must be an object");
   for (const k of Object.keys(body)) {
     if (!RESUME_FIELDS.includes(k)) throw new Error(`unknown field ${k}; resume takes only: ${RESUME_FIELDS.join(", ")}`);
@@ -697,11 +744,75 @@ export function resumeRun(body: ResumeInput, by: string): { run: Run; stock: Sto
           ? `failed role(s): ${failedRoles(run).join(", ")}`
           : run.now,
   );
-  const freshOrchestrator = !!model || orchestratorGone(run, from);
-  const stockBefore = takeStock(run);
+  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run) };
+}
+
+/// What a confirm token of the resume is bound to (repairTools.ts): the run,
+/// the review it works on and the stock taken.
+function resumeState(p: PreparedResume): string {
+  return JSON.stringify([p.run, currentReview(p.run, listReviews(p.run)), p.stock]);
+}
+
+export interface ResumePreview {
+  from_status: RunStatus;
+  to_status: RunStatus;
+  reason: string;
+  note: string;
+  model: string | null;
+  /// The sessions that would be sent what they still owe.
+  sessions: { role: string; session_id: string | null; owes: string }[];
+  stock: Stock;
+  state: string;
+}
+
+/// What `resumeRun` would do with this body; every guard applies. Call it
+/// only with no half-done write pending: then it writes nothing.
+export function previewResume(body: ResumeInput): ResumePreview {
+  return withoutDigestWrites(() => preview(body));
+}
+
+function preview(body: ResumeInput): ResumePreview {
+  const p = prepareResume(body);
+  const { run, stock, from } = p;
+  const review = currentReview(run, listReviews(run));
+  const reopens = !!review && (review.status === "running" || review.status === "batching" || (review.status === "cancelled" && from === "cancelled"));
+  const sessions: ResumePreview["sessions"] = [];
+  if (review && reopens && review.status !== "batching") {
+    for (const [role, panes] of Object.entries(stock.owed)) {
+      const sweep = stock.sweeps[role] ? ` and ${stock.sweeps[role]} sweep pane(s)` : "";
+      sessions.push({ role, session_id: review.roles[role]?.session_id ?? null, owes: `${panes.length ? `panes ${panes.join(", ")}` : "its report"}${sweep}` });
+    }
+  }
+  if (stock.artist && run.artist_model) sessions.push({ role: "artist", session_id: run.artist_session_id ?? null, owes: stock.artist.panes.join(", ") });
+  for (const f of stock.fix_desk) {
+    const round = listRounds(run.id).find((r) => r.review_id === f.review_id);
+    sessions.push({ role: "fix_desk", session_id: round?.session_id ?? null, owes: `tickets ${f.tickets.join(", ")}` });
+  }
+  if (run.phase === "environment" && run.env_session_id) sessions.push({ role: "environment_builder", session_id: run.env_session_id, owes: "the environment model" });
+  if (stock.triage) sessions.push({ role: "findings_reviewer", session_id: null, owes: `triage of ${stock.triage.untriaged.length} entries of ${stock.triage.label}` });
+  sessions.push({ role: "orchestrator", session_id: p.freshOrchestrator ? null : run.session_id, owes: "the brief of where the run stands, with the note" });
+  return {
+    from_status: from,
+    to_status: reopens || !INTAKE_PHASES.includes(run.phase) ? "reviewing" : "intake",
+    reason: p.reason,
+    note: p.note,
+    model: p.model,
+    sessions,
+    stock,
+    state: resumeState(p),
+  };
+}
+
+/// Pick a stopped run back up: `POST /resume` (the owner's), or `sbr_resume`
+/// (repairTools.ts), whose `guard` sees the state and refuses a stale confirm
+/// token before anything is written.
+export function resumeRun(body: ResumeInput, by: string, guard?: (state: string) => void): { run: Run; stock: Stock; sessions: SessionAction[] } {
+  const prepared = prepareResume(body);
+  guard?.(resumeState(prepared));
+  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore } = prepared;
 
   // Status back by the phase; the reason moves into the history.
-  const reopened = reopenReview(run, from);
+  const reopened = reopenReview(run, from, by);
   const reviewing =
     !!reopened ||
     listReviews(run).some((r) => r.status === "batching" || r.status === "running") ||
@@ -726,10 +837,10 @@ export function resumeRun(body: ResumeInput, by: string): { run: Run; stock: Sto
   run.seq_at_last_end = Number(run.progress_seq) || 0;
   delete run.note_seq;
   run.resumes = [...(run.resumes ?? []), record].slice(-RESUMES_KEPT);
-  run.now = clip(`Resumed by owner${note ? `: ${note}` : ""}`, LIMITS.activityLine);
+  run.now = clip(`${resumedText(by)}${note ? `: ${note}` : ""}`, LIMITS.activityLine);
   run.updated_at = nowIso();
   putRun(run);
-  appendActivity(run.id, `Resumed by owner${note ? `: ${note}` : ""}`, "info");
+  appendActivity(run.id, `${resumedText(by)}${note ? `: ${note}` : ""}`, "info");
   resetSessionCounters(run);
 
   // The sessions that still owe work, each with only what it owes.
@@ -785,6 +896,10 @@ export function resumeRun(body: ResumeInput, by: string): { run: Run; stock: Sto
     }
     actions.push({ role: "orchestrator", session_id: sid, action: "replaced" });
   }
+
+  // One message to every other session that owes an answer in the room, or
+  // was not sent something while the run was stopped (wake.ts).
+  wakeAfterPause(requireRun(run.id), actions.map((a) => a.session_id));
 
   // A role that settled on resume may finish the review; a batch window that
   // reopened closes now.

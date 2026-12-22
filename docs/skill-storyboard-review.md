@@ -1,7 +1,7 @@
 # Storyboard Review
 
 > This file is the source of the local Peckboard skill `storyboard-review`
-> (v2.2.0, installed with `skill_update`). The skill body below and the
+> (v2.3.0, installed with `skill_update`). The skill body below and the
 > installed skill are kept identical; change both in the same commit. The
 > Blender workflow of v1.3.0 is gone: the `storyboarding` plugin does that
 > work now.
@@ -567,9 +567,10 @@ you resumed it), the run picks itself back up.
 
 A run that is `needs-owner`, `failed` or `cancelled` can be picked back up by
 the owner with **Resume run…** on the Storyboards page (the run header, or the
-run's row in the runs list). There is no MCP tool for it: a session can never
-resume a run. A closed run cannot be resumed, nor can one whose folder or
-frozen storyboard or environment revision is gone.
+run's row in the runs list), or by the owner's own chat session with
+`sbr_resume` when the owner asks (Repair Tools, below). A session that belongs
+to a run can never resume one. A closed run cannot be resumed, nor can one
+whose folder or frozen storyboard or environment revision is gone.
 
 The dialog shows why the run stopped and takes a note for the orchestrator
 (sent verbatim) and, optionally, a different orchestrator model. On resume the
@@ -598,6 +599,29 @@ A `reviewing` run with a failed reviewer can be resumed too (the owner's
 Before any session is put back to work the plugin checks the run's storage:
 a run still in the old storage layout is migrated first, and a half-done
 write is finished; if either fails, the resume is refused with the reason.
+
+## Repair Tools
+
+When the owner asks you to repair a broken run, and only then:
+
+1. `sbr_repair_check({ run_id })` lists what is wrong and the tool that fixes
+   each problem, in order. Without `run_id` it gives one line per run.
+2. `sbr_migrate` moves a run out of the old storage layout, one step per call;
+   `sbr_restore_origin` brings back a finding that was never saved although its
+   sweep was; `sbr_resume` puts a stopped run back to work.
+3. Each of the three takes two calls. The first is a dry run: it writes
+   nothing and answers what would change plus a `confirm` token. Show the owner
+   what would change, then call again with the same arguments,
+   `dry_run: false` and the token. `sbr_migrate` answers a new token with every
+   step; keep calling with it until `done` is true. If a token is refused, run
+   the dry run again.
+4. Check again when you are done, and report what you repaired.
+
+Every repair is recorded as "repair by session" with your session id, not as
+the owner's. Never invent a box or evidence for a restored finding. These tools
+decide nothing about the review: settling or waiving findings, accepting fixes
+and the round cap stay the owner's, on the page. Sessions of a run, and their
+subagents, are refused.
 
 ## Storage Pauses and Display Ids
 

@@ -32,6 +32,7 @@ import { draftRev, paneCountOf } from "./envTools";
 import { submitChange, tick } from "./flow";
 import { requestLedgerStatus, roomSystemPost } from "./room";
 import { listRounds, putRound, ticketBrief } from "./fixdesk";
+import { ledgerLiteMap } from "./records";
 import { orchestrateSend, storeList } from "./host";
 import { type LookState, getLooks, lookPaneCount, parseLookState } from "./looks";
 import { callerOf } from "./sessionTools";
@@ -42,7 +43,6 @@ import {
   clip,
   getDoc,
   getEnv,
-  getLedger,
   getPanes,
   getReview,
   listReviews,
@@ -192,7 +192,11 @@ function requireThread(runId: string, id: unknown): Thread {
 /// Threads still debating or with a decision not applied yet: the orchestrator
 /// is meant to wait while there are any.
 export function threadsBusy(run: Run): boolean {
-  return listThreads(run.id).some((t) => t.status === "open" || ((t.status === "decided" || t.status === "ruled") && !!t.apply));
+  // One thread at a time: a debate can be long.
+  return threadIds(run.id).some((id) => {
+    const t = getThread(run.id, id);
+    return !!t && (t.status === "open" || ((t.status === "decided" || t.status === "ruled") && !!t.apply));
+  });
 }
 
 // ── Who is on the run ───────────────────────────────────────────────────────
@@ -313,7 +317,7 @@ export function commitMismatch(run: Run, p: ThreadProposal, kind: "env" | "look"
   return `the committed model still differs from the decision in ${diff.join(", ")} (${envLines(committed, again, p.patch).join("; ")})`;
 }
 function linkedLines(run: Run, t: Thread): string[] {
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   const panes = getPanes(run.id, run.sb_rev);
   const out = t.ledger_ids.map((id) => {
     const e = ledger[id];
@@ -566,7 +570,7 @@ export function parseProposal(run: Run, raw: unknown, ledgerIds: string[]): Omit
   const ids = idList(raw, "ledger_ids", 40, 40, "proposal");
   const use = ids.length ? ids : ledgerIds;
   if (!use.length) throw new Error("proposal.ledger_ids is required: the ledger entries the art fix addresses");
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   for (const id of use) if (!ledger[id]) throw new Error(`proposal.ledger_ids names '${id}', which is not in run ${run.id}'s ledger`);
   const text = reqString(raw, "text", LIMITS.fix, "proposal");
   return {
@@ -671,7 +675,7 @@ function toOwner(run: Run, t: Thread, why: string): void {
   t.ruling_requested = null;
   t.owner_reason = why;
   t.notes.push(`To the owner: ${why}`);
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   for (const id of t.ledger_ids) {
     const e = ledger[id];
     if (!e || e.status === "waived" || e.status === "needs-decision") continue;
@@ -762,7 +766,7 @@ function applyArt(run: Run, t: Thread, p: ThreadProposal): void {
   const ids = p.patch.ledger_ids as string[];
   const text = p.patch.text as string;
   if (runMode(run) === "write") {
-    const ledger = getLedger(run.id).entries;
+    const ledger = ledgerLiteMap(run.id);
     const open = ids.filter((id) => ledger[id]?.status === "open");
     t.apply = { kind: "redraw", to: run.artist_session_id ?? null, sent_at: nowIso(), change_id: null, note: "" };
     if (!open.length) {
@@ -831,7 +835,7 @@ export function threadsAfterCommit(runId: string, kind: "env" | "look"): { threa
     if ((t.status !== "decided" && t.status !== "ruled") || t.apply?.kind !== kind || t.apply.change_id) continue;
     const run = requireRun(runId);
     const p = t.proposals.find((x) => x.id === t.decided_proposal_id)!;
-    const ledger = getLedger(runId).entries;
+    const ledger = ledgerLiteMap(runId);
     const ids = t.ledger_ids.filter((id) => ledger[id]);
     const paneCount = Number(run.pane_count) || 0;
     const panes = [...new Set([...p.panes, ...(t.pane !== null ? [t.pane] : []), ...ids.map((id) => ledger[id].pane)])]
@@ -913,7 +917,7 @@ export function toolThreadOpen(args: any, context: any): unknown {
   const topic = reqEnum(a, "topic", THREAD_TOPICS);
   const question = reqString(a, "question", THREAD_LIMITS.question);
   const ledgerIds = idList(a, "ledger_ids", 40, 40);
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   ledgerIds.forEach((id, i) => {
     if (!ledger[id]) throw new Error(`ledger_ids[${i}] '${id}' is not in run ${run.id}'s ledger; ids: ${Object.keys(ledger).slice(0, 20).join(", ") || "none"}`);
   });
@@ -1128,7 +1132,7 @@ export function threadDecideRoute(body: any, by: string): Record<string, unknown
   }
   // The owner settled what the thread sent them: its entries are open again,
   // so the decided change addresses them like any other fix.
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   for (const id of t.ledger_ids) {
     if (ledger[id]?.status !== "needs-decision") continue;
     try {
@@ -1149,7 +1153,8 @@ export function threadDecideRoute(body: any, by: string): Record<string, unknown
 /// dropped from the vote. Never throws.
 export function threadsEnded(run: Run, sid: string): void {
   try {
-    if (!isLive(run) && run.status !== "needs-owner") return;
+    // A paused run's debates wait with it: nobody is nudged or dropped.
+    if (!isLive(run)) return;
     for (const t of listThreads(run.id)) {
       if (t.status !== "open" || t.ruling_requested) continue;
       const me = participantOf(t, sid);

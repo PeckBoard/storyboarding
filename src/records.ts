@@ -28,10 +28,10 @@
 // (legacy.ts, migrate.ts): the readers below serve the old documents as they
 // are, and every write refuses with LEGACY_MESSAGE.
 
-import { beginReadCache, endReadCache, prefetchCollection, storeDelete, storeGet, storeList, storePut } from "./host";
+import { beginReadCache, endReadCache, setWriteHook, storeDelete, storeGet, storeGetFresh, storeList, storePut } from "./host";
 import { ledgerId as displayIdOf } from "./rules";
 import { StorageError, assertFits, docBytes, nowIso } from "./store";
-import { type Finding, type LedgerDoc, type LedgerEntry, LIMITS } from "./types";
+import { type Finding, type LedgerDoc, type LedgerEntry, type LedgerLite, LIMITS } from "./types";
 import { LEGACY_MESSAGE, beginLegacyScope, endLegacyScope, isLegacyHead } from "./legacy";
 
 const LEDGER_C = "ledger";
@@ -88,6 +88,7 @@ export function reservationKey(reviewId: string, role: string, fp: string, compu
 // ledger's index is also kept DERIVED for the dispatch (`ledgerIndex`): a
 // room view resolves a channel per member per channel, and re-parsing a
 // legacy ledger document of hundreds of entries for each was quadratic.
+// The digests (below) are kept parsed the same way (`memo`).
 
 let scoped = false;
 /// runId → the ledger's rows and lookup maps, for this dispatch.
@@ -96,6 +97,7 @@ const derived = new Map<string, LedgerIndex>();
 export function beginStorageScope(): void {
   scoped = true;
   derived.clear();
+  memo.clear();
   beginReadCache();
   beginLegacyScope();
 }
@@ -103,29 +105,21 @@ export function beginStorageScope(): void {
 export function endStorageScope(): void {
   scoped = false;
   derived.clear();
+  memo.clear();
   endReadCache();
   endLegacyScope();
 }
 
-/// A write to the ledger collection drops the derived index of its run.
+/// A write to a ledger head or index shard drops the derived index of its
+/// run (an entry record is not part of it).
 function touched(c: string, k: string): void {
-  if (c !== LEDGER_C || !derived.size) return;
-  derived.delete(String(k ?? "").split(/[:/]/)[0]);
+  if (c !== LEDGER_C || !derived.size || String(k ?? "").includes("/")) return;
+  derived.delete(String(k ?? "").split(":")[0]);
 }
 
 export function rget(c: string, k: string): any {
   return storeGet(c, k) ?? null;
 }
-
-/// Load a whole collection with one host call when a reader is about to read
-/// at least `n` records of it one by one (inside a dispatch only).
-export function prefetchIfMany(c: string, n: number): void {
-  if (n >= PREFETCH_AT) prefetchCollection(c);
-}
-
-/// Records read one by one below this count; at or above it the collection
-/// is listed once instead.
-export const PREFETCH_AT = 16;
 
 export function rput(c: string, k: string, data: unknown): void {
   assertFits(c, k, data);
@@ -216,6 +210,7 @@ export function writeIndex(c: string, base: string, rows: any[], head: Record<st
   packed.forEach((r, n) => rput(c, shardKey(base, n), { rows: r }));
   for (let n = packed.length; n < old; n++) rdel(c, shardKey(base, n));
   rput(c, base, { ...head, layout: LAYOUT, shards: packed.length });
+  dropDigest(c, base);
   return packed.length;
 }
 
@@ -279,7 +274,9 @@ export function commitWrites(runId: string, label: string, ops: Op[]): void {
   const intent = { run_id: runId, id, label, at: nowIso(), ops };
   assertFits(INTENT, key, intent);
   rput(INTENT, key, intent);
-  for (const o of ops) applyOp(o);
+  batchDigests(() => {
+    for (const o of ops) applyOp(o);
+  });
   rdel(INTENT, key);
 }
 
@@ -294,7 +291,9 @@ export function commitOrdered(runId: string, label: string, ops: Op[]): void {
     commitWrites(runId, label, ops);
     return;
   }
-  for (const o of ops) applyOp(o);
+  batchDigests(() => {
+    for (const o of ops) applyOp(o);
+  });
 }
 /// Intents of the run still in the store (a write that did not finish).
 export function pendingIntents(runId: string): { key: string; value: any }[] {
@@ -321,13 +320,15 @@ export function repairIntents(runId: string): { finished: string[]; discarded: s
       continue;
     }
     const at = typeof value.at === "string" ? value.at : "";
-    for (const o of value.ops as Op[]) {
-      if (o.op === "put" && isObj(o.d) && typeof o.d.updated_at === "string") {
-        const cur = rget(o.c, o.k);
-        if (isObj(cur) && typeof cur.updated_at === "string" && cur.updated_at > at) continue;
+    batchDigests(() => {
+      for (const o of value.ops as Op[]) {
+        if (o.op === "put" && isObj(o.d) && typeof o.d.updated_at === "string") {
+          const cur = rget(o.c, o.k);
+          if (isObj(cur) && typeof cur.updated_at === "string" && cur.updated_at > at) continue;
+        }
+        applyOp(o);
       }
-      applyOp(o);
-    }
+    });
     rdel(INTENT, key);
     finished.push(key);
   }
@@ -468,8 +469,6 @@ export function getLedger(runId: string): LedgerDoc {
     return { run_id: runId, entries, next: nextOf(idx.legacy, idx.rows) };
   }
   const rows = idx.rows;
-  // Hundreds of entry records: one listing of the collection, not a read each.
-  prefetchIfMany(LEDGER_C, rows.length);
   const entries: Record<string, LedgerEntry> = {};
   const base = new Map<string, string>();
   for (const row of rows) {
@@ -491,6 +490,10 @@ function ledgerHead(runId: string, next: number, shards: number): Record<string,
 /// index any entry it added. Untouched entries are not written, so two
 /// callers that changed different entries never overwrite each other.
 export function putLedger(doc: LedgerDoc): void {
+  batchDigests(() => putLedgerNow(doc));
+}
+
+function putLedgerNow(doc: LedgerDoc): void {
   const runId = doc.run_id;
   const sh = ledgerShards(runId);
   const byId = new Map<string, LedgerRow>();
@@ -596,7 +599,6 @@ export function getFindings(runId: string, reviewId: string): Finding[] {
   if (Array.isArray(sh)) return sh;
   const out: Finding[] = [];
   const rows = sh.rows.flat();
-  prefetchIfMany(FINDINGS_C, rows.length);
   for (const r of rows) {
     if (!isObj(r) || typeof r.fid !== "string") continue;
     const v = rget(FINDINGS_C, findingKey(runId, r.fid));
@@ -663,7 +665,6 @@ export function readSweepItems(runId: string, reviewId: string): { items: any[];
   if (isLegacyHead(head)) return { items: Array.isArray(head.items) ? (head.items as any[]) : [], base };
   const items: any[] = [];
   const rows = readShards(SWEEP_C, key).rows.flat();
-  prefetchIfMany(SWEEP_C, rows.length);
   for (const r of rows) {
     if (!isObj(r) || typeof r.fid !== "string") continue;
     const v = rget(SWEEP_C, sweepItemKey(runId, reviewId, r.fid));
@@ -700,6 +701,397 @@ export function changedSweepOps(runId: string, reviewId: string, items: { findin
     ops.push(...sweepItemOps(runId, reviewId, item, was === undefined));
   }
   return ops;
+}
+// ── Digests ───────────────────────────────────────────────────────────────
+// What every count, list and "who owes what" question needs of a record,
+// 64 records to a document, so a run of a thousand entries costs a few
+// dozen reads and no record, and never a listing of a collection:
+//
+//   digest/<run>:ledger:<b>             { v, rows: uid → LedgerLite }
+//   digest/<run>:findings:<review>:<b>  { v, rows: fid → FindingLite }
+//   digest/<run>:sweep:<review>:<b>     { v, rows: fid → SweepLite }
+//
+// A record's bucket is its position in its index. A digest is a CACHE of the
+// records, never the truth: a decision (an agreement, a status, a write) is
+// always made on the record itself. It is built on first read, bucket by
+// bucket, so an older run needs no migration and a call that is cut off goes
+// on where it stopped; a record that is indexed but missing from its bucket
+// is read and added. Every write to a record goes through host.ts, whose hook
+// (`noteWrite`) refreshes its row. Core may run two calls at once, so a row
+// can be left stale by a lost update: `healLedgerDigest` compares a few
+// records with their rows on every tick of the page and the watchdog.
+
+export const DIGEST = "digest";
+const DIGEST_V = 1;
+export const DIGEST_ROWS = 64;
+
+export interface FindingLite {
+  id: string;
+  ledger_id: string;
+  ledger_uid?: string;
+  role: string;
+  pane: number;
+  severity: Finding["severity"];
+  computed: boolean;
+  computed_id?: string | null;
+  /// The display id it carried before the storage migration.
+  ledger_alias?: string | null;
+}
+
+/// A sweep item without its texts: who owes which panes.
+export interface SweepLite {
+  finding_id: string;
+  ledger_id: string;
+  ledger_uid?: string;
+  role: string;
+  origin: number;
+  left: { limit: number; hits: number[] };
+  right: { limit: number; hits: number[] };
+  /// The answered panes (pane index as a string key).
+  answers: Record<string, true>;
+}
+
+function ledgerLiteOf(e: LedgerEntry): LedgerLite {
+  const p = e.pending_resolution;
+  const s = e.settled;
+  return {
+    id: e.id,
+    ...(e.uid ? { uid: e.uid } : {}),
+    ...(e.aliases?.length ? { aliases: e.aliases } : {}),
+    ...(e.provenance ? { provenance: e.provenance } : {}),
+    status: e.status,
+    role: e.role,
+    pane: e.pane,
+    severity: e.severity,
+    message: e.message,
+    fingerprint: e.fingerprint,
+    first_review: e.first_review,
+    last_review: e.last_review,
+    regressions: e.regressions,
+    updated_at: e.updated_at,
+    ...(e.originator !== undefined ? { originator: e.originator } : {}),
+    pending_resolution: p
+      ? {
+          id: p.id,
+          status: p.status,
+          proposer: p.proposer,
+          at: p.at,
+          notified: p.notified,
+          nudges: p.nudges,
+          disputed: p.disputed,
+          ...(p.dispute_ends !== undefined ? { dispute_ends: p.dispute_ends } : {}),
+          ...(p.dispute_skip !== undefined ? { dispute_skip: p.dispute_skip } : {}),
+          escalated: p.escalated,
+        }
+      : null,
+    settled: s ? { status: s.status, kind: s.kind, at: s.at } : null,
+  };
+}
+
+function findingLiteOf(f: Finding): FindingLite {
+  return {
+    id: f.id,
+    ledger_id: f.ledger_id,
+    ...(f.ledger_uid ? { ledger_uid: f.ledger_uid } : {}),
+    role: f.role,
+    pane: f.pane,
+    severity: f.severity,
+    computed: f.computed === true,
+    ...(f.computed_id ? { computed_id: f.computed_id } : {}),
+    ...(f.ledger_alias ? { ledger_alias: f.ledger_alias } : {}),
+  };
+}
+
+function sweepLiteOf(i: any): SweepLite {
+  const answers: Record<string, true> = {};
+  for (const k of Object.keys(isObj(i.answers) ? i.answers : {})) answers[k] = true;
+  return {
+    finding_id: i.finding_id,
+    ledger_id: i.ledger_id,
+    ...(i.ledger_uid ? { ledger_uid: i.ledger_uid } : {}),
+    role: i.role,
+    origin: i.origin,
+    left: i.left,
+    right: i.right,
+    answers,
+  };
+}
+
+interface Digested {
+  /// `digest` key without the bucket number.
+  base: string;
+  c: string;
+  /// Row ids in index order.
+  ids: string[];
+  key: (id: string) => string;
+  lite: (rec: any) => any;
+}
+
+/// digest base → its rows, for this dispatch. Readers never change a row.
+const memo = new Map<string, Map<string, any>>();
+/// Record writes of a multi-record write whose digest rows are written once,
+/// together, when it ends (`batchDigests`).
+let batch: Map<string, { c: string; k: string; data: unknown }> | null = null;
+
+let readOnly = false;
+
+/// Read digests without storing what had to be built: for a call that
+/// writes nothing at all (an audit, a dry run, a refusal).
+export function withoutDigestWrites<T>(fn: () => T): T {
+  const was = readOnly;
+  readOnly = true;
+  try {
+    return fn();
+  } finally {
+    readOnly = was;
+  }
+}
+
+const ledgerBase = (runId: string) => `${runId}:ledger`;
+const reviewBase = (c: string, runReview: string) => `${runReview.replace(":", `:${c}:`)}`;
+
+function ledgerDigest(runId: string): Digested {
+  return { base: ledgerBase(runId), c: LEDGER_C, ids: ledgerIndex(runId).rows.map((r) => r.uid), key: (id) => ledgerEntryKey(runId, id), lite: ledgerLiteOf };
+}
+
+function findingDigest(runId: string, reviewId: string): Digested {
+  return {
+    base: reviewBase(FINDINGS_C, findingsHeadKey(runId, reviewId)),
+    c: FINDINGS_C,
+    ids: findingRows(runId, reviewId).map((r) => r.fid),
+    key: (id) => findingKey(runId, id),
+    lite: findingLiteOf,
+  };
+}
+
+function sweepDigest(runId: string, reviewId: string): Digested {
+  const rows = readShards(SWEEP_C, sweepHeadKey(runId, reviewId)).rows.flat();
+  return {
+    base: reviewBase(SWEEP_C, sweepHeadKey(runId, reviewId)),
+    c: SWEEP_C,
+    ids: rows.filter((r) => isObj(r) && typeof r.fid === "string").map((r) => r.fid),
+    key: (id) => sweepItemKey(runId, reviewId, id),
+    lite: sweepLiteOf,
+  };
+}
+
+function bucketRows(doc: any): Record<string, any> | null {
+  return isObj(doc) && doc.v === DIGEST_V && isObj(doc.rows) ? doc.rows : null;
+}
+
+/// A digest write that is refused (a frozen run) or fails costs only speed:
+/// the rows are read from the records again.
+function putBucket(key: string, rows: Record<string, any>): void {
+  try {
+    storePut(DIGEST, key, { v: DIGEST_V, rows });
+  } catch (_e) {
+    // built again on the next read
+  }
+}
+
+function readDigest(d: Digested): Map<string, any> {
+  if (batch?.size) flushBatch();
+  const hit = scoped ? memo.get(d.base) : undefined;
+  if (hit) return hit;
+  const out = new Map<string, any>();
+  for (let b = 0; b * DIGEST_ROWS < d.ids.length; b++) {
+    const ids = d.ids.slice(b * DIGEST_ROWS, (b + 1) * DIGEST_ROWS);
+    const key = `${d.base}:${b}`;
+    const rows = bucketRows(rget(DIGEST, key)) ?? {};
+    const added: Record<string, any> = {};
+    for (const id of ids) {
+      if (!isObj(rows[id])) {
+        const rec = rget(d.c, d.key(id));
+        if (!isObj(rec)) continue; // reserved, never written
+        rows[id] = added[id] = d.lite(rec);
+      }
+      out.set(id, rows[id]);
+    }
+    if (!readOnly && Object.keys(added).length) {
+      // Another call may have written the bucket meanwhile: only add.
+      putBucket(key, { ...added, ...(bucketRows(storeGetFresh(DIGEST, key)) ?? {}) });
+    }
+  }
+  if (scoped) memo.set(d.base, out);
+  return out;
+}
+
+/// Forget a digest whose index was rewritten: the positions changed.
+function dropDigest(c: string, indexBase: string): void {
+  const base = c === LEDGER_C ? ledgerBase(indexBase) : reviewBase(c, indexBase);
+  memo.delete(base);
+  for (let b = 0; rget(DIGEST, `${base}:${b}`); b++) rdel(DIGEST, `${base}:${b}`);
+}
+
+/// The digest a record belongs to, or null (not indexed yet: the next read
+/// adds it).
+function digestOf(c: string, k: string): { d: Digested; id: string } | null {
+  // A digest nobody has read yet is not there to be refreshed (a migration
+  // writes thousands of records before the first read).
+  const there = (base: string) => memo.has(base) || rget(DIGEST, `${base}:0`) !== null;
+  const slash = k.indexOf("/");
+  const head = k.slice(0, slash);
+  const id = k.slice(slash + 1);
+  if (c === LEDGER_C) return there(ledgerBase(head)) ? { d: ledgerDigest(head), id } : null;
+  if (c === SWEEP_C && !there(reviewBase(c, head))) return null;
+  if (c === SWEEP_C) return { d: sweepDigest(head.split(":")[0], head.slice(head.indexOf(":") + 1)), id };
+  const run = rget("runs", head);
+  for (const rv of [...(isObj(run) && Array.isArray(run.review_ids) ? run.review_ids : [])].reverse()) {
+    if (!there(reviewBase(c, findingsHeadKey(head, rv)))) continue;
+    const d = findingDigest(head, rv);
+    if (d.ids.includes(id)) return { d, id };
+  }
+  return null;
+}
+
+function refreshDigests(writes: Iterable<{ c: string; k: string; data: unknown }>): void {
+  try {
+    refreshRows(writes);
+  } catch (_e) {
+    // The records are written; a digest that could not follow is healed.
+    memo.clear();
+  }
+}
+
+function refreshRows(writes: Iterable<{ c: string; k: string; data: unknown }>): void {
+  const buckets = new Map<string, Record<string, any>>();
+  for (const w of writes) {
+    const at = digestOf(w.c, w.k);
+    const pos = at ? at.d.ids.indexOf(at.id) : -1;
+    if (!at || pos < 0) continue;
+    const lite = isObj(w.data) ? at.d.lite(w.data) : null;
+    const kept = memo.get(at.d.base);
+    if (lite) kept?.set(at.id, lite);
+    else kept?.delete(at.id);
+    const key = `${at.d.base}:${Math.floor(pos / DIGEST_ROWS)}`;
+    const rows = buckets.get(key) ?? {};
+    rows[at.id] = lite;
+    buckets.set(key, rows);
+  }
+  for (const [key, rows] of buckets) {
+    const cur = bucketRows(storeGetFresh(DIGEST, key));
+    if (!cur) continue; // never read yet: built then
+    for (const [id, lite] of Object.entries(rows)) {
+      if (lite) cur[id] = lite;
+      else delete cur[id];
+    }
+    putBucket(key, cur);
+  }
+}
+
+function flushBatch(): void {
+  const writes = batch;
+  if (!writes?.size) return;
+  batch = new Map();
+  refreshDigests(writes.values());
+}
+
+/// Run a write of several records with their digest rows written once at the
+/// end (or before the next digest read inside it).
+export function batchDigests<T>(fn: () => T): T {
+  if (batch) return fn();
+  batch = new Map();
+  try {
+    return fn();
+  } finally {
+    try {
+      flushBatch();
+    } finally {
+      batch = null;
+    }
+  }
+}
+
+function noteWrite(c: string, k: string, data: unknown): void {
+  if (c !== LEDGER_C && c !== FINDINGS_C && c !== SWEEP_C) return;
+  if (!k.includes("/")) {
+    // An index head or shard: positions may have grown.
+    const [runId, second] = k.split(":");
+    memo.delete(c === LEDGER_C ? ledgerBase(runId) : `${runId}:${c}:${second}`);
+    return;
+  }
+  if (batch) batch.set(`${c}\u0001${k}`, { c, k, data });
+  else refreshDigests([{ c, k, data }]);
+}
+
+setWriteHook(noteWrite);
+
+/// Every ledger entry in creation order, without its long texts. READ-ONLY:
+/// the rows are shared for the dispatch, and may be a moment old; read the
+/// record (`getLedgerEntry`) before deciding or writing anything.
+export function ledgerLite(runId: string): LedgerLite[] {
+  const idx = ledgerIndex(runId);
+  if (idx.legacy) return idx.rows.map((r) => idx.legacy.entries[r.id]).filter(isObj).map((e) => ledgerLiteOf(e as LedgerEntry));
+  return [...readDigest(ledgerDigest(runId)).values()];
+}
+
+/// The same rows by display id.
+export function ledgerLiteMap(runId: string): Record<string, LedgerLite> {
+  return Object.fromEntries(ledgerLite(runId).map((e) => [e.id, e]));
+}
+
+/// A review's findings in the order they were recorded, without their texts.
+export function findingsLite(runId: string, reviewId: string): FindingLite[] {
+  const sh = findingShards(runId, reviewId);
+  if (Array.isArray(sh)) return sh.map(findingLiteOf);
+  return [...readDigest(findingDigest(runId, reviewId)).values()];
+}
+
+/// A review's sweep items in creation order, without their texts.
+export function sweepsLite(runId: string, reviewId: string): SweepLite[] {
+  const head = rget(SWEEP_C, sweepHeadKey(runId, reviewId));
+  if (isLegacyHead(head)) return (Array.isArray(head.items) ? head.items : []).filter(isObj).map(sweepLiteOf);
+  return [...readDigest(sweepDigest(runId, reviewId)).values()];
+}
+
+/// The full findings with these ids, one keyed read each, in the given order.
+export function findingsById(runId: string, reviewId: string, fids: string[]): Finding[] {
+  const sh = findingShards(runId, reviewId);
+  if (Array.isArray(sh)) {
+    const byId = new Map(sh.map((f) => [f.id, f]));
+    return fids.map((id) => byId.get(id)).filter((f): f is Finding => !!f);
+  }
+  return fids.map((id) => rget(FINDINGS_C, findingKey(runId, id))).filter(isObj) as Finding[];
+}
+
+/// The findings a review sweeps, from the sweep's index alone.
+export function sweepFids(runId: string, reviewId: string): string[] {
+  const head = rget(SWEEP_C, sweepHeadKey(runId, reviewId));
+  if (isLegacyHead(head)) return (Array.isArray(head.items) ? head.items : []).filter(isObj).map((i: any) => String(i.finding_id ?? ""));
+  return sweepDigest(runId, reviewId).ids;
+}
+
+/// One sweep item as it is stored.
+export function readSweepItem(runId: string, reviewId: string, fid: string): any | null {
+  const head = rget(SWEEP_C, sweepHeadKey(runId, reviewId));
+  if (isLegacyHead(head)) return (Array.isArray(head.items) ? head.items : []).find((i: any) => i?.finding_id === fid) ?? null;
+  return rget(SWEEP_C, sweepItemKey(runId, reviewId, fid));
+}
+
+/// JSON with the keys in order: core hands a document back with its keys
+/// sorted, so equal rows may differ in key order. (Without this every check
+/// rewrote its rows, and every write makes an open page ask again.)
+function canonical(v: any): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
+  if (!isObj(v)) return JSON.stringify(v ?? null);
+  return `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`;
+}
+
+/// Compare `n` random entries with their digest rows and correct any that
+/// differ (a row two concurrent calls wrote over each other).
+export function healLedgerDigest(runId: string, n = 8): number {
+  const idx = ledgerIndex(runId);
+  if (idx.legacy || !idx.rows.length) return 0;
+  const rows = readDigest(ledgerDigest(runId));
+  const stale: { c: string; k: string; data: unknown }[] = [];
+  for (let i = 0; i < Math.min(n, idx.rows.length); i++) {
+    const uid = idx.rows[Math.floor(Math.random() * idx.rows.length)].uid;
+    const k = ledgerEntryKey(runId, uid);
+    const rec = rget(LEDGER_C, k);
+    if (isObj(rec) && canonical(ledgerLiteOf(rec as LedgerEntry)) !== canonical(rows.get(uid))) stale.push({ c: LEDGER_C, k, data: rec });
+  }
+  if (stale.length) refreshDigests(stale);
+  return stale.length;
 }
 
 /// Raw head and record access for migrate.ts.

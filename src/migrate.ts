@@ -101,6 +101,7 @@ import {
   withMigrationWrites,
 } from "./legacy";
 import { fingerprint, ledgerId } from "./rules";
+import { repairLine } from "./provenance";
 import { StorageError, appendActivity, clip, docBytes, getReview, getRun, nowIso, putRun } from "./store";
 import { type Finding, type LedgerEntry, type Run, LIMITS, isLive } from "./types";
 import type { SweepItem } from "./sweep";
@@ -1063,6 +1064,12 @@ export interface MigrateOptions {
   maxMs?: number;
   /// Tests only: change what verification sees, to force a mismatch.
   verifyHook?: (problems: string[]) => string[];
+  /// The repair tool's call (repairTools.ts): `repair by session <id>`,
+  /// recorded on the marker and in the activity. Absent: the owner's page.
+  by?: string;
+  /// Sees the state this call starts from before anything is written; throws
+  /// to refuse it (a stale confirm token).
+  guard?: (state: string) => void;
 }
 
 interface Marker {
@@ -1085,6 +1092,8 @@ interface Marker {
   tally?: VerifyTally;
   /// The owner aborted it.
   aborted?: boolean;
+  /// The repair tool that last drove it (`repair by session <id>`).
+  by?: string;
   /// Parts of the full report stored at migration/<run>:report:<n>.
   report_parts?: number;
   summary?: Record<string, unknown>;
@@ -1119,14 +1128,58 @@ function currentReport(run: Run, dryRun: boolean): MigrationReport {
 /// parts has been written).
 const LIVE_STATES: readonly string[] = ["backup", "discard"];
 
-/// A dry run's full report of a legacy run (reads only).
-function dryReport(run: Run, marker: Marker | null): MigrationReport {
+/// A dry run's plan of a legacy run (reads only).
+function dryPlan(run: Run, marker: Marker | null): Plan {
   const inProgress = !!marker && IN_PROGRESS.includes(String(marker.state));
   const src = inProgress && !LIVE_STATES.includes(marker!.state) ? backupSource(run.id, marker!.stamp) : liveSource(run.id);
   const p = plan(run, true, src, inProgress ? marker!.started_at : nowIso());
   p.report.state = inProgress ? "migrating" : "legacy";
   p.report.backup = inProgress ? marker!.backup : null;
-  return p.report;
+  return p;
+}
+
+function dryReport(run: Run, marker: Marker | null): MigrationReport {
+  return dryPlan(run, marker).report;
+}
+
+/// The state a step starts from: the old documents, or where the marker is.
+function startState(oldHash: string): string {
+  return `start:${oldHash}`;
+}
+
+function markerState(m: Marker): string {
+  return `${m.stamp}:${m.old_hash}:${m.state}:${m.cursor}:${m.calls}:${m.at}`;
+}
+
+function assertAbortable(runId: string, marker: Marker | null): void {
+  if (marker?.state === "migrated") {
+    throw new Error(`run ${runId} is already migrated (verified); a finished migration cannot be aborted`);
+  }
+  if (marker?.state === "rolled_back") throw new Error(`run ${runId}'s migration was already rolled back; there is nothing to abort`);
+  if (!marker || !IN_PROGRESS.includes(String(marker.state))) throw new Error(`run ${runId} has no migration under way; there is nothing to abort`);
+}
+
+/// The state of a migration under way, for the next step's confirm token.
+export function migrationState(runId: string): string | null {
+  const m = migrationMarker(runId) as Marker | null;
+  return m && IN_PROGRESS.includes(String(m.state)) ? markerState(m) : null;
+}
+
+/// The repair tool's dry run (READS ONLY): the capped report, the progress and
+/// the state the next step would start from (null: nothing to do). With
+/// `abort`, no report: only whether the migration can be aborted, and where it
+/// stands.
+export function migratePreview(runId: string, abort: boolean): { report: MigrationReport | null; progress: MigrationProgress | null; state: string | null } {
+  const run = getRun(runId);
+  if (!run) throw new Error(`run ${runId} not found`);
+  const marker = migrationMarker(runId) as Marker | null;
+  if (abort) {
+    assertAbortable(runId, marker);
+    return { report: null, progress: progressOf(marker), state: markerState(marker!) };
+  }
+  if (!isLegacyRun(runId)) return { report: capReport(currentReport(run, true)), progress: progressOf(marker), state: null };
+  const p = dryPlan(run, marker);
+  return { report: capReport(p.report), progress: progressOf(marker), state: migrationState(runId) ?? startState(hashOld(p.old)) };
 }
 
 function answer(report: MigrationReport, done: boolean, m: Marker | null): MigrationStep {
@@ -1145,11 +1198,7 @@ export function migrateStep(runId: string, opts: MigrateOptions = {}): Migration
 
   if (opts.abort) {
     if (dryRun) throw new Error("abort cannot be a dry run");
-    if (marker?.state === "migrated") {
-      throw new Error(`run ${runId} is already migrated (verified); a finished migration cannot be aborted`);
-    }
-    if (marker?.state === "rolled_back") throw new Error(`run ${runId}'s migration was already rolled back; there is nothing to abort`);
-    if (!inProgress) throw new Error(`run ${runId} has no migration under way; there is nothing to abort`);
+    assertAbortable(runId, marker);
     return withMigrationWrites(runId, () => runSteps(run, marker!, opts));
   }
 
@@ -1168,7 +1217,7 @@ export function migrateStep(runId: string, opts: MigrateOptions = {}): Migration
 
 /// The owner's abort: RESTORE from backup, write or verify once the backup
 /// is complete; before that (no header yet) DISCARD the backup parts.
-function startAbort(runId: string, m: Marker): void {
+function startAbort(runId: string, m: Marker, by: string | undefined): void {
   if (m.state === "restore" || m.state === "discard") return; // already under way
   if (!["backup", "write", "verify"].includes(m.state)) {
     throw new Error(`run ${runId}'s migration is in state ${m.state}; there is nothing to abort`);
@@ -1182,10 +1231,10 @@ function startAbort(runId: string, m: Marker): void {
   m.total = 0;
   if (isObj(header)) {
     m.state = "restore";
-    m.error = "aborted by the owner";
+    m.error = `aborted ${by ? `(${by})` : "by the owner"}`;
   } else {
     m.state = "discard";
-    m.error = "aborted by the owner before the backup was complete; nothing but backup parts had been written";
+    m.error = `aborted ${by ? `(${by})` : "by the owner"} before the backup was complete; nothing but backup parts had been written`;
   }
 }
 
@@ -1223,9 +1272,21 @@ function runSteps(run: Run, existing: Marker | null, opts: MigrateOptions): Migr
       error: null,
     };
   }
+  opts.guard?.(existing ? markerState(existing) : startState(m.old_hash));
+  if (opts.by) m.by = opts.by;
   m.calls = (Number(m.calls) || 0) + 1;
-  if (opts.abort) startAbort(runId, m);
+  if (opts.abort) startAbort(runId, m, opts.by);
   saveMarker(runId, m);
+
+  /// A repair tool's outcome in the activity (the page logs only the finish).
+  const noteRepair = (text: string): void => {
+    if (!opts.by) return;
+    try {
+      appendActivity(runId, repairLine(opts.by, text), "info");
+    } catch (_e) {
+      // the marker, or the tool's answer, is the record
+    }
+  };
 
   // The plan, from the live store while backing up (nothing else is written
   // yet), from the backup once it is complete.
@@ -1351,7 +1412,8 @@ function runSteps(run: Run, existing: Marker | null, opts: MigrateOptions): Migr
         try {
           appendActivity(
             runId,
-            `Storage migrated to per-item records: ${p.report.after.entries} ledger entries, ${p.report.after.findings} findings, ${p.report.after.tickets} fix tickets` +
+            (m.by ? repairLine(m.by, "storage migrated") : "Storage migrated") +
+              ` to per-item records: ${p.report.after.entries} ledger entries, ${p.report.after.findings} findings, ${p.report.after.tickets} fix tickets` +
               (p.report.renames.length ? `; ${p.report.renames.length} orphan/colliding finding group(s) got new ids` : "") +
               (p.report.ambiguous.length ? `; ${p.report.ambiguous.length} link(s) quarantined for you` : ""),
             "info",
@@ -1366,6 +1428,7 @@ function runSteps(run: Run, existing: Marker | null, opts: MigrateOptions): Migr
         m.state = "rolled_back";
         m.cursor = 0;
         saveMarker(runId, m);
+        noteRepair(`the storage migration was rolled back: ${m.error ?? "no reason recorded"}`);
         return finish("rolled_back", true);
       } else if (m.state === "discard") {
         // An abort before the backup was complete: remove its parts, then the
@@ -1373,6 +1436,7 @@ function runSteps(run: Run, existing: Marker | null, opts: MigrateOptions): Migr
         p = p ?? planFor();
         const ops: StoreOp[] = backupOps(runId, m.stamp, p).map((o) => ({ op: "del" as const, c: o.c, k: o.k }));
         if (!chunk(ops, "restored")) return finish("migrating", false);
+        noteRepair("the storage migration was aborted before its backup was complete");
         rdel(MIGRATION, runId);
         const report: MigrationReport = { ...p.report, state: "legacy", backup: null, verified: null, error: m.error };
         return { report: capReport(report), done: true, progress: null };

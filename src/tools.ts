@@ -9,10 +9,11 @@
 // report through are in `sessionTools.ts`.
 // card 2.
 
+import { hostCall } from "peckboard-plugin-sdk";
 import { audit } from "./audit";
 import { migrateDryRun } from "./migrate";
 import { cancelRun, requireRun, startRun } from "./runs";
-import { runDetail, runSummary } from "./state";
+import { runBrief, runSummary } from "./state";
 import { getSessionIndex, listRuns } from "./store";
 import {
   type Run,
@@ -72,16 +73,62 @@ export function callerSessionId(context: any): string {
   return str(context?.sessionId) || str(context?.session_id);
 }
 
+/// Every session of the instance → its parent session (null for none), or
+/// null when core's list cannot be read.
+export function sessionParents(): Map<string, string | null> | null {
+  try {
+    const list = hostCall("peckboard_list_sessions_brief", {})?.sessions;
+    if (!Array.isArray(list)) return null;
+    const out = new Map<string, string | null>();
+    for (const s of list) {
+      if (typeof s?.session_id === "string") out.set(s.session_id, str(s.parent_session_id) || null);
+    }
+    return out;
+  } catch (_e) {
+    return null;
+  }
+}
+
+/// Parents followed above a caller.
+const LINEAGE_MAX = 20;
+
 /// Run control is refused to every session that belongs to a run, so a
-/// reviewer cannot start or cancel runs (PLAN.md, Sessions).
-export function refuseRunSession(context: any, action: string): void {
+/// reviewer cannot start or cancel runs (PLAN.md, Sessions). The session
+/// index is never pruned, so the sessions of earlier reviews and replaced
+/// orchestrators still count. A subagent of a run session counts too: a
+/// reviewer that has not called sbr_brief yet has no index entry, but its
+/// parent is the orchestrator. `strict` (the repair tools): also refuse when
+/// the caller or its parents cannot be told.
+export function refuseRunSession(context: any, action: string, strict = false): void {
   const sid = callerSessionId(context);
-  const entry = sid ? getSessionIndex(sid) : null;
+  if (!sid) {
+    if (strict) throw new Error(`this call names no session, so it cannot ${action}`);
+    return;
+  }
+  const entry = getSessionIndex(sid);
   if (entry) {
     throw new Error(
       `this session is the ${entry.role} of storyboarding run ${entry.run_id} and cannot ${action}; ` +
         "it reports through its own tools only",
     );
+  }
+  const parents = sessionParents();
+  if (!parents) {
+    if (strict) throw new Error(`the session list could not be read, so this session's parents are unknown and it cannot ${action}; try again`);
+    return;
+  }
+  const seen = new Set([sid]);
+  let up = parents.get(sid) ?? null;
+  while (up && !seen.has(up) && seen.size <= LINEAGE_MAX) {
+    const above = getSessionIndex(up);
+    if (above) {
+      throw new Error(
+        `this session is a subagent of the ${above.role} of storyboarding run ${above.run_id} and cannot ${action}; ` +
+          "it reports through its own tools only",
+      );
+    }
+    seen.add(up);
+    up = parents.get(up) ?? null;
   }
 }
 
@@ -91,7 +138,7 @@ function listIds(ids: string[], max = 20): string {
 }
 
 /// The run, or an error that says how to find run ids.
-function runOf(id: unknown): Run {
+export function runOf(id: unknown): Run {
   try {
     return requireRun(id);
   } catch (e) {
@@ -158,7 +205,8 @@ export function toolList(args: any, _context: any): unknown {
 export function toolGet(args: any, _context: any): unknown {
   const a = argsOf(args, ["id"]);
   runOf(a.id);
-  const d = runDetail(a.id);
+  // Only the run and its activity: never the room, the findings or the ledger.
+  const d = runBrief(a.id);
   return {
     run: d.run,
     activity: d.activity.slice(0, OUT.activity),
@@ -187,7 +235,7 @@ export function toolCancel(args: any, context: any): unknown {
 
 /// The storage migration's dry run, for the owner's own chat session.
 /// STRICTLY READ-ONLY: nothing is written (lib.ts does not log it to the
-/// Sessions feed either). The real migration is the owner's, on the page.
+/// Sessions feed either). `sbr_migrate` (repairTools.ts) or the page migrates.
 export function toolMigrateDryRun(args: any, context: any): unknown {
   refuseRunSession(context, "run a migration dry run");
   const a = argsOf(args, ["run_id", "part"]);
@@ -197,7 +245,7 @@ export function toolMigrateDryRun(args: any, context: any): unknown {
   try {
     return {
       ...migrateDryRun(id, part),
-      next: "A dry run writes nothing. The real migration is the owner's: Migrate on the run's Storyboards page.",
+      next: "A dry run writes nothing. The real migration is the owner's (Migrate on the run's Storyboards page), or sbr_migrate when the owner asks for it.",
     };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -230,7 +278,7 @@ export const RUN_TOOLS: Record<string, (args: any, context: any) => unknown> = {
   sbr_audit: toolAudit,
 };
 
-const NOT_RUN_SESSIONS =
+export const NOT_RUN_SESSIONS =
   " A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment " +
   "builder) is refused, so runs never recurse.";
 
@@ -402,7 +450,7 @@ export const RUN_TOOL_SCHEMAS = [
       "report: counts before and after, display-id collisions, orphan findings, renames and links that " +
       "would be quarantined (each list capped at 200 items; truncated counts the rest, report_parts the " +
       "parts holding the full lists). Pass part to read one part of the full lists instead. Strictly " +
-      "read-only: it writes nothing. The real migration is the owner's, on the Storyboards page." +
+      "read-only: it writes nothing. The real migration is sbr_migrate, or the owner's on the Storyboards page." +
       NOT_RUN_SESSIONS,
     input_schema: {
       type: "object",

@@ -30,22 +30,26 @@ import {
 } from "./rules";
 import {
   type Op,
+  batchDigests,
   commitWrites,
   findingByRk,
   findingOps,
   findingRows,
+  findingsLite,
+  getLedgerEntry,
   ledgerEntryPut,
+  ledgerLite,
   repairIntents,
   reservationKey,
   reserveLedgerRow,
   resolveUid,
+  saveLedgerEntry,
 } from "./records";
 import { isFrozen } from "./legacy";
 import {
   appendActivity,
   clip,
   getEnv,
-  getFindings,
   getLedger,
   getPanes,
   getReview,
@@ -53,7 +57,6 @@ import {
   listReviews,
   nowIso,
   putChange,
-  putLedger,
   putReview,
   putRun,
 } from "./store";
@@ -73,7 +76,7 @@ import {
   isLive,
 } from "./types";
 import { artistBusy } from "./writeTools";
-import { requestLedgerStatus, roomSystemPost } from "./room";
+import { requestLedgerStatus, roomSystemPost, wakeAfterPause } from "./room";
 
 // ── Ids and small helpers ───────────────────────────────────────────────────
 
@@ -314,14 +317,14 @@ export function recordFinding(
         "report the rest after this one is triaged",
     );
   }
-  const ledger = getLedger(run.id);
-  const entries = Object.values(ledger.entries);
-  const existing = matchLedger(entries, {
+  const known = matchLedger(ledgerLite(run.id), {
     role: input.role,
     pane: input.pane,
     message: input.message,
     ledger_id: input.ledger_id ?? null,
   });
+  // The digest finds the entry; its record is what is changed.
+  const existing = known ? getLedgerEntry(run.id, known.id) : null;
   if (input.ledger_id && !existing) {
     throw new Error(
       `ledger_id '${input.ledger_id}' is not in this run's ledger; leave it out and the plugin ` +
@@ -395,7 +398,6 @@ export function recordFinding(
     };
   }
   const lid = entry.id;
-  ledger.entries[lid] = entry;
 
   const finding: Finding = {
     id: newId("fd"),
@@ -437,7 +439,7 @@ export function recordFinding(
   if (kind === "new") review.tally.new = (Number(review.tally.new) || 0) + 1;
   putReview(review);
 
-  run.open_findings = openCount(Object.values(ledger.entries));
+  run.open_findings = openCount(ledgerLite(run.id));
   run.now = clip(`${input.severity} on pane ${input.pane}: ${input.message}`, LIMITS.activityLine);
   touchRun(run);
   appendActivity(
@@ -466,13 +468,15 @@ export function confirmComputed(
   if (!state || !sid || state.session_id !== sid) {
     return { confirmed, refused: refs.map((ref) => ({ ref, why: `this session is not ${review.label}'s ${role} reviewer` })) };
   }
-  const ledger = getLedger(run.id);
-  const entries = Object.values(ledger.entries);
+  const entries = ledgerLite(run.id);
+  const mine = findingsLite(run.id, review.id).filter((f) => f.computed && f.computed_id);
+  const changed: LedgerEntry[] = [];
   for (const ref of refs) {
     // A ledger id (or uid, or alias), or the engine's id of the check (what
     // the brief's geo block shows before the ledger is shown).
-    const byCheck = getFindings(run.id, review.id).find((f) => f.computed && f.computed_id === ref);
-    const e = matchLedger(entries, { role, pane: 0, message: "", ledger_id: byCheck ? (byCheck.ledger_uid ?? byCheck.ledger_id) : ref });
+    const byCheck = mine.find((f) => f.computed_id === ref);
+    const hit = matchLedger(entries, { role, pane: 0, message: "", ledger_id: byCheck ? (byCheck.ledger_uid ?? byCheck.ledger_id) : ref });
+    const e = hit ? (changed.find((c) => c.id === hit.id) ?? getLedgerEntry(run.id, hit.id)) : null;
     if (!e) {
       refused.push({ ref, why: "not in this run's ledger" });
       continue;
@@ -494,10 +498,11 @@ export function confirmComputed(
     e.originator = { role, session_id: sid, review_id: e.originator?.review_id ?? e.first_review };
     e.confirmed_by = { session_id: sid, role, review_id: review.id, at };
     e.updated_at = at;
+    changed.push(e);
     confirmed.push(e.id);
   }
   if (confirmed.length) {
-    putLedger(ledger);
+    batchDigests(() => changed.forEach((e) => saveLedgerEntry(run.id, e)));
     appendActivity(run.id, clip(`${role} confirmed computed ${confirmed.join(", ")}`, LIMITS.activityLine), "info");
   }
   return { confirmed, refused };
@@ -514,7 +519,7 @@ export function recordComputedFindings(run: Run, review: Review): Finding[] {
   if (review.status !== "running") return [];
   const out = geoForReview(run, review);
   const have = new Set(
-    getFindings(run.id, review.id)
+    findingsLite(run.id, review.id)
       .map((f) => f.computed_id)
       .filter((id): id is string => !!id),
   );
@@ -555,10 +560,9 @@ export function writeLedgerStatus(
   by: string,
   note: string,
 ): LedgerEntry {
-  const ledger = getLedger(run.id);
-  const entry = ledger.entries[id];
+  const entry = getLedgerEntry(run.id, id);
   if (!entry) {
-    const ids = Object.keys(ledger.entries);
+    const ids = ledgerLite(run.id).map((e) => e.id);
     throw new Error(
       `ledger_id '${id}' is not in run ${run.id}'s ledger; ids: ${ids.slice(0, 20).join(", ") || "none"}`,
     );
@@ -569,9 +573,8 @@ export function writeLedgerStatus(
   entry.status = status;
   entry.note = clip(note, LIMITS.note);
   entry.updated_at = nowIso();
-  ledger.entries[id] = entry;
-  putLedger(ledger);
-  run.open_findings = openCount(Object.values(ledger.entries));
+  saveLedgerEntry(run.id, entry);
+  run.open_findings = openCount(ledgerLite(run.id));
   touchRun(run);
   appendActivity(run.id, `${id} → ${status} (${by})${note ? `: ${note}` : ""}`, "info");
   return entry;
@@ -580,8 +583,7 @@ export function writeLedgerStatus(
 /// Waive a MINOR finding. Only the user may waive, and only a MINOR
 /// (PLAN.md, Closing). Not an MCP tool: the page's POST waive route.
 export function waiveLedgerEntry(run: Run, id: string, by: string, note: string): LedgerEntry {
-  const ledger = getLedger(run.id);
-  const entry = ledger.entries[id];
+  const entry = getLedgerEntry(run.id, id);
   if (!entry) throw new Error(`ledger_id '${id}' is not in run ${run.id}'s ledger`);
   if (entry.severity !== "MINOR") {
     throw new Error(
@@ -593,9 +595,8 @@ export function waiveLedgerEntry(run: Run, id: string, by: string, note: string)
   entry.waiver = { by, at: nowIso(), note: clip(note, LIMITS.note) };
   entry.note = clip(note, LIMITS.note);
   entry.updated_at = nowIso();
-  ledger.entries[id] = entry;
-  putLedger(ledger);
-  run.open_findings = openCount(Object.values(ledger.entries));
+  saveLedgerEntry(run.id, entry);
+  run.open_findings = openCount(ledgerLite(run.id));
   touchRun(run);
   appendActivity(run.id, `${id} waived by ${by}${note ? `: ${note}` : ""}`, "info");
   return entry;
@@ -699,9 +700,8 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   const roles = Object.values(review.roles);
   if (!rolesFinished(roles)) return false;
 
-  const ledger = getLedger(run.id);
-  const entries = Object.values(ledger.entries);
-  const found = getFindings(run.id, review.id).map((f) => f.ledger_id);
+  const entries = ledgerLite(run.id);
+  const found = findingsLite(run.id, review.id).map((f) => f.ledger_id);
   const done = rolesWithResult(roles);
   // Panes a finished role never gave a result (it ended its turn after its
   // report, `finishWithReport`): its word proves nothing about those.
@@ -724,17 +724,18 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
     // A change review that no longer finds an entry does NOT fix it: it
     // proposes `fixed` to the entry's originator, who alone (or the owner)
     // can agree (room.ts, requestLedgerStatus).
-    for (const id of fixed) {
-      const e = ledger.entries[id];
-      if (!e || isLedgerSettled(e.status)) continue;
-      e.last_review = review.id;
-      e.updated_at = nowIso();
-      ledger.entries[id] = e;
-    }
+    batchDigests(() => {
+      for (const id of fixed) {
+        const e = getLedgerEntry(run.id, id);
+        if (!e || isLedgerSettled(e.status)) continue;
+        e.last_review = review.id;
+        e.updated_at = nowIso();
+        saveLedgerEntry(run.id, e);
+      }
+    });
     review.tally = { fixed: fixed.length, still: still.length, new: Number(review.tally.new) || 0 };
-    putLedger(ledger);
     for (const id of fixed) {
-      const e = getLedger(run.id).entries[id];
+      const e = getLedgerEntry(run.id, id);
       if (!e || isLedgerSettled(e.status) || e.pending_resolution) continue;
       try {
         requestLedgerStatus(
@@ -756,9 +757,9 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   review.finished_at = nowIso();
   putReview(review);
 
-  const after = Object.values(getLedger(run.id).entries);
+  const after = ledgerLite(run.id);
   run.open_findings = openCount(after);
-  const findingCount = getFindings(run.id, review.id).length;
+  const findingCount = findingRows(run.id, review.id).length;
   const failed = roles.filter((r) => r.status === "failed").map((r) => r.role);
 
   appendActivity(
@@ -811,9 +812,10 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
 /// reviewer reported clear, and a ledger with nothing left to do.
 export function closeIfDone(run: Run, review: Review): boolean {
   if (review.kind !== "final" || review.status !== "done") return false;
-  const entries = Object.values(getLedger(run.id).entries);
-  const reasons = closingReasons(review, Object.values(review.roles), entries);
-  if (reasons.length) return false;
+  const roles = Object.values(review.roles);
+  if (closingReasons(review, roles, ledgerLite(run.id)).length) return false;
+  // The digest says so: the records themselves decide.
+  if (closingReasons(review, roles, Object.values(getLedger(run.id).entries)).length) return false;
   run.status = "closed";
   run.phase = "close";
   run.now = "Closed: every reviewer clear on the final review and the ledger settled";
@@ -926,7 +928,8 @@ export function submitChange(
   change.review_id = review.id;
   putChange(change);
   run.change_ids = [...(run.change_ids ?? []), change.id];
-  if (run.status === "needs-owner") {
+  const paused = run.status === "needs-owner";
+  if (paused) {
     // The owner (or a session) has acted on what paused the run.
     run.status = "reviewing";
     run.owner_reason = null;
@@ -945,6 +948,8 @@ export function submitChange(
     "info",
   );
   tell(run, changeMessage(run, review, change, joined));
+  // The run goes on: whoever owes something hears of it, once.
+  if (paused) wakeAfterPause(run, run.session_id ? [run.session_id] : []);
   return { change, review, joined, superseded: supersededId };
 }
 
@@ -1001,8 +1006,6 @@ function maybeStartFinalReview(run: Run, started: string[]): void {
   const reviews = listReviews(run);
   if (reviews.some((r) => r.status === "batching" || r.status === "running")) return;
   if (!reviews.some((r) => r.kind === "full" && r.status === "done")) return;
-  const entries = Object.values(getLedger(run.id).entries);
-  if (entries.some((e) => !isLedgerSettled(e.status))) return;
   // One final review per pair of revisions: a closed run or a final review
   // that already ran on these revisions must not start another.
   if (
@@ -1012,6 +1015,9 @@ function maybeStartFinalReview(run: Run, started: string[]): void {
   ) {
     return;
   }
+  // Last, and on the records themselves once the digest finds nothing open.
+  if (ledgerLite(run.id).some((e) => !isLedgerSettled(e.status))) return;
+  if (Object.values(getLedger(run.id).entries).some((e) => !isLedgerSettled(e.status))) return;
   const review = createReview(run, "final", allPanes(run.pane_count), [], null);
   run.status = "reviewing";
   run.phase = "review";

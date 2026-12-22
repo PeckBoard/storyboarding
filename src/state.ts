@@ -6,9 +6,17 @@
 //                            findings, ledger, changes, panes, panes_sb_rev,
 //                            counts, shot_plan, manuscript_excerpt, drawing }
 //                          (the last three are write mode's; null otherwise)
-//   GET findings?id=&review=
-//                        → { review_id, findings, counts }
+//   GET run?id=&part=    → more of one list of that answer (`runPart`)
+//   GET findings?id=&review=[&from=]
+//                        → { review_id, findings, counts, total }
 //   GET image?sha=&n=    → one base64 chunk of a stored image
+//
+// BOUNDED ANSWERS (docs/WRITER.md, Memory). GET run is polled every few
+// seconds and a run only grows, so it reads the digests (records.ts) for
+// every count and list, and records only for the page of findings it shows:
+// the newest PAGE.findings of the shown review, the first PAGE.ledger
+// entries, the first channels, each with its total. The page asks for the
+// rest with `part=`. `sbr_get` (runBrief) builds none of it.
 //
 // Reading a run also TICKS its clock (flow.ts): a batch window that closed
 // while nothing happened is acted on by the next page poll, which is what
@@ -22,17 +30,16 @@ import { isLegacyRun } from "./legacy";
 import { failedRoles, repairNeeded } from "./resume";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
-import { type Thread, threadsView } from "./threads";
+import { type Thread, getThread, threadsView } from "./threads";
+import { findingRows, findingsById, findingsLite, healLedgerDigest, ledgerLite } from "./records";
 import { roomView } from "./room";
 import { countBySeverity, countByStatus, openCount } from "./rules";
 import {
   getActivity,
   getDrawing,
   getEnv,
-  getFindings,
   getImageChunk,
   getImageMeta,
-  getLedger,
   getManuscriptDoc,
   getPanes,
   getReport,
@@ -50,7 +57,7 @@ import {
   type Change,
   type DrawingDoc,
   type Finding,
-  type LedgerEntry,
+  type LedgerLite,
   type Review,
   type Role,
   type Run,
@@ -175,7 +182,10 @@ export interface PaneView {
   findings: number;
 }
 
-export interface ReviewView extends Review {
+export interface ReviewView extends Omit<Review, "roles"> {
+  /// Per-role state. A review that is not the shown one comes without its
+  /// per-pane map (`panes: {}`): eleven roles times every pane, per review.
+  roles: Review["roles"];
   /// Seconds until the batch window closes (0 once it is running).
   seconds_left: number;
   /// Per-role state as an array in the run's role order, for the page.
@@ -183,16 +193,87 @@ export interface ReviewView extends Review {
   findings: number;
 }
 
-function reviewView(run: Run, review: Review): ReviewView {
+function reviewView(run: Run, review: Review, shown: boolean): ReviewView {
   const order = run.settings.roles.filter((r) => review.roles[r]);
+  const roles = shown ? review.roles : Object.fromEntries(Object.entries(review.roles).map(([k, r]) => [k, { ...r, panes: {} }]));
   return {
     ...review,
+    roles,
     seconds_left: review.batch_deadline
       ? Math.max(0, Math.round((review.batch_deadline - Date.now()) / 1000))
       : 0,
-    sessions: order.map((r) => review.roles[r]),
-    findings: getFindings(run.id, review.id).length,
+    sessions: order.map((r) => roles[r]),
+    findings: findingRows(run.id, review.id).length,
   };
+}
+
+/// Rows of each list one answer carries.
+export const PAGE = { findings: 150, ledger: 150, threadChars: 300_000 } as const;
+
+/// The runs an agent asks about with `sbr_get`: the run document and its
+/// activity, nothing that grows with the run.
+export function runBrief(id: unknown): { run: RunSummary; activity: ActivityLine[] } {
+  const found = requireRun(id);
+  tick(found);
+  const run = requireRun(found.id);
+  return { run: runSummary(run), activity: getActivity(run.id) };
+}
+
+/// A page of a review's findings, oldest first within the page. `from` counts
+/// from the first recorded finding.
+function findingsSlice(run: Run, reviewId: string, from: number, to: number): Finding[] {
+  return findingsById(run.id, reviewId, findingRows(run.id, reviewId).slice(Math.max(0, from), Math.max(0, to)).map((r) => r.fid));
+}
+
+function ledgerPage(run: Run, from: number): LedgerLite[] {
+  return ledgerLite(run.id)
+    .slice()
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .slice(from, from + PAGE.ledger);
+}
+
+/// Every thread, newest debates first in line for their posts: past
+/// PAGE.threadChars a thread comes without them (`posts_cut`), and the page
+/// asks for it by id.
+function threadList(run: Run): (Thread & { posts_cut?: number })[] {
+  let left: number = PAGE.threadChars;
+  const out = threadsView(run)
+    .reverse()
+    .map((t) => {
+      const size = JSON.stringify(t.posts).length;
+      if (size <= left) {
+        left -= size;
+        return t;
+      }
+      return { ...t, posts: [], posts_cut: t.posts.length };
+    });
+  return out.reverse();
+}
+
+/// `GET run?part=…`: more of one list of the run answer.
+///   ledger&from=N               { ledger, ledger_total }
+///   channels&from=N             { channels, channels_total }
+///   findings&review=R&from=N    { findings, findings_total } (N from the oldest)
+///   thread&thread=T             { thread }
+export function runPart(id: unknown, part: string, q: { from?: string; review?: string; thread?: string }): Record<string, unknown> {
+  const run = requireRun(id);
+  const from = q.from === undefined || q.from === "" ? 0 : Number(q.from);
+  if (!Number.isInteger(from) || from < 0) throw new Error("from must be a whole number of 0 or more");
+  if (part === "ledger") return { part, from, ledger: ledgerPage(run, from), ledger_total: ledgerLite(run.id).length };
+  if (part === "channels") {
+    const room = roomView(run, from);
+    return { part, from, channels: room.channels, channels_total: room.channels_total };
+  }
+  if (part === "findings") {
+    const out = reviewFindings(run.id, q.review, String(from));
+    return { part, from, review: out.review_id, findings: out.findings, findings_total: out.total };
+  }
+  if (part === "thread") {
+    const t = getThread(run.id, String(q.thread ?? ""));
+    if (!t) throw new Error(`thread ${String(q.thread ?? "")} is not a thread of run ${run.id}`);
+    return { part, thread: t };
+  }
+  throw new Error(`part must be one of ledger, channels, findings, thread; got '${part}'`);
 }
 /// The computed geometry of the revision the shown review froze, grouped by
 /// pane for the page's 2D and 3D views (PLAN.md, HTTP Routes).
@@ -251,7 +332,10 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   review: string | null;
   live_review: string | null;
   findings: Finding[];
-  ledger: LedgerEntry[];
+  /// How many the shown review has; `findings` holds the newest of them.
+  findings_total: number;
+  ledger: LedgerLite[];
+  ledger_total: number;
   changes: Change[];
   panes: PaneView[];
   panes_sb_rev: number;
@@ -279,7 +363,7 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   /// The fix desk (fixdesk.ts): every round with its tickets and proposals.
   fix_desk: ReturnType<typeof fixDeskView>;
   /// Issue threads (threads.ts): every thread with its posts and proposals.
-  threads: Thread[];
+  threads: (Thread & { posts_cut?: number })[];
   /// The run chat room (room.ts `roomView`).
   room: Record<string, unknown>;
   /// The character look timeline (looks.ts): committed revision, the
@@ -295,20 +379,25 @@ export function runDetail(id: unknown, reviewId?: unknown): {
   tick(found);
   const run = requireRun(found.id);
 
-  const reviews = listReviews(run).map((r) => reviewView(run, r));
-  const live = reviews.find((r) => r.status === "batching" || r.status === "running");
-  const wanted = typeof reviewId === "string" ? reviewId.trim() : "";
-  const picked = wanted ? reviews.find((r) => r.id === wanted) : undefined;
-  if (wanted && !picked) throw new Error(`review ${wanted} is not a review of run ${run.id}`);
-  const shown = picked ?? live ?? (reviews.length ? reviews[reviews.length - 1] : null);
-  const findings = shown ? getFindings(run.id, shown.id) : [];
-  const ledger = Object.values(getLedger(run.id).entries).sort((a, b) => a.id.localeCompare(b.id));
+  // Another call may have left a digest row behind the entry it digests.
+  healLedgerDigest(run.id);
 
+  const all = listReviews(run);
+  const live = all.find((r) => r.status === "batching" || r.status === "running");
+  const wanted = typeof reviewId === "string" ? reviewId.trim() : "";
+  const picked = wanted ? all.find((r) => r.id === wanted) : undefined;
+  if (wanted && !picked) throw new Error(`review ${wanted} is not a review of run ${run.id}`);
+  const shown = picked ?? live ?? (all.length ? all[all.length - 1] : null);
+  const reviews = all.map((r) => reviewView(run, r, r.id === shown?.id));
+  const every = shown ? findingsLite(run.id, shown.id) : [];
+  const total = shown ? findingRows(run.id, shown.id).length : 0;
+  const findings = shown ? findingsSlice(run, shown.id, total - PAGE.findings, total) : [];
+  const ledger = ledgerLite(run.id);
   // The panes the page draws are the ones the shown review froze, so what is
   // on screen is what was reviewed.
   const sbRev = shown && shown.sb_rev > 0 ? shown.sb_rev : run.sb_rev;
   const perPane = new Map<number, number>();
-  for (const f of findings) perPane.set(f.pane, (perPane.get(f.pane) ?? 0) + 1);
+  for (const f of every) perPane.set(f.pane, (perPane.get(f.pane) ?? 0) + 1);
   const panes: PaneView[] = getPanes(run.id, sbRev).map((p) => ({
     index: p.index,
     label: p.label,
@@ -357,7 +446,9 @@ export function runDetail(id: unknown, reviewId?: unknown): {
     review: shown?.id ?? null,
     live_review: live?.id ?? null,
     findings,
-    ledger,
+    findings_total: total,
+    ledger: ledgerPage(run, 0),
+    ledger_total: ledger.length,
     changes: listChanges(run),
     panes,
     panes_sb_rev: sbRev,
@@ -368,13 +459,13 @@ export function runDetail(id: unknown, reviewId?: unknown): {
     counts: {
       open_findings: openCount(ledger),
       ledger: countByStatus(ledger),
-      severity: countBySeverity(findings),
+      severity: countBySeverity(every),
       findings_by_review: Object.fromEntries(reviews.map((r) => [r.id, r.findings])),
     },
     shot_plan: shotPlan,
     manuscript_excerpt: write ? (getManuscriptDoc(run.id)?.excerpt ?? null) : null,
     fix_desk: fixDeskView(run),
-    threads: threadsView(run),
+    threads: threadList(run),
     // The run chat room (room.ts): channels with headers and the owner's unread.
     room: roomView(run),
     drawing: drawingDoc
@@ -443,16 +534,23 @@ export function envDetail(
 export function reviewFindings(
   id: unknown,
   reviewId: unknown,
-): { review_id: string; findings: Finding[]; counts: ReturnType<typeof countBySeverity> } {
+  from?: string,
+): { review_id: string; findings: Finding[]; counts: ReturnType<typeof countBySeverity>; total: number; from: number } {
   const run = requireRun(id);
   const wanted = typeof reviewId === "string" ? reviewId.trim() : "";
   if (!wanted) throw new Error("review is required");
   const review = getReview(run.id, wanted);
   if (!review) throw new Error(`review ${wanted} is not a review of run ${run.id}`);
-  const findings = getFindings(run.id, review.id);
-  return { review_id: review.id, findings, counts: countBySeverity(findings) };
+  const start = from === undefined || from === "" ? 0 : Number(from);
+  if (!Number.isInteger(start) || start < 0) throw new Error("from must be a whole number of 0 or more");
+  return {
+    review_id: review.id,
+    findings: findingsSlice(run, review.id, start, start + PAGE.findings),
+    counts: countBySeverity(findingsLite(run.id, review.id)),
+    total: findingRows(run.id, review.id).length,
+    from: start,
+  };
 }
-
 /// One base64 chunk of a stored image, for the page's `<img src="data:…">`
 /// (the bridge carries text only, so the page joins the chunks itself).
 export function imageChunk(sha: unknown, n: unknown): {

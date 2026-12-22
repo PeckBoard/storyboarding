@@ -22,6 +22,7 @@ import { fixView, ticketFor } from "./fixes.js";
 import { looksView } from "./looks.js";
 import { threadsView } from "./threads.js";
 import { roomView } from "./room.js";
+import { createParts } from "./parts.js";
 import { createSessionsView } from "./sessions.js";
 import { isResumable, resumeDialog } from "./resume.js";
 import { LEGACY_TIP, migrateDialog } from "./migrate.js";
@@ -72,8 +73,11 @@ export function createRunView(actions) {
     fix: false, // the pane's "Proposed fix" view (fix desk) is open
     fixSide: "after", // before / after in that view
   };
-  let data = null;
+  let data = null; // the run answer, its lists completed by `parts`
   let ctx = null;
+  // The pages of the answer's long lists: the run answer carries the first
+  // one of each, `parts` keeps the ones loaded since (parts.js).
+  const parts = createParts({ load: (q) => (actions.onPart ? actions.onPart(q) : Promise.reject(new Error("not available"))), changed: () => data && render() });
   let lastKey = "";
   let seen = null; // finding ids already shown (null before the first answer)
   let fresh = new Set();
@@ -321,6 +325,8 @@ export function createRunView(actions) {
       write,
       shots,
       artist: { total: shots.length, drawn, drawing, latest, model: d.run.artist_model || "", session_id: d.run.artist_session_id || null, rev: d.run.shot_plan_rev || 0 },
+      ledgerLeft: parts.left("ledger"),
+      moreLedger: () => parts.more("ledger"),
       excerpt: typeof d.manuscript_excerpt === "string" ? d.manuscript_excerpt : "",
       now: Date.now(),
     };
@@ -700,11 +706,16 @@ export function createRunView(actions) {
   function stageRoom() {
     const room = (data && data.room) || { channels: [], unread: 0, pending: 0 };
     const chans = room.channels || [];
-    if (!ui.roomCh || !chans.some((c) => c.id === ui.roomCh)) {
+    // A channel opened from elsewhere may be further down than what is loaded.
+    const further = ui.roomCh && (room.channels_total || 0) > chans.length && !chans.some((c) => c.id === ui.roomCh);
+    if (!ui.roomCh || (!further && !chans.some((c) => c.id === ui.roomCh))) {
       const first = chans.find((c) => c.header && c.header.pending_resolution) || chans.find((c) => c.unread) || chans[0];
       ui.roomCh = first ? first.id : "general";
     }
-    const cur = chans.find((c) => c.id === ui.roomCh) || null;
+    const listed = chans.find((c) => c.id === ui.roomCh) || (further ? { id: ui.roomCh, kind: "finding", count: -1, unread: 0, header: null } : null);
+    // The list carries short headers; the whole one comes with the posts.
+    const known = roomCache.get(ui.roomCh);
+    const cur = listed && { ...listed, header: known && known.header ? known.header : listed.header && listed.header.message !== undefined ? listed.header : null, loading: listed.id !== "general" };
     viewT.textContent = "Room" + (room.pending ? ` · ${room.pending} pending` : "") + (room.unread ? ` · ${room.unread} unread` : "");
     const cached = roomCache.get(ui.roomCh);
     const fresh = cached && cur && cached.count === cur.count;
@@ -714,7 +725,7 @@ export function createRunView(actions) {
       actions
         .onRoomLoad(ch)
         .then((res) => {
-          roomCache.set(ch, { count: cur.count, posts: (res && res.posts) || [] });
+          roomCache.set(ch, { count: cur.count, posts: (res && res.posts) || [], header: (res && res.header) || null });
         })
         .catch(() => roomCache.set(ch, { count: cur.count, posts: [] }))
         .finally(() => {
@@ -732,6 +743,9 @@ export function createRunView(actions) {
         info: ctx.info,
         labelOf,
         sel: ui.roomCh,
+        current: cur,
+        more: parts.left("channels"),
+        onMore: () => parts.more("channels"),
         posts: fresh || cached ? cached.posts : null,
         onSelect: (ch) => {
           ui.roomCh = ch;
@@ -750,7 +764,7 @@ export function createRunView(actions) {
     const waiting = list.filter((t) => t.status === "owner").length;
     viewT.textContent = "Threads" + (waiting ? ` · ${waiting} for you` : "");
     const labelOf = (i) => (ctx.byIdx.get(i) && ctx.byIdx.get(i).label) || (ctx.shots[i] && ctx.shots[i].row.id) || `pane ${i + 1}`;
-    viewEl.append(threadsView(list, { info: ctx.info, labelOf, onDecide: (tid, pid) => actions.onThreadDecide(tid, pid) }));
+    viewEl.append(threadsView(list, { info: ctx.info, labelOf, onPosts: (tid) => parts.thread(tid), onDecide: (tid, pid) => actions.onThreadDecide(tid, pid) }));
   }
   // ── looks (both modes) ──────────────────────────────────────────────────────────
   /// The character look timeline; a state opens its pane (or, before the
@@ -1469,6 +1483,7 @@ export function createRunView(actions) {
 
   function render() {
     if (!data || !data.run) return;
+    data = parts.merge(data);
     ctx = buildCtx(data);
     if (ui.cur === null || !ctx.byIdx.has(ui.cur)) ui.cur = ctx.panes.length ? ctx.panes[0].index : null;
     const roles = (ctx.run.settings && ctx.run.settings.roles) || [];
@@ -1497,11 +1512,11 @@ export function createRunView(actions) {
       fresh = seen && sameReview ? new Set([...ids].filter((x) => !seen.has(x))) : new Set();
       seen = ids;
       if (data && data.review !== d.review) ui.adjust = null;
-      data = d;
+      data = parts.update(d);
       api.live = isLive(d.run) || (d.reviews || []).some(reviewLive);
       if (key === lastKey && !fresh.size) return;
       lastKey = key;
-      ctx = buildCtx(d);
+      ctx = buildCtx(data);
       // A write run that has no panes yet opens on its Shot plan (once).
       if (ctx.write && !ui.planShown) {
         ui.planShown = true;

@@ -258,6 +258,7 @@ function lensOrchestrator(ctx) {
             "ledger",
           )
         : muted("No findings yet."),
+      ctx.ledgerLeft ? h("button", { class: "btn ghost more", type: "button", testid: "sb-ledger-more", onclick: () => ctx.moreLedger() }, `Load more (${ctx.ledgerLeft} left)`) : null,
       h("p", { class: "note", text: "Only you can waive, and only a MINOR finding." }),
     ),
   );

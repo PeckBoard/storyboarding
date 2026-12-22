@@ -359,17 +359,19 @@ describe("failure: nothing but the originator's agree (or the owner) resolves", 
 });
 
 describe("valid: agreement, the owner, mediation, rationale memory, unread", () => {
-  it("the originator agrees → resolved, with the rationale and evidence stored; the proposer is told", () => {
+  it("the originator agrees → resolved, with the rationale and evidence stored; nobody is woken for it", () => {
     const s = fixture();
     const pid = frProposes(s);
+    const sent = s.host.sent.length;
     const r = ok("sbr_room_post", { channel: ID, kind: "agree", proposal: pid, text: "Agreed: the red is the warning light." }, CH);
     expect(r.applied).toBe(true);
+    expect(r.woken).toEqual([]);
     expect(entry(s.runId)).toMatchObject({
       status: "resolved-by-evidence",
       pending_resolution: null,
       settled: { kind: "agree", by_role: "character", by_session: CH.sessionId, rationale: "Agreed: the red is the warning light.", evidence: { pane_sha: getPanes(s.runId, 1)[9].image } },
     });
-    expect(sentTo(s.host, FR).pop()).toContain("the originator agreed");
+    expect(s.host.sent.length).toBe(sent);
     expect(channelPosts(s.runId, ID).pop()).toMatchObject({ kind: "agree", proposal_id: pid, author_session: CH.sessionId });
   });
 
@@ -382,7 +384,8 @@ describe("valid: agreement, the owner, mediation, rationale memory, unread", () 
     expect(entry(s.runId)).toMatchObject({ status: "fixed", pending_resolution: null, settled: { kind: "owner", rationale: "I repainted the jacket myself" } });
     const last = channelPosts(s.runId, ID).pop()!;
     expect(last).toMatchObject({ kind: "decision", author_role: "owner", proposal_id: pid, proposed_status: "fixed" });
-    expect(sentTo(s.host, CH).pop()).toContain("the owner decided SB-F010");
+    // Settled: nobody owes anything, so nobody is woken.
+    expect(sentTo(s.host, CH).some((m) => m.includes("the owner decided"))).toBe(false);
   });
 
   it("the orchestrator's mediation note is posted and wakes who it mentions", () => {
@@ -427,11 +430,12 @@ describe("valid: agreement, the owner, mediation, rationale memory, unread", () 
     expect(ch.unread).toBe(1);
     expect(ch.header).toMatchObject({ ledger_id: ID, role: "character", pane: 9, severity: "MAJOR", status: "open", originator: { role: "character" }, pending_resolution: { id: "PR-1" } });
     expect(room.pending).toBe(1);
-    expect(room.members.find((m: any) => m.session_id === CH.sessionId).unread).toBe(1);
+    const unread = () => ok("sbr_room_read", {}, CH).channels.find((c: any) => c.channel === ID).unread;
+    expect(unread()).toBe(1);
     // The originator reads it: its unread is 0, the owner's is not.
     ok("sbr_room_read", { channel: ID }, CH);
     room = page("/run", `id=${s.runId}`).room;
-    expect(room.members.find((m: any) => m.session_id === CH.sessionId).unread).toBe(0);
+    expect(unread()).toBe(0);
     expect(room.unread).toBe(1);
     // The owner posts a note (wakes the originator) and reads the channel.
     const before = sentTo(s.host, CH).length;
@@ -440,7 +444,7 @@ describe("valid: agreement, the owner, mediation, rationale memory, unread", () 
     expect(post("/room/read", { id: s.runId, channel: ID }).status).toBe(200);
     room = page("/run", `id=${s.runId}`).room;
     expect(room.channels.find((c: any) => c.id === ID).unread).toBe(0);
-    expect(room.members.find((m: any) => m.session_id === CH.sessionId).unread).toBe(1);
+    expect(unread()).toBeGreaterThan(0);
     const got = page("/room", `id=${s.runId}&channel=${ID}`);
     expect(got.posts.map((p: any) => p.kind)).toEqual(["proposal", "note"]);
     expect(got.posts[0].fingerprint).toMatchObject({ sb_rev: 1, env_rev: 0 });

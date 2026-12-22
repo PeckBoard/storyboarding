@@ -25,6 +25,8 @@ import {
 } from "./prompt";
 import { allPanes } from "./rules";
 import { failRun, resumeFromPause, workDir } from "./runs";
+import { findingsById, findingsLite, ledgerLiteMap } from "./records";
+import { wakeAfterPause } from "./room";
 import { ingest, registerPanes, runOfSession } from "./sessionTools";
 import { isRestage } from "./fixdesk";
 import { markThreadApplied } from "./threads";
@@ -34,8 +36,6 @@ import {
   getDrawing,
   getEnv,
   getManuscriptDoc,
-  getFindings,
-  getLedger,
   getPanes,
   getSessionIndex,
   getShotPlan,
@@ -608,7 +608,7 @@ export function toolPaneDrawn(args: any, context: any): unknown {
     doc.redraw.done[paneId] = taken;
     clearSessionIdle(sid);
     // A hand-in is the artist working again: a pause on it is over.
-    resumeFromPause(run, sid);
+    if (resumeFromPause(run, sid)) wakeAfterPause(run, [sid]);
     const left = artistPending(doc);
     appendActivity(run.id, `Artist redrew ${paneId}`, "info");
     if (left.length) {
@@ -643,7 +643,7 @@ export function toolPaneDrawn(args: any, context: any): unknown {
   clearSessionIdle(sid);
   // A hand-in is the artist working again: a pause on it (silent turns, a
   // usage limit) is over, and the run goes back to drawing.
-  resumeFromPause(run, sid);
+  if (resumeFromPause(run, sid)) wakeAfterPause(run, [sid]);
   const drawn = plan.filter((p) => doc.drawn[p.id]).length;
   run.drawn = drawn;
   const nextIndex = plan.findIndex((p) => !doc.drawn[p.id]);
@@ -707,8 +707,8 @@ export interface Restage {
 /// message, the finding has the evidence and the fix.
 export function latestFinding(run: Run, ledgerId: string): Finding | null {
   for (const r of [...listReviews(run)].reverse()) {
-    const items = getFindings(run.id, r.id).filter((f) => f.ledger_id === ledgerId);
-    if (items.length) return items[items.length - 1];
+    const items = findingsLite(run.id, r.id).filter((f) => f.ledger_id === ledgerId);
+    if (items.length) return findingsById(run.id, r.id, [items[items.length - 1].id])[0] ?? null;
   }
   return null;
 }
@@ -768,7 +768,7 @@ export function redrawLedger(
     throw new Error(`ledger_ids has ${ledgerIds.length} entries, over the limit of ${LIMITS.findings}`);
   }
   const oldPlan = currentShotPlan(run);
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   const current = getPanes(run.id, run.sb_rev);
   const ids: string[] = [];
   const lines: string[] = [];
@@ -891,8 +891,8 @@ export function redrawLedger(
 /// orchestrator step. Returns the entries sent, or null.
 export function autoRedrawRestage(run: Run, review: Review): string[] | null {
   if (runMode(run) !== "write" || !run.artist_session_id) return null;
-  const ledger = getLedger(run.id).entries;
-  const ids = [...new Set(getFindings(run.id, review.id).map((f) => f.ledger_id))].filter((id) => {
+  const ledger = ledgerLiteMap(run.id);
+  const ids = [...new Set(findingsLite(run.id, review.id).map((f) => f.ledger_id))].filter((id) => {
     const e = ledger[id];
     return !!e && e.status === "open" && !e.pending_resolution && (isRestage(e.message) || isRestage(latestFinding(run, id)?.message ?? ""));
   });

@@ -17,6 +17,7 @@ import { ENV_TOOL_SCHEMAS } from "../src/envTools";
 import { PAGE_PATH, UI_ROUTES } from "../src/http";
 import { SESSION_TOOL_SCHEMAS } from "../src/sessionTools";
 import { RUN_TOOL_SCHEMAS } from "../src/tools";
+import { REPAIR_TOOL_SCHEMAS } from "../src/repairTools";
 import { WRITE_TOOL_SCHEMAS } from "../src/writeTools";
 import { FIXDESK_TOOL_SCHEMAS } from "../src/fixdesk";
 import { SWEEP_TOOL_SCHEMAS } from "../src/sweep";
@@ -38,6 +39,7 @@ function codeTools(): {
 }[] {
   return [
     ...RUN_TOOL_SCHEMAS,
+    ...REPAIR_TOOL_SCHEMAS,
     ...SESSION_TOOL_SCHEMAS,
     ...ENV_TOOL_SCHEMAS,
     ...WRITE_TOOL_SCHEMAS,
@@ -112,7 +114,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.8.6");
+    expect(manifest.version).toBe("1.9.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -191,6 +193,10 @@ describe("manifest.json", () => {
       "sbr_cancel",
       "sbr_migrate_dry_run",
       "sbr_audit",
+      "sbr_repair_check",
+      "sbr_migrate",
+      "sbr_restore_origin",
+      "sbr_resume",
       "sbr_set_panes",
       "sbr_phase",
       "sbr_submit_change",

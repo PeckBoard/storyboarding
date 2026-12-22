@@ -297,6 +297,9 @@ function runActions() {
     // The run chat room (room.ts): one channel's history, the owner's read
     // mark, note and direct decision on a finding.
     onRoomLoad: (channel) => api("GET", P + "/room?id=" + encodeURIComponent(id) + "&channel=" + encodeURIComponent(channel)),
+    // More of one list of the run answer (state.ts, `runPart`): findings,
+    // ledger entries, room channels, or one long thread's posts.
+    onPart: (q) => api("GET", P + "/run?id=" + encodeURIComponent(id) + Object.entries(q).map(([k, v]) => "&" + k + "=" + encodeURIComponent(v)).join("")),
     onRoomRead: async (channel) => {
       await api("POST", P + "/room/read", { id, channel });
       throttle.trigger();

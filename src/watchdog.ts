@@ -41,7 +41,14 @@ import { isFrozen } from "./legacy";
 import { fixDeskBusy, fixDeskEnded, maybeAutoFixDesk } from "./fixdesk";
 import { owedText, sweepsOwed } from "./sweep";
 import { threadsBusy, threadsEnded } from "./threads";
-import { roomBusy, roomEnded } from "./room";
+import { roomBusy, roomEnded, wakeAfterPause } from "./room";
+import { healLedgerDigest } from "./records";
+
+/// The session the run waited for works again: the run goes on, and every
+/// session that owes something hears of it once.
+function unpause(run: Run, sid: string): void {
+  if (resumeFromPause(run, sid)) wakeAfterPause(run, [sid]);
+}
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -112,6 +119,7 @@ export function onAgentEnded(payload: any): Record<string, unknown> {
     return { ok: true, paused: "storage", reason: fresh.owner_reason ?? null };
   }
 
+  healLedgerDigest(fresh.id);
   // A participant of an issue thread that owed a post: nudge once, then drop.
   threadsEnded(fresh, sid);
   // An originator that owed a pending resolution an answer: nudge, then the owner.
@@ -133,7 +141,7 @@ function orchestratorEnded(run: Run, sid: string, payload: any): Record<string, 
   const last = Number(run.seq_at_last_end) || 0;
   const reviews = listReviews(run);
 
-  if (seq !== last) resumeFromPause(run, sid);
+  if (seq !== last) unpause(run, sid);
   const limit = limitReason(payload);
   if (limit) {
     run.seq_at_last_end = seq;
@@ -253,7 +261,7 @@ function reviewerEnded(
   const progressed = seq !== (Number(role.seq_at_last_end) || 0);
   role.seq_at_last_end = seq;
   const how = howEnded(payload);
-  if (progressed) resumeFromPause(run, sid);
+  if (progressed) unpause(run, sid);
   const limit = limitReason(payload);
   if (limit) {
     // Nudging a limited session only crashes it again: no nudge, no idle
@@ -289,6 +297,14 @@ function reviewerEnded(
     }
     finishReviewIfDone(run, review);
     return { ok: true, finished: role.status, unchecked: missing };
+  }
+  if (!isLive(run)) {
+    // The run waits for the owner: an unfinished role is neither counted nor
+    // failed for it. It is told to go on when the run does.
+    role.activity = "Waiting: the run is paused for the owner";
+    putReview(review);
+    holdMessage(sid, roleNudgeMessage(review, roleId, { panes: paneLabelsOf(run, review, panesWithoutResult(review, role)), reported: role.reports >= 1, sweeps: owedSweeps.length ? owedText(owedSweeps) : undefined, progressed: true }));
+    return { ok: true, paused: true };
   }
   const missingPanes = paneLabelsOf(run, review, panesWithoutResult(review, role));
   const missing = {
@@ -332,6 +348,15 @@ function reviewerEnded(
     how,
     role.briefed_at || missing.sweeps ? { ...missing, progressed: false } : undefined,
   );
+}
+
+/// Send through the guard while the run is paused: it is held (wake.ts).
+function holdMessage(sid: string, text: string): void {
+  try {
+    orchestrateSend(sid, text);
+  } catch (_e) {
+    // nothing was sent, and nothing had to be
+  }
 }
 
 function paneLabelsOf(run: Run, review: Review, indexes: number[]): string[] {
@@ -381,7 +406,7 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
   if (!entry) return { ok: true };
   const seq = Number(entry.progress_seq) || 0;
   const progressed = seq !== (Number(entry.seq_at_last_end) || 0);
-  if (progressed) resumeFromPause(run, sid);
+  if (progressed) unpause(run, sid);
   const limit = limitReason(payload);
   if (limit) {
     putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
@@ -393,6 +418,8 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
     if (roleId === "findings_reviewer") maybeAutoFixDesk(getRun(run.id) ?? run);
     return { ok: true, progress: true };
   }
+  // A helper of a paused run is not silent: there is nothing for it to do.
+  if (!isLive(run)) return { ok: true, paused: true };
   const idle = (Number(entry.idle_ends) || 0) + 1;
   putSessionIndex(sid, { ...entry, idle_ends: idle });
   const how = howEnded(payload);
@@ -462,7 +489,7 @@ function artistEnded(run: Run, sid: string, payload: any): Record<string, unknow
   const pending = artistPending(doc);
   const seq = Number(entry.progress_seq) || 0;
   const progressed = seq !== (Number(entry.seq_at_last_end) || 0);
-  if (progressed) resumeFromPause(run, sid);
+  if (progressed) unpause(run, sid);
   const limit = limitReason(payload);
   if (limit && pending.length) {
     putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
@@ -491,9 +518,11 @@ function artistEnded(run: Run, sid: string, payload: any): Record<string, unknow
     }
     return { ok: true, progress: progressed, idle: !pending.length };
   }
-  if (run.status === "needs-owner" && run.owner_pause?.session_id === sid) {
-    // Paused on this artist: the owner is looking; nudging would only pile up.
+  if (!isLive(run)) {
+    // The run waits for the owner (maybe on this artist): nudging would only
+    // pile up. What it still owes reaches it when the run goes on.
     putSessionIndex(sid, { ...entry, seq_at_last_end: seq });
+    if (run.owner_pause?.session_id !== sid) holdMessage(sid, artistNudgeMessage(run, pending[0]));
     return { ok: true, paused: true };
   }
   const idle = (Number(entry.idle_ends) || 0) + 1;

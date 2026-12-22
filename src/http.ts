@@ -7,7 +7,7 @@
 
 import { htmlResponse, jsonResponse, errMsg } from "./verdict";
 import { PAGE, PAGE_CSP } from "./page";
-import { envDetail, imageChunk, pageState, reviewFindings, runDetail, runSummary } from "./state";
+import { envDetail, imageChunk, pageState, reviewFindings, runDetail, runPart, runSummary } from "./state";
 import { cancelRun, startRun } from "./runs";
 import { adjustPaneBoxes, recordUserChange, waiveFinding } from "./userActions";
 import { folderFiles, scopeFolder } from "./files";
@@ -78,14 +78,19 @@ function userOf(payload: any): string {
 const ROUTES: Record<string, Handler> = {
   [`GET ${API}/state`]: (_body, _query, payload) => pageState(scopeFolder(payload)),
   // `review=` switches the whole run screen to an earlier review.
-  [`GET ${API}/run`]: (_body, query) => runDetail(queryParam(query, "id") ?? "", queryParam(query, "review")),
+  // `part=` answers more of one of its lists (state.ts, `runPart`).
+  [`GET ${API}/run`]: (_body, query) => {
+    const id = queryParam(query, "id") ?? "";
+    const part = queryParam(query, "part");
+    if (!part) return runDetail(id, queryParam(query, "review"));
+    return runPart(id, part, { from: queryParam(query, "from"), review: queryParam(query, "review"), thread: queryParam(query, "thread") });
+  },
   // The New run form's file pickers: the folder's files, listed live when the
   // page has that folder's scope, else the index kept from the last listing.
   [`GET ${API}/files`]: (_body, query, payload) => folderFiles(queryParam(query, "folder") ?? "", payload),
-  // One review's findings: the run page carries the live review's inline, this
-  // fills in an earlier one the owner opens.
+  // One review's findings, a page at a time (`from=`).
   [`GET ${API}/findings`]: (_body, query) =>
-    reviewFindings(queryParam(query, "id") ?? "", queryParam(query, "review") ?? ""),
+    reviewFindings(queryParam(query, "id") ?? "", queryParam(query, "review") ?? "", queryParam(query, "from")),
   // One revision of the environment model and its computed checks. The run
   // answer carries the revision under review; this opens an earlier one.
   [`GET ${API}/env`]: (_body, query) =>

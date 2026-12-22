@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.8.6",
+  "version": "1.9.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -217,7 +217,7 @@
     },
     {
       "name": "sbr_migrate_dry_run",
-      "description": "Dry-run the storage migration of a run still in the old (pre-1.8.0) storage layout and read its report: counts before and after, display-id collisions, orphan findings, renames and links that would be quarantined (each list capped at 200 items; truncated counts the rest, report_parts the parts holding the full lists). Pass part to read one part of the full lists instead. Strictly read-only: it writes nothing. The real migration is the owner's, on the Storyboards page. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
+      "description": "Dry-run the storage migration of a run still in the old (pre-1.8.0) storage layout and read its report: counts before and after, display-id collisions, orphan findings, renames and links that would be quarantined (each list capped at 200 items; truncated counts the rest, report_parts the parts holding the full lists). Pass part to read one part of the full lists instead. Strictly read-only: it writes nothing. The real migration is sbr_migrate, or the owner's on the Storyboards page. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -266,6 +266,129 @@
           "review_id": {
             "type": "string",
             "description": "Optional: the review for the role section (default the run's active review)."
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_repair_check",
+      "description": "List what is wrong with a storyboarding run in plain words, each with the tool that fixes it: old storage layout or an unfinished or rolled-back migration, half-done writes, issue sweeps whose origin finding is missing or bound to the wrong entry, failed roles, why the run is paused, failed or cancelled, the round cap, and sessions that are gone. Without run_id: one short line per run. Strictly read-only. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse. So is a subagent of one.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Optional: one run, in full. Default: every run, one line each."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_migrate",
+      "description": "Migrate a run from the old storage layout, as Migrate on the Storyboards page does: backup, write, verify, and roll back on a mismatch. Each applying call does one bounded step and answers done, progress and a NEW confirm token; call again with that token until done is true. abort: true rolls a migration under way back the same way. Use it only when the owner asks. It takes two calls: the dry run (the default) writes nothing and answers exactly what would change plus a confirm token; to apply, call again with the same arguments, dry_run: false and that token. A token that no longer matches the run is refused: run the dry run again. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse. So is a subagent of one.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Run id from sbr_list."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Default true: report only, write nothing. false applies, and needs confirm."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The confirm token of the dry run (or, for sbr_migrate, of the last step)."
+          },
+          "abort": {
+            "type": "boolean",
+            "description": "Roll back the migration under way instead (default false)."
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_restore_origin",
+      "description": "Restore a reviewer's finding that was never saved although the issue sweep it opened was, as Restore finding on the Storyboards page does: the finding comes back word for word from the sweep, with a ledger entry of its own, backed up, verified, and rolled back on a mismatch. sbr_repair_check names the finding ids. Use it only when the owner asks. It takes two calls: the dry run (the default) writes nothing and answers exactly what would change plus a confirm token; to apply, call again with the same arguments, dry_run: false and that token. A token that no longer matches the run is refused: run the dry run again. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse. So is a subagent of one.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Run id from sbr_list."
+          },
+          "finding_id": {
+            "type": "string",
+            "description": "The missing finding's id (fd…)."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Default true: report only, write nothing. false applies, and needs confirm."
+          },
+          "box": {
+            "type": "array",
+            "description": "Optional: the finding's rectangle on its pane, [x, y, w, h] in 0–1. Only if known from the reviewer's own call; never invent one.",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Optional: the reviewer's evidence, word for word (max 1200 characters)."
+          },
+          "source": {
+            "type": "string",
+            "description": "Optional: where the box and evidence were found, e.g. a session and its events (max 400 characters)."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The confirm token of the dry run (or, for sbr_migrate, of the last step)."
+          }
+        },
+        "required": [
+          "run_id",
+          "finding_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_resume",
+      "description": "Resume a needs-owner, failed or cancelled run, or a reviewing run with a failed role, as Resume run on the Storyboards page does: each unfinished session is sent only what it still owes. Refused until the run is migrated and every repair is made. No finding changes status and the round cap is not raised. Use it only when the owner asks. It takes two calls: the dry run (the default) writes nothing and answers exactly what would change plus a confirm token; to apply, call again with the same arguments, dry_run: false and that token. A token that no longer matches the run is refused: run the dry run again. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse. So is a subagent of one.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "Run id from sbr_list."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "Default true: report only, write nothing. false applies, and needs confirm."
+          },
+          "note": {
+            "type": "string",
+            "description": "Optional: a note for the orchestrator, sent word for word as this session's, not the owner's (max 2000 characters)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional: start a fresh orchestrator on this model id."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The confirm token of the dry run (or, for sbr_migrate, of the last step)."
           }
         },
         "required": [

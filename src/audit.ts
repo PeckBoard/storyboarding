@@ -17,7 +17,7 @@
 // Every list is capped; `cut` says what was left out. The answer stays under
 // AUDIT_MAX_BYTES.
 
-import { findingKey, findingRows, getFindings, isObj, ledgerEntryKey, ledgerRows, readSweepItems, rget, type LedgerRow } from "./records";
+import { findingKey, findingRows, findingsById, findingsLite, isObj, ledgerEntryKey, ledgerRows, readSweepItem, rget, sweepFids, sweepsLite, withoutDigestWrites, type LedgerRow } from "./records";
 import { BACKUP, readBackupDoc } from "./migrate";
 import { isLegacyRun, migrationMarker } from "./legacy";
 import { allOwed } from "./sweep";
@@ -235,6 +235,16 @@ function sweepView(reviewId: string, item: any): Record<string, unknown> {
   };
 }
 
+/// A review's sweeps from its digest, which an audit reads but never stores.
+function sweepRows(runId: string, rv: string): ReturnType<typeof sweepsLite> {
+  return withoutDigestWrites(() => sweepsLite(runId, rv));
+}
+
+/// The stored sweep items of the findings `want` names.
+function sweepsOf(runId: string, rv: string, want: (fid: string) => boolean): any[] {
+  return sweepFids(runId, rv).filter(want).map((id) => readSweepItem(runId, rv, id)).filter(isObj);
+}
+
 function channelView(runId: string, key: string | null, counts: Record<string, number> | null, readDoc: (k: string) => any): Record<string, unknown> | null {
   if (!key) return null;
   const doc = readDoc(`${runId}:${key}`);
@@ -269,12 +279,13 @@ function findingsOf(run: Run, uid: string | null, labels: string[]): { list: Loc
   const out: Located[] = [];
   let total = 0;
   for (const rv of run.review_ids ?? []) {
-    for (const f of getFindings(run.id, rv)) {
-      const u = uidOf(f);
+    // The digest finds them; nothing is stored by an audit.
+    for (const f of withoutDigestWrites(() => findingsLite(run.id, rv))) {
+      const u = f.ledger_uid || null;
       const hit = (uid && u === uid) || (!u && labels.includes(f.ledger_id)) || (f.ledger_alias && labels.includes(f.ledger_alias));
       if (!hit) continue;
       total++;
-      if (out.length < AUDIT_CAPS.findings) out.push({ review_id: rv, f });
+      if (out.length < AUDIT_CAPS.findings) out.push(...findingsById(run.id, rv, [f.id]).map((full) => ({ review_id: rv, f: full })));
     }
   }
   return { list: out, total };
@@ -324,7 +335,7 @@ function roleView(run: Run, reviewId: string | null, role: string | null): Recor
   const total = states.filter((s) => s !== "n/a").length;
   const done = states.filter((s) => s === "clear" || s === "finding").length;
   const owed: { finding_id: string; ledger_id: string; panes: number[] }[] = [];
-  for (const item of readSweepItems(run.id, reviewId).items) {
+  for (const item of sweepRows(run.id, reviewId)) {
     if (item?.role !== role) continue;
     const panes = allOwed(item);
     if (panes.length) owed.push({ finding_id: item.finding_id, ledger_id: item.ledger_id, panes: panes.slice(0, AUDIT_CAPS.answers) });
@@ -369,7 +380,8 @@ function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
 }
 
-/// `backup: false` leaves the migration's backup documents unread, for a
+/// `backup: false` leaves the migration's backup documents and the role's
+/// section (every sweep of its review) unread, for a
 /// caller that only wants the verdict of a recorded finding (it comes from the
 /// current records alone): the backup is many large parts.
 export function audit(a: AuditArgs, opts: { backup?: boolean } = {}): Record<string, unknown> {
@@ -406,7 +418,7 @@ export function audit(a: AuditArgs, opts: { backup?: boolean } = {}): Record<str
     const one = locateFinding(run, fid);
     if (one) located = [one];
     else {
-      missing = sweepsNaming(reviews, fid, (rv) => readSweepItems(runId, rv).items);
+      missing = sweepsNaming(reviews, fid, (rv) => sweepsOf(runId, rv, (id) => id === fid));
       const Bm = backupView(runId);
       if (Bm.present) missingBackup = sweepsNaming(reviews, fid, (rv) => {
         const sw = Bm.read("sweep", `${runId}:${rv}`);
@@ -460,8 +472,7 @@ export function audit(a: AuditArgs, opts: { backup?: boolean } = {}): Record<str
   let sweepTotal = 0;
   const reviewSet = new Set([...located.map((x) => x.review_id), ...missing.map((m) => m.review_id)]);
   for (const rv of reviewSet) {
-    for (const item of readSweepItems(runId, rv).items) {
-      if (!fidSet.has(item?.finding_id)) continue;
+    for (const item of sweepsOf(runId, rv, (id) => fidSet.has(id))) {
       sweepTotal++;
       if (sweeps.length < AUDIT_CAPS.sweeps) sweeps.push(located.length ? sweepView(rv, item) : { ...sweepView(rv, item), ...originOf(item) });
     }
@@ -582,7 +593,7 @@ export function audit(a: AuditArgs, opts: { backup?: boolean } = {}): Record<str
   // Role.
   const missingRole = (missing[0] ?? missingBackup[0])?.item?.role ?? null;
   const roleName = str(a.role) || located[0]?.f.role || missingRole || (anchor.uid ? (L.entry(anchor.uid)?.role ?? null) : null);
-  const role = roleView(run, reviewId, roleName);
+  const role = opts.backup === false ? null : roleView(run, reviewId, roleName);
 
   const out: Record<string, unknown> = { run_id: runId, current, backup, mapping, role, cut };
   return fitAnswer(out);

@@ -88,6 +88,8 @@ function restore(body: Record<string, unknown>, extra?: Record<string, unknown>)
 
 /// Every document but the backups.
 function withoutBackups(host: any): string {
+  // A digest is a cache of the records (records.ts), rolled back or not.
+  host = { docs: Object.fromEntries(Object.entries(host.docs).filter(([k]) => !k.startsWith("digest/"))) };
   return JSON.stringify(
     Object.keys(host.docs)
       .filter((k) => !k.startsWith("backup/") || !k.includes("/restore-"))
@@ -124,7 +126,7 @@ describe("the dangling-sweep shape", () => {
     const applied = restore({ id: s.runId, finding_id: FID, dry_run: false, box: BOX });
     expect(applied.status).toBe(200);
     const key = `sweep/${s.runId}:${s.reviewId}/${FID}`;
-    s.docs[key] = { ...s.docs[key], ledger_id: "SB-F307", ledger_uid: s.framingUid };
+    rput("sweep", key.slice("sweep/".length), { ...s.docs[key], ledger_id: "SB-F307", ledger_uid: s.framingUid });
     const r1 = s.docs[`reviews/${s.runId}:${s.reviewId}`];
     r1.roles.anatomy.status = "failed";
     const r = postResume(s.runId);
@@ -344,7 +346,7 @@ describe("GET run repair_needed", () => {
     const s = dangling();
     expect(restore({ id: s.runId, finding_id: FID, dry_run: false, box: BOX }).status).toBe(200);
     const key = `sweep/${s.runId}:${s.reviewId}/${FID}`;
-    s.docs[key] = { ...s.docs[key], ledger_id: "SB-F307", ledger_uid: s.framingUid };
+    rput("sweep", key.slice("sweep/".length), { ...s.docs[key], ledger_id: "SB-F307", ledger_uid: s.framingUid });
     const r = get("/run", `id=${s.runId}`);
     expect(r.json.repair_needed).toEqual([expect.objectContaining({ kind: "mis_bound", finding_id: FID, role: "anatomy", pane: 99, owed: [97] })]);
   });

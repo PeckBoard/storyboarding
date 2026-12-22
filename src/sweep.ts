@@ -20,7 +20,7 @@
 //   sweep/<run>:<review>/<finding_id>  one SweepItem
 
 import { type FindingInput, recordFinding } from "./flow";
-import { type Op, changedSweepOps, commitWrites, readSweepItems, resolveUid } from "./records";
+import { type Op, type SweepLite, changedSweepOps, commitWrites, readSweepItem, readSweepItems, resolveUid, sweepsLite } from "./records";
 import { afterReviewerCall, reviewerContext } from "./sessionTools";
 import { clip, getPanes, nowIso } from "./store";
 import {
@@ -85,6 +85,16 @@ export function getSweeps(runId: string, reviewId: string): SweepDoc {
   return doc;
 }
 
+/// One sweep of the review (or none yet), in the shape `getSweeps` answers:
+/// a call works on one sweep, and the rest are only counted (`sweepsLite`).
+function oneSweep(runId: string, reviewId: string, fid: string | null): SweepDoc {
+  const item = fid ? readSweepItem(runId, reviewId, fid) : null;
+  const doc: SweepDoc = { run_id: runId, review_id: reviewId, items: item ? [item as SweepItem] : [] };
+  const base = new Map<string, string>(item ? [[item.finding_id, JSON.stringify(item)]] : []);
+  Object.defineProperty(doc, SWEEP_BASE, { value: base, enumerable: false });
+  return doc;
+}
+
 /// The writes for every item that changed since `getSweeps` read it.
 function sweepOps(doc: SweepDoc): Op[] {
   const base: Map<string, string> = (doc as any)[SWEEP_BASE] ?? new Map();
@@ -112,7 +122,7 @@ export function newSides(origin: number, paneCount: number): { left: SweepSide; 
 }
 
 /// The panes the sweep still owes, nearest first per side: left side, then right.
-export function owedPanes(item: Pick<SweepItem, "origin" | "left" | "right" | "answers">): {
+export function owedPanes(item: Pick<SweepLite, "origin" | "left" | "right"> & { answers: Record<string, unknown> }): {
   left: number[];
   right: number[];
 } {
@@ -123,7 +133,7 @@ export function owedPanes(item: Pick<SweepItem, "origin" | "left" | "right" | "a
   return { left, right };
 }
 
-export function allOwed(item: Pick<SweepItem, "origin" | "left" | "right" | "answers">): number[] {
+export function allOwed(item: Pick<SweepLite, "origin" | "left" | "right"> & { answers: Record<string, unknown> }): number[] {
   const o = owedPanes(item);
   return [...o.left, ...o.right].sort((a, b) => a - b);
 }
@@ -181,11 +191,15 @@ export function startSweep(run: Run, review: Review, finding: Finding): SweepIte
 /// finding and its sweep are stored together or not at all.
 export function planSweep(run: Run, review: Review, finding: Finding): { item: SweepItem; ops: Op[]; doc: SweepDoc } | null {
   if (finding.role === "cold_read" || finding.computed || finding.sweep_of) return null;
-  const doc = getSweeps(run.id, review.id);
-  const same = doc.items.find(
+  const all = sweepsLite(run.id, review.id);
+  const same = all.find(
     (i) => (finding.ledger_uid && i.ledger_uid ? i.ledger_uid === finding.ledger_uid : i.ledger_id === finding.ledger_id) && i.role === finding.role,
   );
-  if (same) return { item: same, ops: [], doc };
+  if (same) {
+    const doc = oneSweep(run.id, review.id, same.finding_id);
+    return { item: doc.items[0], ops: [], doc };
+  }
+  const doc = oneSweep(run.id, review.id, null);
   const item: SweepItem = {
     finding_id: finding.id,
     ledger_id: finding.ledger_id,
@@ -200,15 +214,15 @@ export function planSweep(run: Run, review: Review, finding: Finding): { item: S
     created_at: nowIso(),
   };
   doc.items.push(item);
-  syncSweepOwed(review, doc);
+  syncSweepOwed(review, [...all, item]);
   return { item, ops: sweepOps(doc), doc };
 }
 /// Keep every role's `sweep_owed` (the panes it still owes) in step with the
 /// sweep doc. A role with panes owed is not finished (`settleRole`), so it
 /// holds its review open. The caller writes the review.
-export function syncSweepOwed(review: Review, doc: SweepDoc): void {
+export function syncSweepOwed(review: Review, items: (SweepLite | SweepItem)[]): void {
   for (const role of Object.values(review.roles)) {
-    role.sweep_owed = doc.items
+    role.sweep_owed = items
       .filter((i) => i.role === role.role)
       .reduce((n, i) => n + allOwed(i).length, 0);
   }
@@ -216,8 +230,8 @@ export function syncSweepOwed(review: Review, doc: SweepDoc): void {
 
 /// The sweeps a role still owes panes on, for `sbr_report`'s refusal.
 export function sweepsOwed(run: Run, review: Review, role: string): { finding_id: string; ledger_id: string; panes: number[] }[] {
-  return getSweeps(run.id, review.id)
-    .items.filter((i) => i.role === role)
+  return sweepsLite(run.id, review.id)
+    .filter((i) => i.role === role)
     .map((i) => ({ finding_id: i.finding_id, ledger_id: i.ledger_id, panes: allOwed(i) }))
     .filter((o) => o.panes.length > 0);
 }
@@ -254,10 +268,14 @@ export function toolSweep(args: any, context: any): unknown {
   }
   if (role.role === "cold_read") throw new Error("the cold reader does not sweep");
   const wanted = reqString(a, "finding_id", 80);
-  const doc = getSweeps(run.id, review.id);
-  const item = doc.items.find((i) => i.finding_id === wanted || i.ledger_id === wanted || i.ledger_uid === wanted);
+  const all = sweepsLite(run.id, review.id);
+  const hit = all.find((i) => i.finding_id === wanted || i.ledger_id === wanted || i.ledger_uid === wanted);
+  const doc = oneSweep(run.id, review.id, hit?.finding_id ?? null);
+  const item = doc.items[0];
+  // Every sweep of the review, this one as it now is.
+  const now = () => all.map((i) => (i.finding_id === item.finding_id ? item : i)) as SweepLite[];
   if (!item) {
-    const mine = doc.items.filter((i) => i.role === role.role).map((i) => i.finding_id);
+    const mine = all.filter((i) => i.role === role.role).map((i) => i.finding_id);
     throw new Error(
       `finding '${wanted}' has no sweep in ${review.label}; your sweeps: ${mine.join(", ") || "none"}`,
     );
@@ -296,7 +314,7 @@ export function toolSweep(args: any, context: any): unknown {
     const f = recordFinding(run, review, input, (rec) => {
       folded = true;
       applyAnswer(item, pane, true, paneCount, { note, linked: rec.ledger_id, at: nowIso() });
-      syncSweepOwed(review, doc);
+      syncSweepOwed(review, now());
       return sweepOps(doc);
     });
     linked = f.ledger_id;
@@ -309,7 +327,7 @@ export function toolSweep(args: any, context: any): unknown {
     applyAnswer(item, pane, a.same, paneCount, { note, linked, at: nowIso() });
     putSweeps(doc);
   }
-  syncSweepOwed(review, doc);
+  syncSweepOwed(review, now());
   afterReviewerCall(run, review, role);
   const left = owedPanes(item);
   const owed = allOwed(item);

@@ -5,7 +5,8 @@
 // reachable as a tool (PLAN.md, Closing).
 
 import { submitChange, tick, waiveLedgerEntry } from "./flow";
-import { getLedger, appendActivity, clip, getPanes, listReviews, nowIso, putPanes, putRun, requireRun } from "./store";
+import { ledgerLite } from "./records";
+import { appendActivity, clip, getPanes, listReviews, nowIso, putPanes, putRun, requireRun } from "./store";
 import { openCount } from "./rules";
 import { recordOwnerWaiver } from "./room";
 import { type Pane, LIMITS } from "./types";
@@ -54,7 +55,7 @@ export function waiveFinding(body: unknown, by: string): Record<string, unknown>
   const fresh = requireRun(after.id);
   return {
     entry,
-    open_findings: openCount(Object.values(getLedger(fresh.id).entries)),
+    open_findings: openCount(ledgerLite(fresh.id)),
     run: { id: fresh.id, status: fresh.status, phase: fresh.phase },
   };
 }

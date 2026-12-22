@@ -1,5 +1,6 @@
 // Restore a missing origin finding (docs/WRITER.md, Restoring a Missing
-// Origin). OWNER ONLY: a page route (`POST restore-origin`), never a tool.
+// Origin). The owner's page route (`POST restore-origin`), and the repair tool
+// `sbr_restore_origin` (repairTools.ts), never a session of a run.
 //
 // The shape it repairs: a reviewer's finding whose write failed (the record
 // and its ledger entry were never stored) while the issue sweep it opened WAS
@@ -51,7 +52,8 @@ import {
   pendingIntents,
   readShards,
   repairIntents,
-  readSweepItems,
+  readSweepItem,
+  sweepFids,
   resolveUid,
   rget,
   rput,
@@ -61,6 +63,7 @@ import {
 } from "./records";
 import { sweepBindingProblems } from "./resume";
 import { evidenceOf } from "./room";
+import { isRepairBy } from "./provenance";
 import { fingerprint, ledgerId } from "./rules";
 import { allOwed, type SweepItem } from "./sweep";
 import { clip, getReview, nowIso, requireRun } from "./store";
@@ -108,9 +111,10 @@ function str(v: unknown): string {
 function originsOf(run: Run, fid: string): Origin[] {
   const out: Origin[] = [];
   for (const rv of run.review_ids ?? []) {
-    for (const item of readSweepItems(run.id, rv).items) {
-      if (isObj(item) && item.finding_id === fid) out.push({ review_id: rv, item: item as SweepItem });
-    }
+    // The index says whether this review sweeps it; the record is read by key.
+    if (!sweepFids(run.id, rv).includes(fid)) continue;
+    const item = readSweepItem(run.id, rv, fid);
+    if (isObj(item)) out.push({ review_id: rv, item: item as SweepItem });
   }
   return out;
 }
@@ -141,6 +145,16 @@ function touchedDocs(ops: Op[]): { c: string; k: string }[] {
     } else add(o.c, o.k);
   }
   return out;
+}
+
+function restoredText(by: string): string {
+  return isRepairBy(by) ? `Restored (${by})` : "Restored by the owner";
+}
+
+/// What a confirm token of the restore is bound to (repairTools.ts): the ids
+/// it would give and every document it would touch, as they are now.
+function planState(p: Planned): string {
+  return JSON.stringify([p.uid, p.display_id, p.touched.map((d) => [d.c, d.k, rget(d.c, d.k)])]);
 }
 
 function plan(run: Run, fid: string, origins: Origin[], box: Finding["box"], evidence: string, source: string, by: string, now: string): Planned {
@@ -223,7 +237,7 @@ function plan(run: Run, fid: string, origins: Origin[], box: Finding["box"], evi
     regressions: 0,
     waiver: null,
     note: clip(
-      `Restored by the owner from the sweep item of finding ${fid}` +
+      `${restoredText(by)} from the sweep item of finding ${fid}` +
         (source ? ` (${source})` : "") +
         `: its write failed, so it was never saved under ${label || "its id"}` +
         (label ? `, which is ${ownerText}` : "") +
@@ -257,7 +271,7 @@ function plan(run: Run, fid: string, origins: Origin[], box: Finding["box"], evi
   const counts = isObj(roomIdx) && isObj(roomIdx.counts) ? (roomIdx.counts as Record<string, number>) : {};
   if (!(Number(counts[uid]) > 0) && rget("room", `${run.id}:${uid}`) === null) {
     note = clip(
-      `Restored by the owner from the sweep item of finding ${fid}` + (source ? ` (${source})` : "") +
+      `${restoredText(by)} from the sweep item of finding ${fid}` + (source ? ` (${source})` : "") +
         `: ${role} pane ${pane}, ${severity}. It was allocated ${label || "an id"} but never saved; ${display_id} is its own entry.`,
       600,
     );
@@ -434,7 +448,7 @@ function verify(p: Planned, before: Before): string[] {
   }
   out.push(...boundProblems(runId, p.fid, p.review_id));
   for (const o of p.origins) {
-    const cur = readSweepItems(runId, o.review_id).items.find((i: any) => i?.finding_id === p.fid);
+    const cur = readSweepItem(runId, o.review_id, p.fid);
     if (!cur) {
       out.push(`the sweep item in ${o.review_id} is gone`);
       continue;
@@ -490,8 +504,9 @@ function answerOf(p: Planned, dryRun: boolean): Record<string, unknown> {
 }
 
 /// `POST restore-origin {id, finding_id, dry_run?, box?, evidence?, source?}`
-/// (owner only; http.ts). `dry_run` defaults to true.
-export function restoreOriginRoute(body: any, by: string): Record<string, unknown> {
+/// (owner only; http.ts). `dry_run` defaults to true. `onPlan` sees the state
+/// the plan was made from, before any of its writes.
+export function restoreOriginRoute(body: any, by: string, onPlan?: (state: string) => void): Record<string, unknown> {
   const a = argsOf(body ?? {}, ["id", "finding_id", "dry_run", "box", "evidence", "source"]);
   const run = requireRun(a.id);
   if (isLegacyRun(run.id)) throw new Error(LEGACY_MESSAGE);
@@ -536,6 +551,7 @@ export function restoreOriginRoute(body: any, by: string): Record<string, unknow
 
   const now = nowIso();
   const p = plan(run, fid, origins, box, evidence, source, by, now);
+  onPlan?.(planState(p));
   if (dryRun) return { ...answerOf(p, true), writes: 0, backup: `${BACKUP}/${run.id}/${stampOf(now)} (on apply)` };
 
   const stamp = stampOf(now);

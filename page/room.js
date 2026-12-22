@@ -55,7 +55,10 @@ function when(at) {
 
 /// `room` is `GET run`'s; `posts` the selected channel's (null while loading);
 /// `sel` the selected channel id; callbacks post to the owner's routes.
-export function roomView(room, { info, labelOf, sel, posts, onSelect, onPost, onDecide, drafts }) {
+/// `current` is the selected channel with its whole header (null while that
+/// loads); without it the list's own row is used. `more` channels are not
+/// loaded yet: `onMore` asks for the next page.
+export function roomView(room, { info, labelOf, sel, posts, current, more, onMore, onSelect, onPost, onDecide, drafts }) {
   const chans = (room && room.channels) || [];
   const list = h(
     "nav",
@@ -81,12 +84,14 @@ export function roomView(room, { info, labelOf, sel, posts, onSelect, onPost, on
       return b;
     }),
   );
-  const cur = chans.find((c) => c.id === sel) || null;
+  if (more) list.append(h("button", { class: "btn ghost more", type: "button", testid: "sb-room-more", onclick: () => onMore() }, `Load more (${more} left)`));
+  const cur = current || chans.find((c) => c.id === sel) || null;
   const pane = h("section", { class: "rmpane", testid: "sb-room-pane", "data-channel": sel || "" });
   if (!cur) {
     pane.append(h("p", { class: "rmnote", text: "No channel." }));
   } else {
     if (cur.header) pane.append(header(cur.header, { info, labelOf, posts }));
+    else if (cur.loading) pane.append(h("div", { class: "rmhead" }, h("b", { class: "rmid", text: cur.id })));
     else pane.append(h("div", { class: "rmhead" }, h("b", { class: "rmid", text: "# general" }), h("span", { class: "rmsub", text: "Run-wide notes, questions and summaries. The orchestrator mediates here; it never decides." })));
     pane.append(history(posts, { info }));
     pane.append(ownerActions(cur, { onPost, onDecide, drafts: drafts || {} }));
@@ -295,6 +300,7 @@ function ownerActions(cur, { onPost, onDecide, drafts }) {
 
 export const ROOM_CSS = `
 .rmbadge.tab{position:static;margin-left:5px;min-width:16px;height:16px;font-size:10px;vertical-align:1px}
+.btn.more{align-self:center;margin:8px auto;flex:0 0 auto}
 .room{display:grid;grid-template-columns:minmax(150px,210px) minmax(0,1fr);gap:0;height:100%;width:100%;min-width:0;min-height:0;align-self:stretch;box-sizing:border-box}
 .rmlist{display:flex;flex-direction:column;gap:2px;padding:8px;overflow:auto;border-right:1px solid var(--bd);min-height:0}
 .rmch{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;padding:7px 28px 7px 9px;border-radius:8px;border:1px solid transparent;background:none;color:var(--t1);cursor:pointer;font:inherit;min-width:0}

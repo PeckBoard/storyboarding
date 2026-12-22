@@ -4,7 +4,7 @@
 
 import {
   type Finding,
-  type LedgerEntry,
+  type LedgerLite,
   type LedgerStatus,
   type ReviewKind,
   type RoleState,
@@ -120,7 +120,7 @@ export function ledgerId(n: number): string {
 
 export interface ReconcileInput {
   /// The run's ledger entries.
-  entries: LedgerEntry[];
+  entries: LedgerLite[];
   /// Ledger ids the finished review's findings named.
   found: string[];
   /// Pane indexes the review covered.
@@ -160,7 +160,7 @@ export function reconcile(input: ReconcileInput): { fixed: string[]; still: stri
 /// The entry a reference names: its display id first (the entry the ledger
 /// holds under that id), then its permanent uid, then an old display id it
 /// keeps as an alias (records.ts, migrate.ts).
-export function findEntryRef(entries: LedgerEntry[], ref: string): LedgerEntry | null {
+export function findEntryRef<T extends LedgerLite>(entries: T[], ref: string): T | null {
   const want = String(ref ?? "").trim();
   if (!want) return null;
   return (
@@ -175,10 +175,10 @@ export function findEntryRef(entries: LedgerEntry[], ref: string): LedgerEntry |
 /// Is this finding `new` or `still`, and which ledger entry does it belong to?
 /// A reviewer may name the entry itself (the brief shows it the ledger after
 /// its first report); otherwise the fingerprint matches it.
-export function matchLedger(
-  entries: LedgerEntry[],
+export function matchLedger<T extends LedgerLite>(
+  entries: T[],
   want: { role: string; pane: number; message: string; ledger_id?: string | null },
-): LedgerEntry | null {
+): T | null {
   const wanted = String(want.ledger_id ?? "").trim();
   if (wanted) return findEntryRef(entries ?? [], wanted);
   const fp = fingerprint(want.role, want.pane, want.message);
@@ -190,7 +190,7 @@ export function matchLedger(
 const SEVERITY_RANK: Record<string, number> = { BLOCKER: 3, MAJOR: 2, MINOR: 1 };
 
 /// The worst severity among the entries that still need work, or null.
-export function worstOpen(entries: LedgerEntry[]): Severity | null {
+export function worstOpen(entries: LedgerLite[]): Severity | null {
   let worst: Severity | null = null;
   for (const e of entries ?? []) {
     if (isLedgerSettled(e.status)) continue;
@@ -200,7 +200,7 @@ export function worstOpen(entries: LedgerEntry[]): Severity | null {
 }
 
 /// A blocker or a major is still open: what the round cap counts.
-export function hasOpenBlockerOrMajor(entries: LedgerEntry[]): boolean {
+export function hasOpenBlockerOrMajor(entries: LedgerLite[]): boolean {
   const worst = worstOpen(entries);
   return worst === "BLOCKER" || worst === "MAJOR";
 }
@@ -227,7 +227,7 @@ export function rolesWithResult(roles: RoleState[]): string[] {
 export function closingReasons(
   review: { kind: ReviewKind; status: string } | null,
   roles: RoleState[],
-  entries: LedgerEntry[],
+  entries: LedgerLite[],
 ): string[] {
   const reasons: string[] = [];
   if (!review || review.kind !== "final") reasons.push("no final review has run on the latest revisions");
@@ -266,7 +266,7 @@ export function closingReasons(
 /// than `roundCap` change reviews have left a blocker or a major open, or the
 /// same ledger entry has regressed twice.
 export function ownerPauseReason(
-  entries: LedgerEntry[],
+  entries: LedgerLite[],
   changeReviewsDone: number,
   roundCap: number,
 ): string | null {
@@ -300,11 +300,11 @@ export function sceneOf(label: string): string {
 // ── Counting ────────────────────────────────────────────────────────────────
 
 /// Open ledger entries (not fixed, resolved by evidence or waived).
-export function openCount(entries: LedgerEntry[]): number {
+export function openCount(entries: LedgerLite[]): number {
   return (entries ?? []).filter((e) => !isLedgerSettled(e.status)).length;
 }
 
-export function countByStatus(entries: LedgerEntry[]): Record<LedgerStatus, number> {
+export function countByStatus(entries: LedgerLite[]): Record<LedgerStatus, number> {
   const out = {
     open: 0,
     fixed: 0,

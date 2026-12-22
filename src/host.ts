@@ -16,6 +16,7 @@ import { hostCall } from "peckboard-plugin-sdk";
 // plugin keeps every document under 250,000 bytes (store.ts, DOC_BUDGET_BYTES).
 
 /// A check every store write passes first (legacy.ts installs it: a run in
+/// A check every store write passes first (legacy.ts installs it: a run in
 /// the old storage layout is never written until the owner migrates it).
 /// It throws to refuse the write.
 export type WriteGuard = (op: "put" | "delete", collection: string, key: string, data: unknown) => void;
@@ -25,23 +26,36 @@ export function setWriteGuard(guard: WriteGuard | null): void {
   writeGuard = guard;
 }
 
+/// Told after every store write that went through (records.ts installs it to
+/// keep the digests in step with their records). `data` is null for a delete.
+export type WriteHook = (collection: string, key: string, data: unknown) => void;
+let writeHook: WriteHook | null = null;
+
+export function setWriteHook(hook: WriteHook | null): void {
+  writeHook = hook;
+}
+
 // ── The per-call read cache ─────────────────────────────────────────────────
 // One hook dispatch (a tool call, a page route, a lifecycle hook) may read
-// the same document many times, and the host's store reads cost ~5–30 ms
-// each against a 15 s plugin call deadline: the READ COUNT is what times a
-// call out. Inside a dispatch (lib.ts opens the scope through records.ts)
-// every document is read from the host at most once; writes go through to
-// the cache. A collection read in full (`storeList`, `prefetchCollection`)
-// answers every later `storeGet` in it, so a view over hundreds of records
-// costs one host call instead of one per record. Values are kept as JSON and
-// parsed per read, so a caller that mutates what it read never changes what
-// the next reader sees. Outside a dispatch (tests that call modules
-// directly) nothing is cached.
+// the same document many times, and a store read costs a host call. Inside a
+// dispatch (lib.ts opens the scope through records.ts) a document is read
+// from the host once; writes go through to the cache. Values are kept as
+// JSON and parsed per read, so a caller that mutates what it read never
+// changes what the next reader sees. Outside a dispatch nothing is cached.
+//
+// The cache is BOUNDED (READ_CACHE_CHARS): the component has 128 MiB for
+// everything, and a run's records are not. Past the bound a document is
+// simply read again. A LISTING is never cached at all: `store_list` answers
+// every run's documents of a collection with their values, and keeping two
+// copies of the room collection is what ran 1.8.6 out of memory. List only
+// collections that stay small (runs, session_index, intent, library); read
+// anything that grows with a run by key, through an index or a digest.
+
+/// Characters of JSON the cache may hold (at most two bytes each).
+export const READ_CACHE_CHARS = 6_000_000;
 
 let docCache: Map<string, string | null> | null = null;
-let listCache: Map<string, string> | null = null;
-/// Collections whose every document is in `docCache` (absent = not stored).
-let fullyListed: Set<string> | null = null;
+let cached = 0;
 
 function ck(collection: string, key: string): string {
   return `${collection}\u0001${key}`;
@@ -49,27 +63,32 @@ function ck(collection: string, key: string): string {
 
 export function beginReadCache(): void {
   docCache = new Map();
-  listCache = new Map();
-  fullyListed = new Set();
+  cached = 0;
 }
 
 export function endReadCache(): void {
   docCache = null;
-  listCache = null;
-  fullyListed = null;
+  cached = 0;
 }
 
-function cacheWrite(collection: string, key: string, json: string | null): void {
+function cachePut(collection: string, key: string, json: string | null): void {
   if (!docCache) return;
-  docCache.set(ck(collection, key), json);
-  listCache?.delete(collection);
+  const k = ck(collection, key);
+  cached -= docCache.get(k)?.length ?? 0;
+  const size = json?.length ?? 0;
+  if (cached + size > READ_CACHE_CHARS) {
+    docCache.delete(k);
+    return;
+  }
+  docCache.set(k, json);
+  cached += size;
 }
 
 function cacheForget(collection: string, key: string): void {
   if (!docCache) return;
-  docCache.delete(ck(collection, key));
-  listCache?.delete(collection);
-  fullyListed?.delete(collection);
+  const k = ck(collection, key);
+  cached -= docCache.get(k)?.length ?? 0;
+  docCache.delete(k);
 }
 
 export function storePut(collection: string, key: string, data: unknown): void {
@@ -80,46 +99,33 @@ export function storePut(collection: string, key: string, data: unknown): void {
     cacheForget(collection, key);
     throw e;
   }
-  cacheWrite(collection, key, data === undefined || data === null ? null : JSON.stringify(data));
+  if (docCache) cachePut(collection, key, data === undefined || data === null ? null : JSON.stringify(data));
+  writeHook?.(collection, key, data ?? null);
 }
 
 export function storeGet(collection: string, key: string): any {
   if (docCache) {
     const hit = docCache.get(ck(collection, key));
     if (hit !== undefined) return hit === null ? null : JSON.parse(hit);
-    if (fullyListed?.has(collection)) return null;
   }
+  return storeGetFresh(collection, key);
+}
+
+/// Read from the host even when the cache holds the document: another call
+/// may be running beside this one (core runs several at once), so a
+/// read-modify-write of a document they share starts from here.
+export function storeGetFresh(collection: string, key: string): any {
   const result = hostCall("peckboard_store_get", { collection, key });
   const v = result?.value ?? null;
-  docCache?.set(ck(collection, key), v === null ? null : JSON.stringify(v));
+  if (docCache) cachePut(collection, key, v === null ? null : JSON.stringify(v));
   return v;
 }
 
+/// Every document of a SMALL collection, across all runs. Never cached (see
+/// above), so a caller asks once per call.
 export function storeList(collection: string): { key: string; value: any }[] {
-  const hit = listCache?.get(collection);
-  if (hit !== undefined) return JSON.parse(hit);
   const result = hostCall("peckboard_store_list", { collection });
-  const items: { key: string; value: any }[] = Array.isArray(result?.items) ? result.items : [];
-  if (docCache && listCache && fullyListed) {
-    const json = JSON.stringify(items);
-    listCache.set(collection, json);
-    // Every document of the collection, as it is now.
-    for (const k of [...docCache.keys()]) if (k.startsWith(`${collection}\u0001`)) docCache.delete(k);
-    for (const it of items) {
-      if (typeof it?.key === "string") docCache.set(ck(collection, it.key), it.value === null || it.value === undefined ? null : JSON.stringify(it.value));
-    }
-    fullyListed.add(collection);
-    return JSON.parse(json);
-  }
-  return items;
-}
-
-/// Load a whole collection into the read cache with ONE host call, so the
-/// `storeGet`s that follow cost nothing. Only inside a dispatch (outside one
-/// there is no cache to fill, and the reads stay one by one).
-export function prefetchCollection(collection: string): void {
-  if (!docCache || fullyListed?.has(collection)) return;
-  storeList(collection);
+  return Array.isArray(result?.items) ? result.items : [];
 }
 
 export function storeDelete(collection: string, key: string): void {
@@ -130,7 +136,8 @@ export function storeDelete(collection: string, key: string): void {
     cacheForget(collection, key);
     throw e;
   }
-  cacheWrite(collection, key, null);
+  cachePut(collection, key, null);
+  writeHook?.(collection, key, null);
 }
 
 // ── Folders (capability `projects`) ─────────────────────────────────────────
@@ -195,9 +202,23 @@ export function orchestrateCreateSession(input: {
   return id;
 }
 
-/// Deliver a user message to a session (starts a turn).
-export function orchestrateSend(sessionId: string, text: string): void {
+/// Asked before every message to a session (wake.ts installs it). False
+/// holds the message back: a run that waits for the owner, or is over, never
+/// starts a turn.
+export type SendGuard = (sessionId: string, text: string) => boolean;
+let sendGuard: SendGuard | null = null;
+
+export function setSendGuard(guard: SendGuard | null): void {
+  sendGuard = guard;
+}
+
+/// Deliver a user message to a session (starts a turn). THE ONE PLACE a
+/// session is ever woken: returns false when the run's state holds the
+/// message back (wake.ts); throws when the session cannot be reached.
+export function orchestrateSend(sessionId: string, text: string): boolean {
+  if (sendGuard && !sendGuard(sessionId, text)) return false;
   hostCall("peckboard_orchestrate_send", { session_id: sessionId, text });
+  return true;
 }
 
 /// Stop a session's agent process; the transcript stays. Fire-and-forget.

@@ -4,6 +4,7 @@
 import { skip, allow, cancel, errMsg } from "./verdict";
 import { serveHttp, serveAuthed } from "./http";
 import { RUN_TOOLS } from "./tools";
+import { REPAIR_TOOLS } from "./repairTools";
 import { SESSION_TOOLS } from "./sessionTools";
 import { ENV_TOOLS } from "./envTools";
 import { WRITE_TOOLS } from "./writeTools";
@@ -21,9 +22,10 @@ import { pauseForStorage } from "./migrate";
 import { callerSessionId } from "./sessionTools";
 import { LEGACY_MESSAGE, isFrozen } from "./legacy";
 
-/// Tools that only read: they still answer for a run in the old storage
-/// layout (through the legacy readers). Every other tool is refused for such
-/// a run before it runs.
+/// Tools that still answer for a run in the old storage layout (through the
+/// legacy readers). Every other tool is refused for such a run before it
+/// runs. The repair tools are here because each guards itself: only
+/// sbr_migrate writes such a run, through the migration.
 export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "sbr_get",
   "sbr_list",
@@ -33,12 +35,14 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "sbr_geo_checks",
   "sbr_migrate_dry_run",
   "sbr_audit",
+  ...Object.keys(REPAIR_TOOLS),
 ]);
 
-/// Tools that write NOTHING at all: not the Sessions feed's call log, not a
-/// storage pause. The migration dry run is the owner's look before migrating;
-/// the audit is the owner's look at what a migration did with one finding.
-export const NO_WRITE_TOOLS: ReadonlySet<string> = new Set(["sbr_migrate_dry_run", "sbr_audit"]);
+/// Tools whose CALL is never recorded: not in the Sessions feed's call log,
+/// not as a storage pause. The migration dry run is the owner's look before
+/// migrating; the audit is the owner's look at what a migration did with one
+/// finding; a repair tool writes its repair and nothing else.
+export const NO_WRITE_TOOLS: ReadonlySet<string> = new Set(["sbr_migrate_dry_run", "sbr_audit", ...Object.keys(REPAIR_TOOLS)]);
 
 /// The run a tool call is about: the calling session's run, or a run named
 /// by `run_id` / `id`. Never throws.
@@ -64,6 +68,7 @@ function runOfCall(args: any, context: any): string | null {
 /// (sessionTools.ts), the environment and geometry tools (envTools.ts) and
 /// write mode's tools (writeTools.ts).
 export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
+  ...REPAIR_TOOLS,
   ...RUN_TOOLS,
   ...SESSION_TOOLS,
   ...ENV_TOOLS,

@@ -48,7 +48,9 @@ import {
   writeModeReviewerLines,
 } from "./prompt";
 import { allPanes, matchLedger, openCount, sceneOf } from "./rules";
+import { findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap } from "./records";
 import { assertMayReraise, requestLedgerStatus, settledRationales } from "./room";
+import type { LedgerLite } from "./types";
 import { assertRelPath } from "./validate";
 import { noteTriaged } from "./fixdesk";
 import { type SweepItem, owedText, planSweep, startSweep, sweepAsk, sweepsOwed } from "./sweep";
@@ -58,7 +60,6 @@ import {
   appendActivity,
   clip,
   getImageMeta,
-  getLedger,
   getPanes,
   getReport,
   getReview,
@@ -453,7 +454,7 @@ export function judgementIn(note: string): string | null {
 /// A review still at work, or a ledger entry still open or waiting on the owner.
 function findingsOpen(run: Run): boolean {
   if (listReviews(run).some((r) => r.status === "running" || r.status === "batching")) return true;
-  return Object.values(getLedger(run.id).entries).some((e) => unsettled(e.status));
+  return ledgerLite(run.id).some((e) => unsettled(e.status));
 }
 
 export function toolPhase(args: any, context: any): unknown {
@@ -589,7 +590,7 @@ export function toolSubmitChange(args: any, context: any): unknown {
   // The orchestrator records the owner's fixes; it never decides what they
   // settle. A change on panes with unsettled entries must cite the ones it
   // addresses, and a citation is recorded only: the change review decides.
-  const ledger = getLedger(run.id).entries;
+  const ledger = ledgerLiteMap(run.id);
   input.ledger_ids!.forEach((id, i) => {
     const e = ledger[id];
     if (!e) throw new Error(`ledger_ids[${i}] '${id}' is not in run ${run.id}'s ledger`);
@@ -756,9 +757,8 @@ export function toolBrief(args: any, context: any): unknown {
   // that is the whole point of the role (PLAN.md, Roles).
   const cold = role === "cold_read";
   const showLedger = !cold && review.kind !== "full" && state.reports >= 1;
-  const ledger = getLedger(fresh.id);
   const scopeSet = new Set(review.scope);
-  const mine = Object.values(ledger.entries).filter(
+  const mine = ledgerLite(fresh.id).filter(
     (e) => e.status !== "fixed" && e.status !== "waived" && e.status !== "resolved-by-evidence",
   );
   const open = mine.filter((e) => scopeSet.has(e.pane) && e.role === role);
@@ -833,6 +833,9 @@ export function toolBrief(args: any, context: any): unknown {
 /// finished by then, so unlike a reviewer's brief this one does not need it
 /// running. It keeps `review_id: null`, like the environment builder: it is
 /// a helper of the run, not a role of the review, and sees the latest panes.
+/// Entries one findings reviewer's brief lists.
+export const BRIEF_LEDGER_MAX = 150;
+
 function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof getSessionIndex>): unknown {
   if (entry && entry.role !== "findings_reviewer") {
     throw new Error(
@@ -857,6 +860,17 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
     clearSessionIdle(sid);
   }
   const panes = getPanes(fresh.id, fresh.sb_rev);
+  // What this review found and nobody has set yet comes first; entries that
+  // already wait for their originator or the owner come last. A big ledger is
+  // cut: the rest comes with the next sbr_brief.
+  const unresolved = ledgerLite(fresh.id).filter((e) => unsettled(e.status));
+  const found = new Set(findingsLite(fresh.id, review.id).map((f) => f.ledger_id));
+  const done = new Set(review.triaged ?? []);
+  const rank = (e: LedgerLite) => (e.status !== "open" || e.pending_resolution || done.has(e.id) ? 2 : found.has(e.id) ? 0 : 1);
+  const shown =
+    unresolved.length > BRIEF_LEDGER_MAX
+      ? unresolved.map((e, i) => ({ e, i })).sort((x, y) => rank(x.e) - rank(y.e) || x.i - y.i).slice(0, BRIEF_LEDGER_MAX).map((x) => x.e)
+      : unresolved;
   return {
     review: { id: review.id, kind: review.kind, label: review.label, status: review.status },
     role: "findings_reviewer",
@@ -871,9 +885,7 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
     panes: panes.map((p) => ({ pane: p.index, label: p.label, scene: p.scene })),
     // The entries to triage, so it does not depend on sbr_get (which answers
     // with the run summary, not the ledger).
-    ledger: Object.values(getLedger(fresh.id).entries)
-      .filter((e) => e.status !== "fixed" && e.status !== "waived" && e.status !== "resolved-by-evidence")
-      .map((e) => ({
+    ledger: shown.map((e) => ({
         ledger_id: e.id,
         pane: e.pane,
         label: panes[e.pane]?.label ?? `pane ${e.pane}`,
@@ -886,6 +898,10 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
           ? { id: e.pending_resolution.id, status: e.pending_resolution.status, disputed: e.pending_resolution.disputed }
           : null,
       })),
+    ledger_total: unresolved.length,
+    ...(shown.length < unresolved.length
+      ? { ledger_cut: `${unresolved.length - shown.length} more unresolved entries are not listed; set these, then call sbr_brief again for the rest` }
+      : {}),
     instructions: findingsReviewerInstructions(fresh, review, runMode(fresh) === "write").join("\n"),
     next:
       "Take the entries in `ledger` in turn: LOOK at each one's pane with sbr_pane_image, then set it. A resolution you " +
@@ -984,7 +1000,8 @@ export function toolFinding(args: any, context: any): unknown {
   // Rationale memory: a finding settled on THIS evidence (same pane image,
   // same environment) is raised again only after a counter to its stored
   // rationale (room.ts, assertMayReraise). Changed evidence is a fresh look.
-  const known = matchLedger(Object.values(getLedger(run.id).entries), input);
+  const hit = matchLedger(ledgerLite(run.id), input);
+  const known = hit ? getLedgerEntry(run.id, hit.id) : null;
   if (known) {
     const pane0 = getPanes(run.id, review.sb_rev)[pane];
     assertMayReraise(run, known, sid, {
@@ -1188,7 +1205,7 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   putRun(after);
   // A settled ledger with nothing pending starts the final review.
   tick(after);
-  const entries = Object.values(getLedger(after.id).entries);
+  const entries = ledgerLite(after.id);
   const live = activeReview(requireRun(after.id));
   return {
     entry: {

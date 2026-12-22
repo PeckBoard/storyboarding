@@ -90,7 +90,12 @@ async function openSession(name) {
   return { sid, token: await tokenOf(sid) };
 }
 const run = async () => api("GET", `${API}/run?id=${rid}`);
-const entryOf = async (lid) => (await run()).ledger.find((e) => e.id === lid);
+// GET run's ledger rows are short; the texts come with the finding's channel.
+const entryOf = async (lid) => {
+  const row = (await run()).ledger.find((e) => e.id === lid);
+  const { header } = await channel(lid);
+  return { ...row, pending_resolution: header.pending_resolution, settled: header.settled };
+};
 const channel = async (lid) => api("GET", `${API}/room?id=${rid}&channel=${lid}`);
 
 // ── Fixture: ten panes ──
@@ -204,9 +209,11 @@ let ch = await channel(F);
 check("3 history shows the disagreement", ch.posts.some((p) => p.kind === "disagree" && p.author_session === C.sid));
 
 // ── 4. orchestrator ──
-const on = await tool(orc, "sbr_room_post", { run_id: rid, channel: F, kind: "note", text: "Character and findings reviewer: please settle on the evidence.", mentions: ["findings_reviewer"] });
+const on = await tool(orc, "sbr_room_post", { run_id: rid, channel: F, kind: "note", text: "Character and findings reviewer: can you settle on the evidence?", mentions: ["findings_reviewer"] });
 ev("4 orchestrator note", on);
-check("4 orchestrator mediation note accepted and notifies", typeof on.post === "number" && (on.woken ?? []).length > 0);
+// The findings reviewer was just sent the dispute and has not ended that
+// turn: the question waits for its end instead of waking it twice.
+check("4 orchestrator mediation note accepted, no second wake on top of the dispute", typeof on.post === "number" && (on.woken ?? []).length === 0);
 for (const k of ["proposal", "agree", "disagree"]) {
   const x = await tool(orc, "sbr_room_post", { run_id: rid, channel: F, kind: k, proposal: k === "proposal" ? { status: "fixed" } : pr1, text: "orchestrator trying to decide this one" });
   check(`4 orchestrator ${k} refused`, /orchestrator/.test(x.error ?? ""), x.error);

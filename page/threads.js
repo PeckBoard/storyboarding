@@ -44,7 +44,7 @@ export function diffLine(line) {
 /// `threads` is `GET run`'s; `info(role)` gives a role's name, initials and
 /// colour; `labelOf(index)` names a pane; `onDecide(threadId, proposalId)`
 /// posts the owner's decision ("none" = no change).
-export function threadsView(threads, { info, labelOf, onDecide }) {
+export function threadsView(threads, { info, labelOf, onDecide, onPosts }) {
   const list = Array.isArray(threads) ? threads : [];
   if (!list.length) {
     return h(
@@ -56,10 +56,10 @@ export function threadsView(threads, { info, labelOf, onDecide }) {
   }
   const order = (t) => (t.status === "owner" ? 0 : t.status === "open" ? 1 : 2);
   const sorted = list.slice().sort((a, b) => order(a) - order(b) || String(b.created_at).localeCompare(String(a.created_at)));
-  return h("div", { class: "threads", "data-keep": "threads", testid: "sb-threads" }, sorted.map((t) => threadCard(t, { info, labelOf, onDecide })));
+  return h("div", { class: "threads", "data-keep": "threads", testid: "sb-threads" }, sorted.map((t) => threadCard(t, { info, labelOf, onDecide, onPosts })));
 }
 
-function threadCard(t, { info, labelOf, onDecide }) {
+function threadCard(t, { info, labelOf, onDecide, onPosts }) {
   const [label, tone] = STATUS[t.status] || [t.status, ""];
   const decided = t.decided_proposal_id;
   const head = h(
@@ -122,6 +122,7 @@ function threadCard(t, { info, labelOf, onDecide }) {
       ),
     ),
   );
+  if (t.posts_cut && onPosts) posts.push(h("button", { class: "btn ghost more", type: "button", testid: "sb-thread-posts", onclick: () => onPosts(t.id) }, `Load ${t.posts_cut} posts`));
   const outcome = [];
   if (t.ruling && t.ruling.reason) outcome.push(h("p", { class: "thnote", text: "Findings reviewer: " + t.ruling.reason }));
   if (t.owner_reason && t.status === "owner") outcome.push(h("p", { class: "thnote warn", text: t.owner_reason }));
