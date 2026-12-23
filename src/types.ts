@@ -253,7 +253,7 @@ export const LIMITS = {
   changes: 300,
   reviews: 200,
   /// Ledger entries per run (per-item records, sharded index: records.ts).
-  ledger: 2000,
+  ledger: 5000,
   /// Rows in one role report list (dialogue lines, beats, items, …).
   reportRows: 2000,
   /// Bytes of one `reports/<run>:<review>:<role>` document.
@@ -363,6 +363,18 @@ export interface RunClosing {
   final_review_id: string | null;
 }
 
+/// More fix rounds (rounds.ts): how many, the change reviews and reviews the
+/// run had when they were given, and the open findings before each round.
+export interface RunExtension {
+  rounds: number;
+  changes: number;
+  reviews: number;
+  counts: number[];
+  /// The finished reviews whose findings were sent to the fix desk.
+  routed: string[];
+  by: string;
+  at: string;
+}
 /// `runs/<run>`.
 export interface Run {
   id: string;
@@ -469,6 +481,10 @@ export interface Run {
   /// Reviews the run already had when it was last resumed (the review bound
   /// counts from there).
   review_base?: number;
+  /// More fix rounds were allowed after the run stopped (rounds.ts), and the
+  /// environment builder's job of the round under way.
+  extension?: RunExtension | null;
+  plan_job?: { session_id: string; panes: number[]; ledger_ids: string[]; ends: number; silent: number; at: string } | null;
   created_at: string;
   updated_at: string;
 }

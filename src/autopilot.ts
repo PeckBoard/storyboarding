@@ -29,7 +29,8 @@ import { findingRows, ledgerLite } from "./records";
 import { writeReport } from "./report";
 import { freshFindingsReviewer, freshReviewer } from "./resume";
 import { askOriginators, escalateUnowned, owedBy, wakeAfterPause } from "./room";
-import { allPanes, closingReasons, ownerPauseReason } from "./rules";
+import { capReason, extended, planBusy, routeRound } from "./rounds";
+import { allPanes, closingReasons } from "./rules";
 import { failRun, resumeFromPause } from "./runs";
 import { latestSeq, tailState } from "./sessionsView";
 import { appendActivity, clip, getRun, getSessionIndex, isStorageError, listReviews, listRuns, nowIso, putReview, putRun, requireRun } from "./store";
@@ -59,7 +60,8 @@ export const AUTO_MS = {
 
 /// Reviews after which a run goes on to close, whatever is still open.
 export function reviewBound(run: Run): number {
-  return Math.max(4 + 2 * Math.max(1, Number(run.settings.roundCap) || 1), Number(run.review_base) || 0);
+  const x = run.extension;
+  return Math.max(4 + 2 * Math.max(1, Number(run.settings.roundCap) || 1), Number(run.review_base) || 0, x ? x.reviews + 2 * x.rounds + 1 : 0);
 }
 
 // ── Replacing sessions ──────────────────────────────────────────────────────
@@ -264,7 +266,9 @@ export function startClosing(run: Run, reason: string): void {
 /// Did anything change since the last review of every pane?
 function changedSinceFull(run: Run, reviews: Review[]): boolean {
   if (reviews.some((r) => r.status === "batching")) return true;
-  const full = [...reviews].reverse().find((r) => r.status === "done" && (r.kind === "full" || r.kind === "final"));
+  // In extra rounds a change review of every pane counts too: its findings are
+  // as fresh as a last review's would be.
+  const full = [...reviews].reverse().find((r) => r.status === "done" && (r.kind === "full" || r.kind === "final" || (!!run.extension && r.scope.length >= run.pane_count)));
   if (!full) return true;
   return full.sb_rev !== run.sb_rev || full.env_rev !== run.env_rev || (full.looks_rev !== undefined && full.looks_rev !== (Number(run.looks_rev) || 0));
 }
@@ -332,7 +336,7 @@ function roomWaits(run: Run): boolean {
 /// made: the fix desk paints, the arbiter judges images, the artist redraws.
 export function holdsBatch(run: Run): boolean {
   if (!isAutonomous(run)) return false;
-  return !!run.closing || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
+  return !!run.closing || !!run.plan_job || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
 }
 
 let advancing = false;
@@ -371,7 +375,7 @@ function step(first: Run): void {
   // past either.
   if (!run.closing) {
     const changes = reviews.filter((r) => r.kind === "change" && r.status === "done").length;
-    const why = ownerPauseReason(ledgerLite(run.id), changes, run.settings.roundCap);
+    const why = capReason(run, ledgerLite(run.id), changes);
     if (why) startClosing(run, why);
   }
   if (triagePending(run)) return;
@@ -389,9 +393,15 @@ function step(first: Run): void {
 
   if (!run.closing) {
     // Before a waiting change review starts, so its fixes join it.
-    if (routeOpen(run)) return;
+    if (extended(run)) {
+      if (planBusy(run)) return;
+      run = requireRun(run.id);
+      if (routeRound(run)) return;
+    } else if (routeOpen(run)) return;
     run = requireRun(run.id);
     reviews = listReviews(run);
+  }
+  if (!run.closing) {
     if (reviews.some((r) => r.status === "batching")) return;
     const open = ledgerLite(run.id).filter((e) => !isLedgerSettled(e.status)).length;
     if (!open) {
@@ -464,6 +474,7 @@ function awaited(run: Run): Set<string> {
   const doc = arbiterDoc(run.id);
   if (doc.status === "working") add(doc.session_id);
   if (threadsAwaitingCommit(run.id).length || (run.phase === "environment" && !run.env_rev)) add(run.env_session_id);
+  add(run.plan_job?.session_id);
   for (const e of ledgerLite(run.id)) add(owedBy(run, e));
   for (const t of listThreads(run.id)) {
     if (t.status !== "open") continue;

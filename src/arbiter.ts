@@ -32,6 +32,7 @@ import { looksForPanes } from "./looks";
 import { AUTONOMOUS_LINE } from "./prompt";
 import { getLedgerEntry, ledgerLite, shortHash } from "./records";
 import { type ArbiterDecision, ARBITER, putDecision } from "./report";
+import { decideSide, planCases } from "./rounds";
 import { similarFinder } from "./similar";
 import { arbiterApply, channelPosts, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
@@ -177,6 +178,7 @@ export function openCases(run: Run): CaseRef[] {
     if (e.status !== "needs-decision" || taken.has(e.id) || isExhausted(e, fingerprintOf(run, panes, e.pane))) continue;
     out.push({ id: `finding:${e.uid ?? e.id}`, kind: "finding", ledger_ids: [e.id], ref: e.id });
   }
+  for (const p of planCases(run)) out.push({ id: `plan:${p.pane}`, kind: "plan", ledger_ids: p.ledger_ids, ref: String(p.pane) });
   return [...out, ...images];
 }
 
@@ -268,7 +270,10 @@ export function arbiterPrompt(run: Run): string {
     "    \"open\" with must_change: what exactly has to change (it then goes to the redraw or the fix desk);",
     "  thread: \"choose\" with proposal_id, or \"no-change\";",
     "  conflict: \"choose\" with keep: the ledger ids to do; the others are settled by your reason;",
-    "  fix_image: \"accept\" (it fixes every ask and breaks nothing) or \"reject\".",
+    "  fix_image: \"accept\" when it is better than the pane now and breaks nothing, naming in keep every ask",
+    "    it does NOT fix (those stay open for the next fix), or \"reject\";",
+    "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; \"plan\" with must_change: what the set",
+    "    plan must say instead, with numbers.",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
     `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
     `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,
@@ -516,7 +521,8 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
   const panes = getPanes(run.id, run.sb_rev);
   const at = [...new Set([c, ...more].flatMap((x) => x.ledger_ids).map((id) => getLedgerEntry(run.id, id)?.pane).filter((x): x is number => typeof x === "number"))];
   const base: Record<string, unknown> = {
-    findings: c.ledger_ids.slice(0, 12).map((id) => findingBlock(run, panes, id, more.length ? ARBITER_LIMITS.groupPosts : ARBITER_LIMITS.posts)),
+    // Many at once (a whole pane's): their asks matter, not each discussion.
+    findings: c.ledger_ids.slice(0, 12).map((id) => findingBlock(run, panes, id, c.ledger_ids.length > 4 ? 1 : more.length ? ARBITER_LIMITS.groupPosts : ARBITER_LIMITS.posts)),
     ...(c.kind === "finding" ? { likely_duplicates: duplicatesOf(run, [c, ...more].map((x) => x.ref)) } : {}),
     look_at: at.map((i) => ({ pane: i, label: panes[i]?.label ?? `pane ${i}`, page_only: !panes[i]?.image, neighbours: neighbours(panes, i) })),
     manuscript: { path: run.manuscript, lines: manuscriptLines(run, panes, at) },
@@ -524,6 +530,11 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
     looks: looksForPanes(run, at),
     environment: at.slice(0, 3).map((i) => ({ pane: i, facts: environmentFacts(run, i) })),
   };
+  if (c.kind === "plan") {
+    base.question =
+      `These findings measure pane ${c.ref} (${panes[Number(c.ref)]?.label ?? ""}) against the set plan (environment.facts: camera, positions). ` +
+      "Which one is wrong? Judge by the manuscript, the shot row and the panes around it, not by which is easier to change.";
+  }
   if (c.kind === "thread") {
     const t = getThread(run.id, c.ref) as Thread;
     if (t.pane !== null && !at.includes(t.pane)) {
@@ -560,7 +571,8 @@ const HOW: Record<CaseRef["kind"], string> = {
   finding: 'decision "fixed" | "resolved-by-evidence" | "open" (with must_change)',
   thread: 'decision "choose" (with proposal_id) | "no-change"',
   conflict: 'decision "choose" (with keep: the ledger ids to do)',
-  fix_image: 'decision "accept" | "reject", after looking at both images',
+  fix_image: 'decision "accept" (with keep: the asks it does NOT fix, if any) | "reject", after looking at both images',
+  plan: 'decision "drawing" (it must be redrawn to match the set plan) | "plan" (the drawing tells the story right; with must_change: what the set plan must say instead)',
 };
 
 export function toolArbiterNext(args: any, context: any): unknown {
@@ -607,12 +619,13 @@ export function fixImageSha(runId: string, ticketId: string): string | null {
   return null;
 }
 
-export const ARBITER_DECISIONS = ["fixed", "resolved-by-evidence", "open", "choose", "no-change", "accept", "reject"] as const;
+export const ARBITER_DECISIONS = ["fixed", "resolved-by-evidence", "open", "choose", "no-change", "accept", "reject", "drawing", "plan"] as const;
 const ALLOWED: Record<CaseRef["kind"], readonly string[]> = {
   finding: ["fixed", "resolved-by-evidence", "open"],
   thread: ["choose", "no-change"],
   conflict: ["choose"],
   fix_image: ["accept", "reject"],
+  plan: ["drawing", "plan"],
 };
 
 export function toolArbiterDecide(args: any, context: any): unknown {
@@ -722,6 +735,13 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     const after = arbiterApply(run, e.id, decision as "fixed" | "resolved-by-evidence", sid, reason, null);
     return { ledger_id: e.id, status: after.status };
   }
+  if (c.kind === "plan") {
+    const pane = Number(c.ref);
+    if (panes[pane]?.image && !looked.includes(`pane:${pane}`)) throw new Error(`LOOK at pane ${pane} first (sbr_pane_image({ pane: ${pane} }))`);
+    const must = optString(a, "must_change", LIMITS.fix);
+    if (decision === "plan" && !must) throw new Error("must_change is required with \"plan\": exactly what the set plan must say instead (camera, position, wall or item, with numbers)");
+    return decideSide(run, pane, c.ledger_ids, decision as "drawing" | "plan", must ?? "", sid);
+  }
   if (c.kind === "thread") {
     const pid = decision === "choose" ? reqString(a, "proposal_id", 40) : null;
     return arbiterThread(run, c.ref, pid, sid, reason);
@@ -746,7 +766,12 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     throw new Error(`LOOK at both images first: sbr_pane_image({ pane: ${pane?.index ?? t.pane} }) is the pane now, sbr_pane_image({ pane: ${pane?.index ?? t.pane}, fix: "${t.id}" }) the proposed fix`);
   }
   if (decision === "reject") return rejectTicket(run.id, t.id, by, reason);
-  return acceptTicket(run.id, t.id, by, { sid, reason });
+  const asks = t.asks.map((x) => x.ledger_id);
+  const keep = Array.isArray(a.keep) ? [...new Set((a.keep as unknown[]).map(str))].filter(Boolean) : [];
+  const bad = keep.find((id) => !asks.includes(id));
+  if (bad) throw new Error(`keep names the asks the image does not fix, from ${asks.join(", ")} ('${bad}' is not one)`);
+  if (keep.length && keep.length === asks.length) throw new Error("an image that fixes none of its asks is a reject");
+  return acceptTicket(run.id, t.id, by, { sid, reason, keep });
 }
 
 // ── The page ────────────────────────────────────────────────────────────────
@@ -755,7 +780,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
 export function arbiterView(run: Run): Record<string, unknown> {
   const doc = arbiterDoc(run.id);
   const cases = openCases(run);
-  const by = { finding: 0, thread: 0, conflict: 0, fix_image: 0 };
+  const by = { finding: 0, thread: 0, conflict: 0, fix_image: 0, plan: 0 };
   for (const c of cases) by[c.kind]++;
   return {
     session_id: doc.session_id,
@@ -794,8 +819,9 @@ export const ARBITER_TOOL_SCHEMAS = [
     name: "sbr_arbiter_decide",
     description:
       "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; " +
-      "thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept or " +
-      "reject after looking at the pane before and after. It never waives, never changes a severity and decides nothing but " +
+      "thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept (keep names " +
+      "the asks it does not fix) or reject after looking at the pane before and after; plan: drawing or plan, whichever is wrong. " +
+      "It never waives, never changes a severity and decides nothing but " +
       "the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
     input_schema: {
       type: "object",
@@ -805,9 +831,9 @@ export const ARBITER_TOOL_SCHEMAS = [
         decision: { type: "string", enum: [...ARBITER_DECISIONS], description: "The decision, of those its kind takes." },
         reason: { type: "string", description: `What the evidence shows that settles it (${ARBITER_LIMITS.reason} to ${LIMITS.note} characters).` },
         evidence: { type: "string", description: "The case's evidence id, exactly as given." },
-        must_change: { type: "string", description: `With open: what exactly has to change (max ${LIMITS.fix} characters).` },
+        must_change: { type: "string", description: `With open or plan: what exactly has to change (max ${LIMITS.fix} characters).` },
         proposal_id: { type: "string", description: "With choose on a thread: the proposal (P1, …)." },
-        keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do." },
+        keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open." },
         decisions: {
           type: "array",
           description: `Instead of the fields above: up to ${ARBITER_LIMITS.group} decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.`,

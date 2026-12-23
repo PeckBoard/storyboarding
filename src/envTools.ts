@@ -38,6 +38,7 @@ import {
 import { type EnvModel, type Review, type Role, type Run, LIMITS, emptyEnv } from "./types";
 import { argsOf, intArg, isObj, onlyKeys, optString, str } from "./validate";
 import { AUTONOMOUS_LINE } from "./prompt";
+import { planCommitted } from "./rounds";
 import { threadsAfterCommit } from "./threads";
 import { isAutonomous } from "./types";
 import { callerSessionId } from "./sessionTools";
@@ -357,6 +358,8 @@ export function toolEnvCommit(args: any, context: any): unknown {
   }
   // A decided issue thread this commit applies: ONE change citing it (threads.ts).
   const applied = threadsAfterCommit(fresh.id, "env");
+  // The arbiter's corrections of a fix round: one change too (rounds.ts).
+  planCommitted(fresh.id, sid);
 
   return {
     env_rev: rev,

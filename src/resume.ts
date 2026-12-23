@@ -357,11 +357,17 @@ export function takeStock(run: Run): Stock {
 
 /// Refuse a run that cannot be picked back up, with a reason the owner can
 /// act on: closed or still live, its folder gone, or a frozen revision gone.
-export function assertResumable(run: Run): void {
-  if (run.status === "closed") {
-    throw new Error(`run ${run.id} is closed: the closing rules were met, so there is nothing to resume`);
+/// `rounds`: more fix rounds are allowed, which reopens a closed run too.
+export function assertResumable(run: Run, rounds = false): void {
+  const reopen = rounds && run.status === "closed" && Number(run.open_findings) > 0;
+  if (run.status === "closed" && !reopen) {
+    throw new Error(
+      Number(run.open_findings) > 0
+        ? `run ${run.id} is closed with ${run.open_findings} open findings; only more_rounds reopens it`
+        : `run ${run.id} is closed: the closing rules were met, so there is nothing to resume`,
+    );
   }
-  if (!isResumable(run) && !(run.status === "reviewing" && failedRoles(run).length)) {
+  if (!reopen && !isResumable(run) && !(run.status === "reviewing" && failedRoles(run).length)) {
     throw new Error(
       `run ${run.id} is ${run.status}, not stopped; only a needs-owner, failed or cancelled run (or a reviewing run with a failed role) can be resumed`,
     );
@@ -810,9 +816,13 @@ export interface ResumeInput {
   id?: unknown;
   note?: unknown;
   model?: unknown;
+  /// Allow this many more fix rounds, also for a run that closed with open
+  /// findings (rounds.ts).
+  more_rounds?: unknown;
 }
 
-const RESUME_FIELDS = ["id", "note", "model"];
+export const MORE_ROUNDS_MAX = 10;
+const RESUME_FIELDS = ["id", "note", "model", "more_rounds"];
 
 interface PreparedResume {
   run: Run;
@@ -822,6 +832,7 @@ interface PreparedResume {
   reason: string;
   freshOrchestrator: boolean;
   stock: Stock;
+  rounds: number | null;
 }
 
 /// Every check of a resume and what it starts from. With no half-done write
@@ -837,7 +848,16 @@ function prepare(body: ResumeInput): PreparedResume {
     if (!RESUME_FIELDS.includes(k)) throw new Error(`unknown field ${k}; resume takes only: ${RESUME_FIELDS.join(", ")}`);
   }
   const run = requireRun(body.id);
-  assertResumable(run);
+  const more = body.more_rounds;
+  if (more !== undefined && more !== null && !(Number.isInteger(more) && (more as number) >= 1 && (more as number) <= MORE_ROUNDS_MAX)) {
+    throw new Error(`more_rounds must be a whole number from 1 to ${MORE_ROUNDS_MAX}`);
+  }
+  const rounds = (more as number | null | undefined) ?? null;
+  if (rounds && !isAutonomous(run)) throw new Error(`run ${run.id} is not autonomous; more_rounds is for autonomous runs`);
+  if (rounds && !listReviews(run).some((r) => r.kind === "full" && r.status === "done")) throw new Error(`run ${run.id} has not finished its first review; there is nothing to fix yet`);
+  assertResumable(run, !!rounds);
+  // Taken stock of as it will be: its last review is worked now.
+  if (rounds) run.phase = "findings";
   if (body.note !== undefined && body.note !== null && typeof body.note !== "string") {
     throw new Error("note must be a string");
   }
@@ -858,7 +878,7 @@ function prepare(body: ResumeInput): PreparedResume {
           ? `failed role(s): ${failedRoles(run).join(", ")}`
           : run.now,
   );
-  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run) };
+  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run), rounds };
 }
 
 /// What a confirm token of the resume is bound to (repairTools.ts): the run,
@@ -923,7 +943,7 @@ function preview(body: ResumeInput): ResumePreview {
 export function resumeRun(body: ResumeInput, by: string, guard?: (state: string) => void): { run: Run; stock: Stock; sessions: SessionAction[] } {
   const prepared = prepareResume(body);
   guard?.(resumeState(prepared));
-  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore } = prepared;
+  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore, rounds } = prepared;
 
   // Status back by the phase; the reason moves into the history.
   const reopened = reopenReview(run, from, by);
@@ -958,6 +978,15 @@ export function resumeRun(body: ResumeInput, by: string, guard?: (state: string)
     run.triage = null;
     const count = listReviews(run).length;
     if (count >= reviewBound(run)) run.review_base = count;
+  }
+  // More fix rounds (rounds.ts): the run is not on its way to its end any
+  // more, and its last review is triaged and worked like any other.
+  if (rounds) {
+    const reviews = listReviews(run);
+    run.phase = "findings";
+    run.closing = null;
+    run.plan_job = null;
+    run.extension = { rounds, changes: reviews.filter((r) => r.kind === "change" && r.status === "done").length, reviews: reviews.length, counts: [], routed: [], by, at: nowIso() };
   }
   run.now = clip(`${resumedText(by)}${note ? `: ${note}` : ""}`, LIMITS.activityLine);
   run.updated_at = nowIso();

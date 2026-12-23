@@ -21,7 +21,6 @@ import {
   fingerprint,
   matchLedger,
   openCount,
-  ownerPauseReason,
   reconcile,
   reviewLabel,
   rolesFinished,
@@ -83,6 +82,7 @@ import {
 } from "./types";
 import { artistBusy } from "./writeTools";
 import { advance, finishRun, holdsBatch, reviewBound, startClosing } from "./autopilot";
+import { capReason } from "./rounds";
 import { requestLedgerStatus, roomSystemPost, wakeAfterPause } from "./room";
 
 // ── Ids and small helpers ───────────────────────────────────────────────────
@@ -796,7 +796,7 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
 
   // The round cap and a twice-regressed entry pause the run for the owner.
   const changeDone = listReviews(run).filter((r) => r.kind === "change" && r.status === "done").length;
-  const pause = ownerPauseReason(after, changeDone, run.settings.roundCap);
+  const pause = capReason(run, after, changeDone);
   // An autonomous run never pauses for it: it goes on to its end, and what
   // its last review found is recorded and reported, not sent round again.
   if (isAutonomous(run) && (run.closing || pause)) {

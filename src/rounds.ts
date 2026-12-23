@@ -1,0 +1,364 @@
+// More fix rounds for a run that closed (or stopped) with open findings
+// (docs/WRITER.md, More Fix Rounds): `sbr_resume` with `more_rounds`. Each
+// round, once the triage and the arbiter are done:
+//
+//   1. PLAN OR DRAWING. A pane whose camera or placement findings are open is
+//      one arbiter case (`plan`): is the drawing wrong, or the set plan? What
+//      the plan has wrong goes to an environment builder in one job, and no
+//      image is made for it.
+//   2. ONE TICKET PER PANE with everything open on it, whichever review found
+//      it. A pane with a RESTAGE, a finding with no box, a computed one or
+//      more than AREA_ASKS asks is redrawn whole; the rest get area fixes.
+//   3. The arbiter judges each image and names the asks it does not fix.
+//   4. The change review of the changed panes.
+//
+// It ends when nothing is open, after the rounds allowed, or when a round
+// brought the open findings down by less than a tenth.
+//
+//   arbiter/<run>:sides:<review>   { rows: { [pane]: Side }, planned }
+
+import { startClosing, triagePending } from "./autopilot";
+import { type FixAsk, type FixTicket, fixSeveritiesOf, getRound, isRestage, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
+import { submitChange } from "./flow";
+import { assertShotPlanFraming } from "./framing";
+import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
+import { lookLine } from "./looks";
+import { AUTONOMOUS_LINE, onModelLine, paneRowLines } from "./prompt";
+import { findingsById, findingsLite, getLedgerEntry, ledgerLite } from "./records";
+import { ARBITER } from "./report";
+import { ownerPauseReason } from "./rules";
+import { appendActivity, clip, getDoc, getDrawing, getImageMeta, getPanes, getShotPlan, listReviews, nowIso, putDoc, putDrawing, putRun, putSessionIndex, putShotPlan, requireRun } from "./store";
+import { decidedArtFix } from "./threads";
+import { type Finding, type LedgerLite, type Review, type Run, type Severity, LIMITS, drawingModel, isAutonomous, isLedgerSettled } from "./types";
+import { errMsg } from "./verdict";
+import { type Restage, applyRestage, currentShotPlan, firstDrawnByCast, placedPlan, restageFromFinding } from "./writeTools";
+/// Asks a pane may have and still get an area fix.
+export const AREA_ASKS = 4;
+/// Asks one ticket carries; the rest wait for the next round.
+export const TICKET_ASKS = 24;
+/// A round must bring the open findings down to this share of the last one.
+export const PROGRESS_SHARE = 0.9;
+/// Turn ends an environment builder gets for one plan job, and silent ones.
+const PLAN_ENDS = 8;
+
+/// The run was given more fix rounds and is working on them.
+export function extended(run: Run): boolean {
+  return isAutonomous(run) && !!run.extension && !run.closing;
+}
+
+/// Why the run must stop making fixes now, or null (rules.ts
+/// `ownerPauseReason`). In extra rounds only their number counts: one entry
+/// that keeps coming back does not end them.
+export function capReason(run: Run, entries: LedgerLite[], changesDone: number): string | null {
+  const x = run.extension;
+  if (!x || !isAutonomous(run)) return ownerPauseReason(entries, changesDone, run.settings.roundCap);
+  const open = entries.filter((e) => !isLedgerSettled(e.status)).length;
+  return open && changesDone - x.changes >= x.rounds ? `all ${x.rounds} extra fix round${x.rounds === 1 ? "" : "s"} have run and ${open} finding${open === 1 ? " is" : "s are"} still open` : null;
+}
+
+/// The finished review the round works on; null while one runs.
+function workReview(run: Run): Review | null {
+  const reviews = listReviews(run);
+  if (reviews.some((r) => r.status === "running")) return null;
+  return [...reviews].reverse().find((r) => r.status === "done") ?? null;
+}
+
+function openEntries(rows: LedgerLite[]): LedgerLite[] {
+  return rows.filter((e) => e.status === "open" && !e.pending_resolution);
+}
+
+// ── Plan or drawing ─────────────────────────────────────────────────────────
+
+export interface Side {
+  decision: "drawing" | "plan";
+  must_change: string;
+  ledger_ids: string[];
+  by_session: string;
+  at: string;
+}
+
+interface SidesDoc {
+  rows: Record<string, Side>;
+  /// The plan job of this review was made (or none was needed).
+  planned: boolean;
+}
+
+function sidesOf(runId: string, reviewId: string): SidesDoc {
+  const v = getDoc(ARBITER, `${runId}:sides:${reviewId}`);
+  return v && typeof v === "object" && v.rows ? (v as SidesDoc) : { rows: {}, planned: false };
+}
+
+function putSides(runId: string, reviewId: string, doc: SidesDoc): void {
+  putDoc(ARBITER, `${runId}:sides:${reviewId}`, doc);
+}
+
+/// Findings that measure the drawing against the set plan.
+function isGeo(e: LedgerLite): boolean {
+  return e.role === "geospatial" || e.role === "framing" || e.provenance === "computed";
+}
+
+/// The panes the arbiter still has to say it for, with their findings.
+export function planCases(run: Run): { pane: number; ledger_ids: string[] }[] {
+  if (!extended(run) || !(Number(run.env_rev) > 0)) return [];
+  const review = workReview(run);
+  if (!review || run.extension!.routed.includes(review.id) || triagePending(run)) return [];
+  const doc = sidesOf(run.id, review.id);
+  if (doc.planned) return [];
+  const byPane = new Map<number, string[]>();
+  for (const e of openEntries(ledgerLite(run.id))) {
+    if (isGeo(e) && !doc.rows[String(e.pane)]) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
+  }
+  return [...byPane].sort((a, b) => a[0] - b[0]).map(([pane, ledger_ids]) => ({ pane, ledger_ids }));
+}
+
+/// The arbiter's word on one pane.
+export function decideSide(run: Run, pane: number, ledger_ids: string[], decision: "drawing" | "plan", must_change: string, sid: string): Record<string, unknown> {
+  const review = workReview(run);
+  if (!review) throw new Error("a review is running; nothing is decided now");
+  const doc = sidesOf(run.id, review.id);
+  doc.rows[String(pane)] = { decision, must_change: clip(must_change, LIMITS.fix), ledger_ids, by_session: sid, at: nowIso() };
+  putSides(run.id, review.id, doc);
+  return { pane, wrong: decision };
+}
+
+/// Is the set plan being corrected? Starts the job when the arbiter found
+/// something wrong with it.
+export function planBusy(run: Run): boolean {
+  if (run.plan_job) return true;
+  const review = workReview(run);
+  if (!review || run.extension!.routed.includes(review.id)) return false;
+  const doc = sidesOf(run.id, review.id);
+  if (doc.planned) return false;
+  putSides(run.id, review.id, { ...doc, planned: true });
+  const wrong = Object.entries(doc.rows).filter(([, s]) => s.decision === "plan");
+  if (!wrong.length || !(Number(run.env_rev) > 0)) return false;
+  const panes = getPanes(run.id, run.sb_rev);
+  const text = [
+    `Storyboarding run ${run.id}: the arbiter looked at ${wrong.length} pane${wrong.length === 1 ? "" : "s"} and found the SET PLAN wrong there, not the drawing.`,
+    "Correct the environment model exactly as it says, and nothing else:",
+    ...wrong.map(([p, s]) => `- pane ${p} (${panes[Number(p)]?.label ?? `pane ${p}`}): ${s.must_change}`),
+    "",
+    `1. sbr_env_get({ run_id: "${run.id}" }) shows the model: a pane's camera is cameras["<pane>"], who stands where is positions["<pane>"].`,
+    "2. Change them with sbr_env_upsert, in as many calls as you need. A wall, door or item that moves must stay right for every other pane.",
+    `3. When every pane above is done, call sbr_env_commit({ run_id: "${run.id}", summary }) ONCE and end your turn. The plugin has the panes reviewed again.`,
+  ].join("\n");
+  const old = run.env_session_id;
+  try {
+    const sid = orchestrateCreateSession({
+      folder_id: run.folder_id,
+      name: clip(`Storyboard environment: ${run.title}`, 200),
+      model: drawingModel(run) ?? run.model,
+      system_prompt: `You are the environment builder of storyboarding run ${run.id}. You are not a reviewer. ${AUTONOMOUS_LINE}`,
+    });
+    putSessionIndex(sid, { run_id: run.id, review_id: null, role: "environment_builder", progress_seq: 0 });
+    run.env_session_id = sid;
+    run.plan_job = { session_id: sid, panes: wrong.map(([p]) => Number(p)), ledger_ids: [...new Set(wrong.flatMap(([, s]) => s.ledger_ids))], ends: 0, silent: 0, at: nowIso() };
+    putRun(run);
+    orchestrateSend(sid, `${text}\n${AUTONOMOUS_LINE}`);
+  } catch (e) {
+    run.plan_job = null;
+    putRun(run);
+    appendActivity(run.id, `The set plan could not be corrected: ${errMsg(e)}`, "failed");
+    return false;
+  }
+  if (old) {
+    try {
+      orchestrateTerminate(old);
+    } catch (_e) {
+      // already stopped
+    }
+  }
+  appendActivity(run.id, clip(`The set plan is being corrected for panes ${wrong.map(([p]) => p).join(", ")}`, LIMITS.activityLine), "info");
+  return true;
+}
+
+/// `sbr_env_commit` by the plan job's session: one change, so the review of
+/// this round checks those panes against the corrected plan.
+export function planCommitted(runId: string, sid: string): string | null {
+  const run = requireRun(runId);
+  const job = run.plan_job;
+  if (!job || job.session_id !== sid) return null;
+  run.plan_job = null;
+  putRun(run);
+  const out = submitChange(
+    requireRun(runId),
+    { summary: `Set plan corrected for ${job.panes.length} pane${job.panes.length === 1 ? "" : "s"}, as the arbiter ruled`, panes: job.panes, env_touched: true, items: [], set_states: [], ledger_ids: job.ledger_ids },
+    "the arbiter's ruling on the set plan",
+  );
+  return out.change.id;
+}
+
+/// The plan job's session ended a turn without committing: asked to go on, a
+/// bounded number of times; then the round goes on without the correction.
+export function planJobEnded(run: Run, sid: string, progressed: boolean): Record<string, unknown> | null {
+  const job = run.plan_job;
+  if (!job || job.session_id !== sid) return null;
+  job.ends++;
+  job.silent = progressed ? 0 : job.silent + 1;
+  if (job.ends < PLAN_ENDS && job.silent <= LIMITS.idleEnds) {
+    putRun(run);
+    try {
+      orchestrateSend(sid, `Storyboarding run ${run.id}: the corrected set plan is not committed yet. Finish the panes you were given with sbr_env_upsert, then call sbr_env_commit once. ${AUTONOMOUS_LINE}`);
+      return { ok: true, nudged: true };
+    } catch (_e) {
+      // gone: given up below
+    }
+  }
+  run.plan_job = null;
+  putRun(run);
+  appendActivity(run.id, "The set plan was not corrected: its session stopped. The round goes on without it", "failed");
+  return { ok: true, given_up: true };
+}
+
+// ── One ticket per pane ─────────────────────────────────────────────────────
+
+/// The newest finding filed under each entry.
+function newestFindings(run: Run, ids: string[]): Map<string, Finding> {
+  const out = new Map<string, Finding>();
+  const want = new Set(ids);
+  for (const r of [...listReviews(run)].reverse()) {
+    if (!want.size) break;
+    const hit = new Map<string, string>();
+    for (const f of findingsLite(run.id, r.id)) if (want.has(f.ledger_id)) hit.set(f.ledger_id, f.id);
+    if (!hit.size) continue;
+    for (const f of findingsById(run.id, r.id, [...hit.values()])) out.set(f.ledger_id, f);
+    for (const id of hit.keys()) want.delete(id);
+  }
+  return out;
+}
+
+const RANK: Record<Severity, number> = { BLOCKER: 0, MAJOR: 1, MINOR: 2 };
+const FULL: [number, number, number, number] = [0, 0, 1, 1];
+
+/// Every open entry of the run as one ticket per pane.
+export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
+  const severities = fixSeveritiesOf(run);
+  const sides = sidesOf(run.id, review.id).rows;
+  const panes = getPanes(run.id, run.sb_rev);
+  const notes: string[] = [];
+  const plan: string[] = [];
+  const entries = openEntries(ledgerLite(run.id)).filter((e) => {
+    if (!severities.includes(e.severity)) return false;
+    if (isGeo(e) && sides[String(e.pane)]?.decision === "plan") {
+      plan.push(e.id);
+      return false;
+    }
+    return true;
+  });
+  const found = newestFindings(run, entries.map((e) => e.id));
+  const byPane = new Map<number, LedgerLite[]>();
+  for (const e of entries) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e]);
+  const tickets: FixTicket[] = [];
+  const later: string[] = [];
+  const unsized: string[] = [];
+  for (const [index, all] of [...byPane].sort((a, b) => a[0] - b[0])) {
+    const pane = panes[index];
+    const meta = pane?.image && pane.image_path ? getImageMeta(pane.image) : null;
+    if (!pane?.image || !pane.image_path || !meta || !(meta.width > 0) || !(meta.height > 0)) {
+      unsized.push(pane?.label ?? `pane ${index}`);
+      continue;
+    }
+    // What the last review still saw first, then the most serious.
+    all.sort((a, b) => Number(b.last_review === review.id) - Number(a.last_review === review.id) || RANK[a.severity] - RANK[b.severity]);
+    const mine = all.slice(0, TICKET_ASKS);
+    later.push(...all.slice(TICKET_ASKS).map((e) => e.id));
+    const asks = mine.map((e): FixAsk => {
+      const f = found.get(e.id);
+      const ruling = e.ruling ? getLedgerEntry(run.id, e.id)?.ruling?.text : null;
+      return { ledger_id: e.id, role: e.role as FixAsk["role"], severity: e.severity, message: f?.message || e.message, fix: ruling || decidedArtFix(run.id, e.id) || f?.fix || "", box: f?.box ?? FULL };
+    });
+    const whole = asks.length > AREA_ASKS || mine.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
+    tickets.push({
+      id: `FX-${review.id.slice(-6)}-${index}`,
+      pane: index,
+      label: pane.label,
+      sb_rev: run.sb_rev,
+      orig_sha: pane.image,
+      orig_path: pane.image_path,
+      width: meta.width,
+      height: meta.height,
+      asks,
+      rects: asks.map((a) => (whole ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
+      ...(whole ? { whole: true } : {}),
+      status: "queued",
+      proposal: null,
+      conflicts: [],
+      decided: null,
+    });
+  }
+  const n = tickets.filter((t) => t.whole).length;
+  if (n) notes.push(`${n} pane${n === 1 ? " is" : "s are"} redrawn whole`);
+  if (plan.length) notes.push(`${plan.length} finding${plan.length === 1 ? "" : "s"} settled in the set plan, not drawn`);
+  if (later.length) notes.push(`${later.length} finding${later.length === 1 ? "" : "s"} beyond ${TICKET_ASKS} on one pane wait for the next round`);
+  if (unsized.length) notes.push(`no pane file or unknown pixel size: ${unsized.join(", ")}`);
+  return { tickets, notes };
+}
+
+/// What a whole-pane ticket names besides its asks: the shot row, the cast's
+/// sheets and first panes, and their looks.
+export function paneFacts(run: Run, label: string): string[] {
+  const plan = run.mode === "write" ? getShotPlan(run.id, Number(run.shot_plan_rev) || 0) : null;
+  const i = plan?.findIndex((p) => p.id === label) ?? -1;
+  if (!plan || i < 0) return run.references.length ? [`- References: ${run.references.join(", ")}`] : [];
+  const row = placedPlan(run, plan)[i];
+  const onModel = onModelLine(run, row.cast, firstDrawnByCast(plan, getDrawing(run.id), label));
+  const look = lookLine(run, i, row.cast);
+  return ["", "The shot row:", ...paneRowLines(row), ...(onModel ? [onModel] : []), ...(look ? [look] : []), ...(run.references.length ? [`- References: ${run.references.join(", ")}`] : [])];
+}
+/// RESTAGE findings change their pane's row in the shot plan too, in the
+/// reviewer's own words, as a redraw does (writeTools.ts `redrawLedger`).
+function restagePlan(run: Run, tickets: FixTicket[]): void {
+  if (run.mode !== "write" || !(Number(run.shot_plan_rev) > 0)) return;
+  const map: Record<string, Restage> = {};
+  for (const t of tickets) {
+    for (const a of t.asks) {
+      if (!isRestage(a.message)) continue;
+      const r = restageFromFinding(a.message, a.fix);
+      const prev = map[t.label];
+      map[t.label] = prev ? { ...(prev.shot || r.shot ? { shot: prev.shot ?? r.shot } : {}), camera_note: clip(`${prev.camera_note}; ${r.camera_note}`, LIMITS.message) } : r;
+    }
+  }
+  if (!Object.keys(map).length) return;
+  try {
+    const next = applyRestage(currentShotPlan(run), map);
+    assertShotPlanFraming(next, "the restaged shot plan");
+    const rev = Number(run.shot_plan_rev) + 1;
+    putShotPlan(run.id, rev, next);
+    putRun(run);
+    const doc = getDrawing(run.id);
+    if (doc) putDrawing({ ...doc, shot_plan_rev: rev });
+    putRun(run);
+  } catch (e) {
+    appendActivity(run.id, clip(`The shot plan keeps its rows; the restaged panes are redrawn as their findings ask: ${errMsg(e)}`, LIMITS.activityLine), "info");
+  }
+}
+
+/// Start this round's fixes, once per finished review. True when the fix desk
+/// works now. Closes the run instead when the last round hardly helped.
+export function routeRound(run: Run): boolean {
+  const review = workReview(run);
+  if (!review || run.extension!.routed.includes(review.id)) return false;
+  const x = run.extension!;
+  const open = ledgerLite(run.id).filter((e) => !isLedgerSettled(e.status)).length;
+  const before = x.counts[x.counts.length - 1];
+  x.counts = [...x.counts, open];
+  x.routed = [...x.routed, review.id];
+  putRun(run);
+  if (!open) return false;
+  if (before !== undefined && open > before * PROGRESS_SHARE) {
+    startClosing(run, `the last fix round hardly helped: ${before} findings were open before it, ${open} after`);
+    return false;
+  }
+  appendActivity(run.id, `Extra fix round ${x.counts.length} of ${x.rounds}: ${open} findings open`, "info");
+  // A review the desk already worked before the run was reopened gets more
+  // tickets; any other a round of its own.
+  const older = getRound(run.id, review.id);
+  const working = older ? supplementRound(run, review, older) : startFixDesk(run, review, false).round?.status === "working";
+  const tickets = (getRound(run.id, review.id)?.tickets ?? []).filter((t) => t.status === "queued" || t.status === "briefed");
+  if (tickets.length) {
+    restagePlan(requireRun(run.id), tickets);
+    const ruled = new Set(ledgerLite(run.id).filter((e) => e.ruling && !e.ruling.routed).map((e) => e.id));
+    markRouted(run, tickets.flatMap((t) => t.asks.map((a) => a.ledger_id)).filter((id) => ruled.has(id)));
+  }
+  return working;
+}

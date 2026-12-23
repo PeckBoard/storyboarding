@@ -1066,7 +1066,7 @@ export function artistPrompt(run: Run): string {
   ].join("\n");
 }
 
-function paneRowLines(pane: ShotPaneLike): string[] {
+export function paneRowLines(pane: ShotPaneLike): string[] {
   const dialogue = pane.dialogue.length
     ? pane.dialogue.map((d) => `${d.speaker}: "${d.line}"`).join(" / ")
     : "none";

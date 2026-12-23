@@ -39,6 +39,7 @@ import { arbiterBusy, arbiterEnded } from "./arbiter";
 import { REPLACE_MAX, advance, approvalHold, failUnreplaced, liftLimit, mayReplace, triagerEnded } from "./autopilot";
 import { AUTONOMOUS_LINE } from "./prompt";
 import { freshArtist, freshEnvBuilder, freshOrchestrator, freshReviewer } from "./resume";
+import { planJobEnded } from "./rounds";
 import { abandonThread, threadsAwaitingCommit } from "./threads";
 import { errMsg } from "./verdict";
 import { artistBusy, artistNextMessage, artistPending } from "./writeTools";
@@ -489,6 +490,11 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
   if (limit) {
     putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
     return pauseForLimit(run, sid, roleId, limit);
+  }
+  // Correcting the set plan (rounds.ts): done only when it is committed.
+  if (isLive(run) && run.plan_job?.session_id === sid) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    return planJobEnded(getRun(run.id) ?? run, sid, progressed) ?? { ok: true };
   }
   if (progressed) {
     putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });

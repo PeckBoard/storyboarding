@@ -182,3 +182,22 @@ export function bigDocs(scale = 1, status = "needs-owner", id = BIG_ID) {
   docs[`backup/${id}/20261219:ledger/${id}`] = { c: "ledger", k: id, parts: 40, bytes: 2400000 };
   return docs;
 }
+
+/// The same run closed at its round cap, everything triaged and still open,
+/// ready for more fix rounds (src/rounds.ts). No environment model, so the
+/// arbiter has no plan case to decide first.
+export function closedRun(docs, id = BIG_ID) {
+  const run = docs[`runs/${id}`];
+  Object.assign(run, { status: "closed", phase: "close", outcome: "closed_with_open_findings", owner_reason: null, env_rev: 0, closing: { reason: "round cap 3", at: LATER, final_review_id: "rvbig3" } });
+  run.settings.fix_model = "mock:block";
+  const last = docs[`reviews/${id}:rvbig3`];
+  last.kind = "final";
+  last.triaged = [];
+  for (const [k, e] of Object.entries(docs)) {
+    if (!k.startsWith(`ledger/${id}/`)) continue;
+    Object.assign(e, { status: "open", pending_resolution: null });
+    last.triaged.push(e.id);
+  }
+  for (const p of docs[`panes/${id}:4`].items) docs[`img/${p.image}`] = { mime: "image/png", width: 1600, height: 900, chunks: 1, base64_len: 4 };
+  return docs;
+}

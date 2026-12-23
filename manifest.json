@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.10.2",
+  "version": "1.11.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -400,7 +400,7 @@
     },
     {
       "name": "sbr_resume",
-      "description": "Resume a needs-owner, failed or cancelled run, or a reviewing run with a failed role, as Resume run on the Storyboards page does: each unfinished session is sent only what it still owes. Refused until the run is migrated and every repair is made. No finding changes status and the round cap is not raised. Use it only when the owner asks. It takes two calls: the dry run (the default) writes nothing and answers exactly what would change plus a confirm token; to apply, call again with the same arguments, dry_run: false and that token. A token that no longer matches the run is refused: run the dry run again. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse. So is a subagent of one.",
+      "description": "Resume a needs-owner, failed or cancelled run, or a reviewing run with a failed role, as Resume run on the Storyboards page does: each unfinished session is sent only what it still owes. Refused until the run is migrated and every repair is made. No finding changes status and the round cap is not raised, unless more_rounds allows more fix rounds: each redraws or fixes every pane with open findings once, then reviews the changes. Use it only when the owner asks. It takes two calls: the dry run (the default) writes nothing and answers exactly what would change plus a confirm token; to apply, call again with the same arguments, dry_run: false and that token. A token that no longer matches the run is refused: run the dry run again. A session that belongs to a storyboarding run (its orchestrator, a reviewer, the environment builder) is refused, so runs never recurse. So is a subagent of one.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -415,6 +415,12 @@
           "note": {
             "type": "string",
             "description": "Optional: a note for the orchestrator, sent word for word as this session's, not the owner's (max 2000 characters)."
+          },
+          "more_rounds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "description": "Optional: allow this many more fix rounds (1 to 10). Also reopens a run that closed with open findings."
           },
           "model": {
             "type": "string",
@@ -2014,7 +2020,7 @@
     },
     {
       "name": "sbr_arbiter_decide",
-      "description": "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept or reject after looking at the pane before and after. It never waives, never changes a severity and decides nothing but the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
+      "description": "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept (keep names the asks it does not fix) or reject after looking at the pane before and after; plan: drawing or plan, whichever is wrong. It never waives, never changes a severity and decides nothing but the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2035,7 +2041,9 @@
               "choose",
               "no-change",
               "accept",
-              "reject"
+              "reject",
+              "drawing",
+              "plan"
             ],
             "description": "The decision, of those its kind takes."
           },
@@ -2049,7 +2057,7 @@
           },
           "must_change": {
             "type": "string",
-            "description": "With open: what exactly has to change (max 600 characters)."
+            "description": "With open or plan: what exactly has to change (max 600 characters)."
           },
           "proposal_id": {
             "type": "string",
@@ -2060,7 +2068,7 @@
             "items": {
               "type": "string"
             },
-            "description": "With choose on a conflict: the ledger ids to do."
+            "description": "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open."
           },
           "decisions": {
             "type": "array",
@@ -2080,7 +2088,9 @@
                     "choose",
                     "no-change",
                     "accept",
-                    "reject"
+                    "reject",
+                    "drawing",
+                    "plan"
                   ]
                 },
                 "reason": {

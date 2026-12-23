@@ -74,6 +74,7 @@ import { argsOf, optString, reqString, str } from "./validate";
 import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById, findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap, readShards, rget, saveLedgerEntry } from "./records";
 import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
+import { buildPaneTickets, extended, paneFacts } from "./rounds";
 import { errMsg } from "./verdict";
 
 export const FIXDESK = "fixdesk";
@@ -132,6 +133,8 @@ export interface FixTicket {
   proposal: FixProposal | null;
   conflicts: { ledger_ids: string[]; note: string; at: string; decided?: { by: string; keep: string[]; note: string; at: string } }[];
   decided: { by: string; at: string; note: string } | null;
+  /// More fix rounds (rounds.ts): the whole pane is redrawn, not its boxes.
+  whole?: boolean;
 }
 
 export type RoundStatus = "working" | "done" | "stalled" | "skipped";
@@ -419,7 +422,7 @@ export function unroutedRulings(run: Run): string[] {
     .map((e) => e.id);
 }
 
-function markRouted(run: Run, ids: string[]): void {
+export function markRouted(run: Run, ids: string[]): void {
   batchDigests(() => {
     for (const id of ids) {
       const e = getLedgerEntry(run.id, id);
@@ -453,6 +456,11 @@ export function featherPx(width: number, height: number): number {
 export function compositeCommands(run: Run, t: FixTicket, edit: string, out: string): string[] {
   const W = t.width;
   const H = t.height;
+  if (t.whole) {
+    const im = (bin: string) => `${bin} ${edit} -resize ${W}x${H}! -quality 90 ${out}`;
+    const whole: Record<string, string> = { magick: im("magick"), convert: im("convert"), ffmpeg: `ffmpeg -y -loglevel error -i ${edit} -vf scale=${W}:${H} -frames:v 1 -q:v 2 ${out}` };
+    return (run.converter ? [run.converter] : ["magick", "convert", "ffmpeg"]).map((c) => whole[c]);
+  }
   const F = featherPx(W, H);
   const draws = t.rects
     .map(([x0, y0, x1, y1]) => {
@@ -500,6 +508,12 @@ export function fixDeskPrompt(run: Run): string {
     "   ticket gives (fill in the generated file name; plain command, no shell). Pixels outside the",
     "   boxes must stay the original's.",
     `4. Hand it in: sbr_fix_proposed({ ticket_id, path }). ${auto ? "The arbiter" : "The owner"} accepts or rejects it.`,
+    ...(run.extension
+      ? [
+          "A ticket marked WHOLE PANE is a redraw: one new image of the whole pane with every ask right, converted with the",
+          "command the ticket gives, no boxes. It names its references and the shot row; do not keep what the asks call wrong.",
+        ]
+      : []),
     "If two asks contradict each other and you cannot satisfy both, call",
     auto
       ? "sbr_fix_conflict({ ticket_id, ledger_ids, note }) naming BOTH sides: the arbiter chooses."
@@ -514,6 +528,26 @@ export function fixDeskPrompt(run: Run): string {
 
 export function ticketBrief(run: Run, t: FixTicket): string {
   const out = fixPath(run.id, t.id);
+  if (t.whole) {
+    const [cmd, ...others] = compositeCommands(run, t, "<generated>", out);
+    return [
+      `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
+      "WHOLE PANE: redraw this pane so that ALL of these are right. Several may be the same problem in other words;",
+      "where two contradict, follow the shot row below. Keep the characters on model and the set as the panes around it show it:",
+      ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
+      ...paneFacts(run, t.label),
+      "",
+      `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) and the panes next to it (${[t.pane - 1, t.pane + 1].filter((p) => p >= 0 && p < run.pane_count).join(" and ")}), and at the references named above.`,
+      "2. Generate ONE new image of the whole pane, same style and aspect, then end your turn.",
+      `3. Next turn: if ${fixesDir(run.id)}/ does not exist yet, run_command \`mkdir -p ${fixesDir(run.id)}\` once.`,
+      "   Then convert it with run_command, <generated> = the file name your image tool reported (only if",
+      "   unknown, the newest file in .peckboard/generated-images/ created after this brief — LOOK at it):",
+      `   \`${cmd}\``,
+      ...(others.length ? [`   If that converter is missing, in order: ${others.map((c) => `\`${c}\``).join(" , then ")}`] : []),
+      `   The result must stay ${t.width}×${t.height} px and at most 1 MiB.`,
+      `4. sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
+    ].join("\n");
+  }
   const [first, ...rest] = compositeCommands(run, t, "<generated>", out);
   const asks = t.asks.map((a, i) => {
     const [x0, y0, x1, y1] = t.rects[i];
@@ -573,8 +607,8 @@ function nextQueued(round: FixRound): FixTicket | null {
 }
 
 /// Add tickets for the arbiter's rulings to a round that is done painting.
-function supplementRound(run: Run, review: Review, round: FixRound): boolean {
-  const built = buildTickets(run, review, true);
+export function supplementRound(run: Run, review: Review, round: FixRound): boolean {
+  const built = extended(run) ? buildPaneTickets(run, review) : buildTickets(run, review, true);
   const have = new Set(round.tickets.map((t) => t.id));
   const more = built.tickets.map((t) => {
     let id = t.id;
@@ -582,7 +616,13 @@ function supplementRound(run: Run, review: Review, round: FixRound): boolean {
     have.add(id);
     return { ...t, id };
   });
-  if (!more.length || !round.model || !round.session_id) return false;
+  const model = round.model ?? (extended(run) ? fixModelOf(run) : null);
+  if (!more.length || !model || (!round.session_id && !extended(run))) return false;
+  round.model = model;
+  // Never painted, and their asks are on the new tickets.
+  if (extended(run)) {
+    for (const t of round.tickets) if (t.status === "queued" || t.status === "briefed") Object.assign(t, { status: "rejected", decided: { by: "the plugin", at: nowIso(), note: "no image was made; a later ticket replaces it" } });
+  }
   round.tickets.push(...more);
   // A fresh session for them, like a restart.
   round.status = "stalled";
@@ -647,7 +687,7 @@ export function startFixDesk(run: Run, review: Review, explicit: boolean): { rou
   if (existing) {
     round = existing;
   } else {
-    const built = buildTickets(run, review);
+    const built = extended(run) ? buildPaneTickets(run, review) : buildTickets(run, review);
     round = {
       run_id: run.id,
       review_id: review.id,
@@ -961,7 +1001,7 @@ function decidedBy(t: FixTicket): string {
 /// Accept a proposed fix: a new storyboard revision with the fixed pane, and
 /// one change for every fix accepted while its change review still batches.
 /// `arb`: the arbiter accepts it (arbiter.ts), not the owner.
-export function acceptTicket(runId: string, ticketId: string, by: string, arb?: { sid: string; reason: string }): Record<string, unknown> {
+export function acceptTicket(runId: string, ticketId: string, by: string, arb?: { sid: string; reason: string; keep?: string[] }): Record<string, unknown> {
   const run = requireRun(runId);
   tick(run);
   const fresh = requireRun(run.id);
@@ -1018,7 +1058,9 @@ export function acceptTicket(runId: string, ticketId: string, by: string, arb?: 
     }
   }
 
-  const ids = ticket.asks.map((k) => k.ledger_id);
+  // What the arbiter says the image does not fix stays open for the next round.
+  const keep = arb?.keep ?? [];
+  const ids = ticket.asks.map((k) => k.ledger_id).filter((id) => !keep.includes(id));
   let changeId: string;
   let reviewId: string;
   if (joining && batching && batchReview) {
@@ -1069,7 +1111,7 @@ export function acceptTicket(runId: string, ticketId: string, by: string, arb?: 
       // a waived entry stays waived
     }
   }
-  return { ticket_id: ticket.id, status: ticket.status, sb_rev: reg.sb_rev, change_id: changeId, review_id: reviewId, joined: joining };
+  return { ticket_id: ticket.id, status: ticket.status, sb_rev: reg.sb_rev, change_id: changeId, review_id: reviewId, joined: joining, ...(keep.length ? { still_open: keep } : {}) };
 }
 
 export function rejectTicket(runId: string, ticketId: string, by: string, note: string): Record<string, unknown> {

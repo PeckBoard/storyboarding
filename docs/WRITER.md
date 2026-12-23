@@ -293,6 +293,25 @@ session a message every 15 minutes (core parks no subagent's turn). A deleted
 session lifts the pause and is replaced. Others that hit a limit meanwhile are
 told to go on.
 
+**More fix rounds** (`rounds.ts`, 1.11.0): `sbr_resume({ run_id, more_rounds })`
+(1 to 10) takes a stopped run, or one that closed with open findings, off its
+way to the end (`run.extension`). Its last review is triaged like any other;
+then each round:
+
+1. A pane with open geospatial, framing or computed findings is one arbiter case
+   (`plan`): `drawing` or `plan` is wrong. What the plan has wrong goes to a
+   fresh environment builder in one job (`run.plan_job`); its commit is one
+   change, and no image is made for those findings.
+2. Everything open, whichever review found it, is one ticket per pane
+   (`buildPaneTickets`, at most 24 asks). A pane with a RESTAGE, a finding with
+   no box, a computed one or more than 4 asks is redrawn whole (`whole`).
+3. The arbiter accepts an image that is better and names in `keep` the asks it
+   does not fix; the others are fixed on its authority.
+4. The change review covers the images and the plan.
+
+The run closes when nothing is open, after the rounds given, or when a round
+left more than 90% of the findings open. An entry that regressed twice does not
+end it.
 **The clock**: core's `timer.tick` hook (about every 30 s, not under
 `PECKBOARD_NO_RESUME`) ticks every live autonomous run, so nothing waits for an
 open page.
@@ -1082,7 +1101,7 @@ migration/<run>:report:<n>       one part of the report's full lists, < 150 KB
 
 - **Shards.** An index shard is cut at 48 KB (`INDEX_SHARD_BYTES`); readers
   also probe one shard past the head's count, so a shard written before its
-  head update is never lost. `LIMITS.ledger` is 2000 per run and
+  head update is never lost. `LIMITS.ledger` is 5000 per run and
   `LIMITS.findings` 1200 per review (tested at 1,050 entries and findings
   with maximum-length text).
 - **Identity.** Every entry has a permanent `uid` (`le_…`). `SB-Fnnn` is a

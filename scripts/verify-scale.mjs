@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { BIG_ID, BIG_ROLES, bigDocs, didOf, sidOf } from "../test/bigSeed.mjs";
+import { BIG_ID, BIG_ROLES, bigDocs, closedRun, didOf, sidOf } from "../test/bigSeed.mjs";
 
 const info = JSON.parse(fs.readFileSync(process.argv[2] || "tmp-sb-scratch/info.json", "utf8"));
 const scale = Number(process.argv[3] || 1);
@@ -20,6 +20,10 @@ const id = BIG_ID;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const docs = bigDocs(scale);
+// `rounds` as the third argument: the run closed with everything open, and more
+// fix rounds are asked for (src/rounds.ts).
+const rounds = process.argv[4] === "rounds";
+if (rounds) closedRun(docs);
 docs[`runs/${id}`].folder_id = info.folder_id;
 const file = fs.readdirSync(info.data).filter((f) => /\.(db|sqlite3?)$/.test(f)).map((f) => path.join(info.data, f))[0];
 const db = new DatabaseSync(file);
@@ -131,6 +135,19 @@ for (const round of ["first", "again"]) {
   await route("GET run", "GET", `${API}/run?id=${id}`);
   await route("GET sessions", "GET", `${API}/sessions?id=${id}`);
   await route("GET room (29 posts)", "GET", `${API}/room?id=${id}&channel=${didOf(10)}`);
+if (rounds) {
+  // Everything open and triaged: the resume makes a ticket for every pane.
+  const r = await route("POST resume more_rounds", "POST", `${API}/resume`, { id, more_rounds: 2 });
+  await route("GET run (fix round)", "GET", `${API}/run?id=${id}`);
+  await tool("sbr_get", { id });
+  const d = new DatabaseSync(file);
+  const n = d.prepare("SELECT count(*) AS n FROM plugin_data WHERE plugin_id='storyboarding' AND collection='fixdesk' AND key LIKE ?").get(`${id}:rvbig3/%`).n;
+  d.close();
+  console.log(`     ${n} tickets; run ${r?.run?.status}`);
+  if (n !== 115) report("a ticket for every pane", { status: 200, text: "", ms: 0 }, `${n} tickets`);
+  console.log(failed ? `${failed} call(s) FAILED` : "all calls answered");
+  process.exit(failed ? 1 : 0);
+}
   await route("GET findings", "GET", `${API}/findings?id=${id}&review=rvbig0`);
 }
 await tool("sbr_list", {});
