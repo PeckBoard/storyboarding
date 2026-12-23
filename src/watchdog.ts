@@ -480,6 +480,29 @@ function nudgeRole(
 // reviewer was told it "stopped without finishing" right after writing its
 // ledger updates, because every turn end counted as silent.)
 
+/// The environment builder committed a decided change and more wait: it goes on
+/// at once, not when it has been quiet for a while. Only while the number that
+/// waits goes down, so a session that commits nothing is not sent round.
+function nextDecision(run: Run, sid: string): Record<string, unknown> | null {
+  const entry = getSessionIndex(sid);
+  if (!entry || run.env_session_id !== sid) return null;
+  const waiting = threadsAwaitingCommit(run.id);
+  const before = typeof entry.waited === "number" ? entry.waited : Infinity;
+  if (waiting.length === entry.waited) return null;
+  putSessionIndex(sid, { ...entry, waited: waiting.length });
+  if (!waiting.length || waiting.length > before) return null;
+  try {
+    orchestrateSend(
+      sid,
+      `Storyboarding run ${run.id}: ${waiting.length} decided change${waiting.length === 1 ? "" : "s"} still wait${waiting.length === 1 ? "s" : ""} for your commit: ` +
+        `issue thread${waiting.length === 1 ? "" : "s"} ${waiting.map((t) => t.id).join(", ")}. Apply them one after another in this turn: for each, sbr_thread_get shows its ` +
+        `\`apply_instructions\`; run its upsert and its commit, then take the next. ${AUTONOMOUS_LINE}`,
+    );
+    return { ok: true, continued: waiting.length };
+  } catch (_e) {
+    return null; // gone: checkSessions finds it
+  }
+}
 function helperEnded(run: Run, sid: string, roleId: string, payload: any): Record<string, unknown> {
   const entry = getSessionIndex(sid);
   if (!entry) return { ok: true };
@@ -501,6 +524,7 @@ function helperEnded(run: Run, sid: string, roleId: string, payload: any): Recor
     // The findings reviewer has set the ledger: the fix desk can start.
     if (roleId === "findings_reviewer") maybeAutoFixDesk(getRun(run.id) ?? run);
     const more = roleId === "findings_reviewer" && isAutonomous(run) && isLive(run) ? triagerEnded(getRun(run.id) ?? run, sid) : null;
+    if (roleId === "environment_builder" && isAutonomous(run) && isLive(run)) return nextDecision(getRun(run.id) ?? run, sid) ?? { ok: true, progress: true };
     return more ?? { ok: true, progress: true };
   }
   // A helper of a paused run is not silent: there is nothing for it to do.

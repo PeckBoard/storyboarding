@@ -157,6 +157,15 @@ describe("issue threads: a committed decision is recognised", () => {
     ok("sbr_env_commit", { run_id: s.runId, summary: `issue thread ${two}` }, ENV);
     expect(threadOf(s.runId, two)).toMatchObject({ status: "decided", apply: { change_id: null, note: expect.stringContaining("does not contain") } });
 
+    // In an autonomous run the builder is sent on to what still waits at once,
+    // and not again while it commits nothing.
+    const r = getRun(s.runId)!;
+    putRun({ ...r, settings: { ...r.settings, autonomous: true } });
+    expect(ended(ENV.sessionId)).toMatchObject({ continued: 1 });
+    expect(s.host.sent.filter((m) => m.session_id === ENV.sessionId).pop()!.text).toContain(`issue thread ${two}. Apply them`);
+    ok("sbr_env_get", { run_id: s.runId }, ENV);
+    expect(ended(ENV.sessionId)).toMatchObject({ progress: true });
+    putRun({ ...getRun(s.runId)!, settings: { ...r.settings, autonomous: false } });
     // As 1.11.0 left them: committed, refused, waiting for good.
     const t = threadOf(s.runId, one);
     putThread({ ...t, status: "decided", apply: { ...t.apply!, change_id: null } });

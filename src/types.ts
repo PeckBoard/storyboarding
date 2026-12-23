@@ -625,6 +625,9 @@ export interface SessionIndex {
   /// turn ended: a turn that moved it on is not a silent turn.
   progress_seq?: number;
   seq_at_last_end?: number;
+  /// The environment builder: decided changes that waited for its commit when
+  /// it was last sent on to them (watchdog `nextDecision`).
+  waited?: number;
 }
 
 /// `img/<sha>`: the header of a chunked image.

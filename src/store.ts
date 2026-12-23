@@ -331,6 +331,7 @@ export function getSessionIndex(sessionId: string): SessionIndex | null {
     idle_ends: Number(v.idle_ends) || 0,
     progress_seq: Number(v.progress_seq) || 0,
     seq_at_last_end: Number(v.seq_at_last_end) || 0,
+    ...(typeof v.waited === "number" ? { waited: v.waited } : {}),
   };
 }
 
