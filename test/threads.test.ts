@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { API } from "../src/http";
-import { getThread } from "../src/threads";
+import { getThread, putThread, settleCommitted } from "../src/threads";
 import { getLedger, getRun, listChanges, putEnv, putRun, putSessionIndex } from "../src/store";
 import { THREAD_ROUND_CAP, emptyEnv } from "../src/types";
 import { PNG_1X1, runHost, setHandlers } from "./fakeHost";
@@ -123,6 +123,48 @@ describe("issue threads: decided by consensus", () => {
     // A later commit records nothing more for it.
     ok("sbr_env_upsert", { run_id: s.runId, items: [{ id: "CT-1", x: 3.1 }] }, ENV);
     expect(ok("sbr_env_commit", { run_id: s.runId }, ENV).threads_applied).toBeUndefined();
+  });
+});
+
+describe("issue threads: a committed decision is recognised", () => {
+  it("on a host that hands documents back with sorted keys, as core does; a commit names whose it is", () => {
+    const s = seed();
+    const sorted = (v: any): any =>
+      Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v;
+    const read = s.host.handlers.peckboard_store_get;
+    s.host.handlers.peckboard_store_get = (i: any) => sorted(read(i));
+    const other = seedEntry(s.runId, { pane: 2, role: "geospatial", message: "Lens is inside the wall" });
+    const camera = (pane: number, x: number) => ({ kind: "env", patch: { cameras: { [pane]: { x, y: 1.145, z: 1.2, yawDeg: 234.926, pitchDeg: -27.582, fovDeg: 23.539, aspect: 1.778 } } } });
+    const decide = (ids: string[], proposal: any) => {
+      const tid = ok("sbr_thread_open", { ledger_ids: ids, topic: "camera", question: "Where does the camera stand?", invite: ["geospatial"] }, FRAMING).thread_id as string;
+      say(tid, FRAMING, "propose", { proposal });
+      say(tid, GEO, "agree", { proposal_id: "P1" });
+      expect(threadOf(s.runId, tid).status).toBe("decided");
+      return tid;
+    };
+    const one = decide([s.entry], camera(1, 2.395));
+    const two = decide([other], camera(2, 3.08));
+    ok("sbr_env_upsert", { run_id: s.runId, ...camera(1, 2.395).patch }, ENV);
+    const told = s.host.sent.length;
+    const out = ok("sbr_env_commit", { run_id: s.runId, summary: `issue thread ${one}: pane 1 camera` }, ENV);
+    expect(out.threads_applied).toEqual([{ thread_id: one, change_id: expect.any(String) }]);
+    expect(threadOf(s.runId, one).status).toBe("applied");
+    // The one still to be applied waits, and nobody is told it failed.
+    expect(threadOf(s.runId, two)).toMatchObject({ status: "decided", apply: { note: "" } });
+    expect(s.host.sent.slice(told).some((m) => m.text.includes("does not contain the decided change"))).toBe(false);
+    // Its own commit without the change is still refused.
+    ok("sbr_env_upsert", { run_id: s.runId, cameras: { "2": { x: 9, y: 1, yawDeg: 0 } } }, ENV);
+    ok("sbr_env_commit", { run_id: s.runId, summary: `issue thread ${two}` }, ENV);
+    expect(threadOf(s.runId, two)).toMatchObject({ status: "decided", apply: { change_id: null, note: expect.stringContaining("does not contain") } });
+
+    // As 1.11.0 left them: committed, refused, waiting for good.
+    const t = threadOf(s.runId, one);
+    putThread({ ...t, status: "decided", apply: { ...t.apply!, change_id: null } });
+    const before = listChanges(run(s.runId)).length;
+    expect(settleCommitted(s.runId)).toBe(true);
+    expect(threadOf(s.runId, one)).toMatchObject({ status: "applied", apply: { change_id: expect.any(String) } });
+    expect(listChanges(run(s.runId)).length).toBe(before + 1);
+    expect(settleCommitted(s.runId)).toBe(false);
   });
 });
 

@@ -34,7 +34,7 @@ import { allPanes, closingReasons } from "./rules";
 import { failRun, resumeFromPause } from "./runs";
 import { latestSeq, tailState } from "./sessionsView";
 import { appendActivity, clip, getRun, getSessionIndex, isStorageError, listReviews, listRuns, nowIso, putReview, putRun, requireRun } from "./store";
-import { listThreads, threadsAwaitingCommit, threadsBusy } from "./threads";
+import { listThreads, settleCommitted, threadsAwaitingCommit, threadsBusy } from "./threads";
 import { type Review, type Run, type RunOutcome, LIMITS, drawingModel, isAutonomous, isLedgerSettled, isLive, roleName } from "./types";
 import { errMsg } from "./verdict";
 import { sendProbe } from "./wake";
@@ -61,7 +61,7 @@ export const AUTO_MS = {
 /// Reviews after which a run goes on to close, whatever is still open.
 export function reviewBound(run: Run): number {
   const x = run.extension;
-  return Math.max(4 + 2 * Math.max(1, Number(run.settings.roundCap) || 1), Number(run.review_base) || 0, x ? x.reviews + 2 * x.rounds + 1 : 0);
+  return Math.max(4 + 2 * Math.max(1, Number(run.settings.roundCap) || 1), Number(run.review_base) || 0, x ? x.reviews + 4 * x.rounds + 1 : 0);
 }
 
 // ── Replacing sessions ──────────────────────────────────────────────────────
@@ -377,6 +377,11 @@ function step(first: Run): void {
     const changes = reviews.filter((r) => r.kind === "change" && r.status === "done").length;
     const why = capReason(run, ledgerLite(run.id), changes);
     if (why) startClosing(run, why);
+  }
+  // A decided change that is committed but was never recorded.
+  if (settleCommitted(run.id)) {
+    run = requireRun(run.id);
+    reviews = listReviews(run);
   }
   if (triagePending(run)) return;
   if (run.asks_due) {

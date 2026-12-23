@@ -299,6 +299,14 @@ function send(sid: string | null, text: string): boolean {
   }
 }
 
+/// A value as text with its keys in order: core hands stored documents back
+/// with their keys sorted, so the same camera must not compare as another one.
+function canonical(v: unknown): string {
+  return (
+    JSON.stringify(v, (_k, x) => (isObj(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, (x as Record<string, unknown>)[k]])) : x)) ?? "undefined"
+  );
+}
+
 /// A thread event on the run room's finding channels (docs/WRITER.md, Run
 /// Chat Room): the threads are the change debates, the channels the record
 /// of everything said about a finding. A pane-only thread posts on general.
@@ -320,7 +328,7 @@ export function commitMismatch(run: Run, p: ThreadProposal, kind: "env" | "look"
     const st = states.find((s) => s.from_pane === raw.from_pane) as Record<string, unknown> | undefined;
     if (!st) return `the committed look timeline has no ${ch} state from pane ${String(raw.from_pane)}`;
     const norm = (v: unknown) => (typeof v === "string" ? v.trim() : (v ?? null));
-    const bad = Object.keys(raw).filter((k) => JSON.stringify(norm(st[k])) !== JSON.stringify(norm(raw[k])));
+    const bad = Object.keys(raw).filter((k) => canonical(norm(st[k])) !== canonical(norm(raw[k])));
     return bad.length ? `look ${ch} from pane ${String(raw.from_pane)}: ${bad.join(", ")} differ from the decision` : null;
   }
   const committed = Number(run.env_rev) > 0 ? getEnv(run.id, Number(run.env_rev)) : null;
@@ -331,7 +339,7 @@ export function commitMismatch(run: Run, p: ThreadProposal, kind: "env" | "look"
   } catch (e) {
     return `the decided patch does not apply to the commit: ${errMsg(e)}`;
   }
-  const diff = ENV_SECTIONS.filter((k) => JSON.stringify((committed as any)[k]) !== JSON.stringify((again as any)[k]));
+  const diff = ENV_SECTIONS.filter((k) => canonical((committed as any)[k]) !== canonical((again as any)[k]));
   if (!diff.length) return null;
   return `the committed model still differs from the decision in ${diff.join(", ")} (${envLines(committed, again, p.patch).join("; ")})`;
 }
@@ -849,8 +857,39 @@ export function decidedArtFix(runId: string, ledgerId: string): string | null {
 
 /// `sbr_env_commit` / `sbr_look_commit` succeeded: every decided thread
 /// waiting for that commit records ONE change citing it and its ledger ids.
-export function threadsAfterCommit(runId: string, kind: "env" | "look"): { thread_id: string; change_id: string | null; refused?: string }[] {
+/// `summary` is the commit's own; `quiet` looks again without a commit
+/// (`settleCommitted`): it records what is there and refuses nothing.
+export function threadsAfterCommit(runId: string, kind: "env" | "look", opts: { summary?: string; quiet?: boolean } = {}): { thread_id: string; change_id: string | null; refused?: string }[] {
   const out: { thread_id: string; change_id: string | null; refused?: string }[] = [];
+  // Recording a change ticks the run, which may look again (settleCommitted).
+  if (recording) return out;
+  recording = true;
+  try {
+    return recordCommitted(runId, kind, opts, out);
+  } finally {
+    recording = false;
+  }
+}
+
+let recording = false;
+
+/// Decided changes that are in the committed model already but were never
+/// recorded (before 1.11.1 a stored camera compared as different from the same
+/// camera): recorded now. True when there was one.
+export function settleCommitted(runId: string): boolean {
+  const waiting = threadsAwaitingCommit(runId);
+  let n = 0;
+  for (const kind of ["env", "look"] as const) if (waiting.some((t) => t.apply!.kind === kind)) n += threadsAfterCommit(runId, kind, { quiet: true }).length;
+  return n > 0;
+}
+
+function recordCommitted(
+  runId: string,
+  kind: "env" | "look",
+  opts: { summary?: string; quiet?: boolean },
+  out: { thread_id: string; change_id: string | null; refused?: string }[],
+): { thread_id: string; change_id: string | null; refused?: string }[] {
+  const named = new Set([...(opts.summary ?? "").matchAll(/\bissue thread (T-\d+)\b/gi)].map((m) => m[1].toUpperCase()));
   for (const t of listThreads(runId)) {
     if ((t.status !== "decided" && t.status !== "ruled") || t.apply?.kind !== kind || t.apply.change_id) continue;
     const run = requireRun(runId);
@@ -866,6 +905,9 @@ export function threadsAfterCommit(runId: string, kind: "env" | "look"): { threa
     // finding channels), so a decision is never recorded as applied when it
     // was not.
     const mismatch = commitMismatch(run, p, kind);
+    // Not this thread's commit: the builder applies one decision at a time,
+    // and says which in the summary. The others go on waiting.
+    if (mismatch && (opts.quiet || (named.size && !named.has(t.id)))) continue;
     if (mismatch) {
       const note = `the commit does not contain the decided change: ${mismatch}`;
       if (t.apply.note !== note) {

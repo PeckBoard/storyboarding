@@ -357,7 +357,7 @@ export function toolEnvCommit(args: any, context: any): unknown {
     if (review.env_rev === rev) wrote += recordComputedFindings(requireRun(fresh.id), review).length;
   }
   // A decided issue thread this commit applies: ONE change citing it (threads.ts).
-  const applied = threadsAfterCommit(fresh.id, "env");
+  const applied = threadsAfterCommit(fresh.id, "env", { summary: summary ?? "" });
   // The arbiter's corrections of a fix round: one change too (rounds.ts).
   planCommitted(fresh.id, sid);
 

@@ -53,7 +53,11 @@ export function capReason(run: Run, entries: LedgerLite[], changesDone: number):
   const x = run.extension;
   if (!x || !isAutonomous(run)) return ownerPauseReason(entries, changesDone, run.settings.roundCap);
   const open = entries.filter((e) => !isLedgerSettled(e.status)).length;
-  return open && changesDone - x.changes >= x.rounds ? `all ${x.rounds} extra fix round${x.rounds === 1 ? "" : "s"} have run and ${open} finding${open === 1 ? " is" : "s are"} still open` : null;
+  // Rounds are the times everything open went to the fix desk. A review in
+  // between, of what an issue thread changed, is none.
+  const last = [...listReviews(run)].reverse().find((r) => r.status === "done");
+  const used = x.routed.length >= x.rounds && !!last && !x.routed.includes(last.id);
+  return open && used ? `all ${x.rounds} extra fix round${x.rounds === 1 ? "" : "s"} have run and ${open} finding${open === 1 ? " is" : "s are"} still open` : null;
 }
 
 /// The finished review the round works on; null while one runs.
