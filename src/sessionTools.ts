@@ -1307,10 +1307,11 @@ export function toolPaneImage(args: any, context: any): unknown {
   const run = requireRun(entry.run_id);
   tick(run);
   const fresh = requireRun(run.id);
-  // A reviewer sees the revision ITS review froze; every other run session
-  // (orchestrator, environment builder, findings reviewer) sees the latest.
+  // A reviewer sees the revision ITS review froze while that review runs; every
+  // other run session, and a reviewer asked about a finding afterwards, sees
+  // the panes as they are now, which is what a proposal is about.
   const review = entry.review_id ? getReview(fresh.id, entry.review_id) : null;
-  const sbRev = review ? review.sb_rev : fresh.sb_rev;
+  const sbRev = review && review.status === "running" ? review.sb_rev : fresh.sb_rev;
   const panes = getPanes(fresh.id, sbRev);
   if (!panes.length) {
     throw new Error(`run ${fresh.id} has no panes at storyboard revision ${sbRev} yet`);
@@ -1339,6 +1340,9 @@ export function toolPaneImage(args: any, context: any): unknown {
     kind: ticket ? "proposed_fix" : wantPage ? "page" : "pane",
     sb_rev: sbRev,
     sha,
+    // The file of this image. An accepted fix is a file of its own; the first
+    // drawing stays where it was.
+    ...(!ticket && !wantPage && p.image_path ? { file: p.image_path } : {}),
     mime: img.meta.mime,
     width: img.meta.width,
     height: img.meta.height,

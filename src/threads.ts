@@ -301,7 +301,7 @@ function send(sid: string | null, text: string): boolean {
 
 /// A value as text with its keys in order: core hands stored documents back
 /// with their keys sorted, so the same camera must not compare as another one.
-function canonical(v: unknown): string {
+export function canonical(v: unknown): string {
   return (
     JSON.stringify(v, (_k, x) => (isObj(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, (x as Record<string, unknown>)[k]])) : x)) ?? "undefined"
   );

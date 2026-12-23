@@ -24,12 +24,12 @@ import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
 import { lookLine } from "./looks";
 import { AUTONOMOUS_LINE, onModelLine, paneRowLines } from "./prompt";
-import { findingsById, findingsLite, getLedgerEntry, ledgerLite } from "./records";
+import { findingsById, findingsLite, getLedgerEntry, ledgerLite, shortHash } from "./records";
 import { ARBITER } from "./report";
 import { ownerPauseReason } from "./rules";
-import { appendActivity, clip, getDoc, getDrawing, getImageMeta, getPanes, getShotPlan, listReviews, nowIso, putDoc, putDrawing, putRun, putSessionIndex, putShotPlan, requireRun } from "./store";
-import { decidedArtFix } from "./threads";
-import { type Finding, type LedgerLite, type Review, type Run, type Severity, LIMITS, drawingModel, isAutonomous, isLedgerSettled } from "./types";
+import { appendActivity, clip, getChange, getDoc, getDrawing, getEnv, getImageMeta, getPanes, getShotPlan, listReviews, nowIso, putDoc, putDrawing, putRun, putSessionIndex, putShotPlan, requireRun } from "./store";
+import { canonical, decidedArtFix } from "./threads";
+import { type EnvModel, type Finding, type LedgerLite, type Review, type Run, type Severity, LIMITS, drawingModel, isAutonomous, isLedgerSettled } from "./types";
 import { errMsg } from "./verdict";
 import { type Restage, applyRestage, currentShotPlan, firstDrawnByCast, placedPlan, restageFromFinding } from "./writeTools";
 /// Asks a pane may have and still get an area fix.
@@ -79,6 +79,8 @@ export interface Side {
   ledger_ids: string[];
   by_session: string;
   at: string;
+  /// What the pane and its plan were when it was decided (`paneStates`).
+  key?: string;
 }
 
 interface SidesDoc {
@@ -96,6 +98,73 @@ function putSides(runId: string, reviewId: string, doc: SidesDoc): void {
   putDoc(ARBITER, `${runId}:sides:${reviewId}`, doc);
 }
 
+/// What a pane shows and what the set plan says of it at two revisions, as one
+/// key: its image, its camera, who stands where, and the set itself.
+/// `around`: the panes next to it too.
+export function paneStates(run: Run): (sbRev: number, envRev: number, pane: number, around?: boolean) => string {
+  const images = new Map<number, (string | null)[]>();
+  const envs = new Map<number, { set: string; env: EnvModel | null }>();
+  return (sbRev, envRev, pane, around = false) => {
+    if (!images.has(sbRev)) images.set(sbRev, getPanes(run.id, sbRev).map((p) => p.image ?? p.page_image ?? null));
+    if (!envs.has(envRev)) {
+      const env = envRev > 0 ? getEnv(run.id, envRev) : null;
+      envs.set(envRev, { env, set: env ? shortHash(canonical([env.rooms, env.walls, env.doors, env.items, env.characters, env.setStates])) : "" });
+    }
+    const img = images.get(sbRev)!;
+    const { env, set } = envs.get(envRev)!;
+    const at = String(pane);
+    return shortHash(canonical([around ? [img[pane - 1] ?? null, img[pane] ?? null, img[pane + 1] ?? null] : (img[pane] ?? null), set, env?.cameras[at] ?? null, env?.positions[at] ?? null]));
+  };
+}
+
+/// The decisions of this review, with those of the reviews before it on panes
+/// that are still as they were then: the same question is not asked twice. A
+/// decision without a key (1.11.2 and before) was made on what its review froze.
+function carrySides(run: Run, review: Review): SidesDoc {
+  const doc = sidesOf(run.id, review.id);
+  if (doc.planned) return doc;
+  const state = paneStates(run);
+  const now = (pane: number) => state(Number(run.sb_rev) || 0, Number(run.env_rev) || 0, pane);
+  const rows = { ...doc.rows };
+  for (const r of [...listReviews(run)].reverse()) {
+    if (r.id === review.id) continue;
+    for (const [pane, side] of Object.entries(sidesOf(run.id, r.id).rows)) {
+      if (rows[pane]) continue;
+      const key = side.key ?? state(r.sb_rev, r.env_rev, Number(pane));
+      if (key === now(Number(pane))) rows[pane] = { ...side, key };
+    }
+  }
+  return { ...doc, rows };
+}
+
+/// A finished review whose findings have not gone to the fix desk yet: the next
+/// review waits for that, or the round would never get to its fixes.
+export function roundWaits(run: Run): boolean {
+  if (!extended(run)) return false;
+  const review = workReview(run);
+  return !!review && !run.extension!.routed.includes(review.id);
+}
+
+/// Has nothing changed on an entry's pane, the panes next to it, their camera,
+/// the set or the looks since it was last looked at? Then a reviewer that did
+/// not file it again says nothing about it: it is not proposed as fixed.
+/// Autonomous runs only; a change that names the pane counts as one.
+export function unchangedSince(run: Run, review: Review): (e: LedgerLite) => boolean {
+  if (!isAutonomous(run)) return () => false;
+  const reviews = new Map(listReviews(run).map((r) => [r.id, r]));
+  const state = paneStates(run);
+  const touched = new Set(review.change_ids.flatMap((id) => getChange(run.id, id)?.panes ?? []).flatMap((p) => [p - 1, p, p + 1]));
+  const looks = Number(review.looks_rev ?? run.looks_rev) || 0;
+  return (e) => {
+    if (touched.has(e.pane)) return false;
+    const r = reviews.get(e.last_review);
+    const fp = e.arbitrated?.fp;
+    const seen = fp && (!r || fp.sb_rev > r.sb_rev || (fp.sb_rev === r.sb_rev && fp.env_rev >= r.env_rev)) ? fp : r;
+    if (!seen || !(seen.sb_rev > 0) || (Number(seen.looks_rev) || 0) !== looks) return false;
+    return state(seen.sb_rev, seen.env_rev, e.pane, true) === state(review.sb_rev, review.env_rev, e.pane, true);
+  };
+}
+
 /// Findings that measure the drawing against the set plan.
 function isGeo(e: LedgerLite): boolean {
   return e.role === "geospatial" || e.role === "framing" || e.provenance === "computed";
@@ -106,7 +175,7 @@ export function planCases(run: Run): { pane: number; ledger_ids: string[] }[] {
   if (!extended(run) || !(Number(run.env_rev) > 0)) return [];
   const review = workReview(run);
   if (!review || run.extension!.routed.includes(review.id) || triagePending(run)) return [];
-  const doc = sidesOf(run.id, review.id);
+  const doc = carrySides(run, review);
   if (doc.planned) return [];
   const byPane = new Map<number, string[]>();
   for (const e of openEntries(ledgerLite(run.id))) {
@@ -120,7 +189,8 @@ export function decideSide(run: Run, pane: number, ledger_ids: string[], decisio
   const review = workReview(run);
   if (!review) throw new Error("a review is running; nothing is decided now");
   const doc = sidesOf(run.id, review.id);
-  doc.rows[String(pane)] = { decision, must_change: clip(must_change, LIMITS.fix), ledger_ids, by_session: sid, at: nowIso() };
+  const key = paneStates(run)(Number(run.sb_rev) || 0, Number(run.env_rev) || 0, pane);
+  doc.rows[String(pane)] = { decision, must_change: clip(must_change, LIMITS.fix), ledger_ids, by_session: sid, at: nowIso(), key };
   putSides(run.id, review.id, doc);
   return { pane, wrong: decision };
 }
@@ -131,7 +201,7 @@ export function planBusy(run: Run): boolean {
   if (run.plan_job) return true;
   const review = workReview(run);
   if (!review || run.extension!.routed.includes(review.id)) return false;
-  const doc = sidesOf(run.id, review.id);
+  const doc = carrySides(run, review);
   if (doc.planned) return false;
   putSides(run.id, review.id, { ...doc, planned: true });
   const wrong = Object.entries(doc.rows).filter(([, s]) => s.decision === "plan");

@@ -309,6 +309,14 @@ then each round:
    does not fix; the others are fixed on its authority.
 4. The change review covers the images and the plan.
 
+No other review starts until a finished one's findings went to the fix desk
+(`roundWaits`, 1.11.3), and a plan-or-drawing decision holds for later reviews
+while the pane, its camera, its positions and the set are as they were.
+
+In any autonomous run a finding a change review did not file again is proposed
+as fixed only where something changed since it was last looked at
+(`unchangedSince`, 1.11.3): the pane, one next to it, its camera or positions,
+the set, the looks, or a recorded change that names the pane.
 The run closes when nothing is open, after the rounds given, or when a round
 left more than 90% of the findings open. An entry that regressed twice does not
 end it.

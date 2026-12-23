@@ -82,7 +82,7 @@ import {
 } from "./types";
 import { artistBusy } from "./writeTools";
 import { advance, finishRun, holdsBatch, reviewBound, startClosing } from "./autopilot";
-import { capReason } from "./rounds";
+import { capReason, unchangedSince } from "./rounds";
 import { requestLedgerStatus, roomSystemPost, wakeAfterPause } from "./room";
 
 // ── Ids and small helpers ───────────────────────────────────────────────────
@@ -732,7 +732,7 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   }
 
   if (review.kind !== "full") {
-    const { fixed, still } = reconcile({
+    const { fixed: unseen, still } = reconcile({
       entries,
       found,
       scope: review.scope,
@@ -746,6 +746,14 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
     // The last review of a closing run is reported, not worked: what it no
     // longer saw is said in the report, and nobody is asked again.
     const last = run.closing?.final_review_id === review.id;
+    // Not filed again on a pane where nothing changed is no sign of a fix.
+    const rows = new Map(entries.map((e) => [e.id, e]));
+    const same = unchangedSince(run, review);
+    const fixed = last ? unseen : unseen.filter((id) => !same(rows.get(id)!));
+    if (unseen.length > fixed.length) {
+      const n = unseen.length - fixed.length;
+      appendActivity(run.id, `${review.label}: ${n} finding${n === 1 ? "" : "s"} not filed again on panes where nothing changed; ${n === 1 ? "it stays" : "they stay"} open`, "info");
+    }
     if (!last) batchDigests(() => {
       for (const id of fixed) {
         const e = getLedgerEntry(run.id, id);

@@ -29,7 +29,7 @@ import { findingRows, ledgerLite } from "./records";
 import { writeReport } from "./report";
 import { freshFindingsReviewer, freshReviewer } from "./resume";
 import { askOriginators, escalateUnowned, owedBy, wakeAfterPause } from "./room";
-import { capReason, extended, planBusy, routeRound } from "./rounds";
+import { capReason, extended, planBusy, roundWaits, routeRound } from "./rounds";
 import { allPanes, closingReasons } from "./rules";
 import { failRun, resumeFromPause } from "./runs";
 import { latestSeq, tailState } from "./sessionsView";
@@ -336,7 +336,7 @@ function roomWaits(run: Run): boolean {
 /// made: the fix desk paints, the arbiter judges images, the artist redraws.
 export function holdsBatch(run: Run): boolean {
   if (!isAutonomous(run)) return false;
-  return !!run.closing || !!run.plan_job || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
+  return !!run.closing || !!run.plan_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
 }
 
 let advancing = false;

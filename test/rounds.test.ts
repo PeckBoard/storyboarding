@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks, reviewBound } from "../src/autopilot";
 import { getRound } from "../src/fixdesk";
 import { ledgerLite } from "../src/records";
-import { getEnv, listReviews, putEnv, putRun } from "../src/store";
+import { planCases, unchangedSince } from "../src/rounds";
+import { getEnv, getReview, listReviews, putEnv, putReview, putRun } from "../src/store";
 import { emptyEnv } from "../src/types";
 import { type Auto, BOX, FIX_MODEL, USER, arb, arbitrate, ended, err, everySaid, expireWindow, ok, personWords, png, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 import { BIG_ID, bigDocs, closedRun } from "./bigSeed.mjs";
@@ -187,6 +188,71 @@ describe("more fix rounds", () => {
     expect(getRound(s.runId, s.reviewId)).toMatchObject({ status: "working" });
   });
 
+  it("no other review starts before the round got to its fixes, and what the arbiter decided is not asked again on an unchanged pane", () => {
+    const s = closed();
+    reopen(s, 5);
+    timer();
+    // A discussion's change was waiting for its review all along.
+    const waiting = ok("sbr_submit_change", { summary: "Camera of pane 6", panes: [6] }).review.id;
+    expireWindow(s, waiting);
+    arbitrate(s, () => ({ decision: "drawing" }));
+    timer();
+    expect(getRound(s.runId, s.reviewId)).toMatchObject({ status: "working" });
+    expect(getReview(s.runId, waiting)!.status).toBe("batching");
+
+    // The live run on 1.11.2: that review ran first, and the decisions stayed
+    // with the one before it, without a key.
+    const t = closed();
+    reopen(t, 5);
+    timer();
+    arbitrate(t, () => ({ decision: "drawing" }));
+    const key = `arbiter/${t.runId}:sides:${t.reviewId}`;
+    const sides = t.host.docs[key] as any;
+    for (const r of Object.values(sides.rows) as any[]) delete r.key;
+    const first = getReview(t.runId, t.reviewId)!;
+    putReview({ ...first, env_rev: 1 });
+    putReview({ ...first, id: "rvnext", kind: "change", env_rev: 1, label: "Change review 1" });
+    const r = run(t.runId);
+    putRun({ ...r, review_ids: [...r.review_ids, "rvnext"], extension: { ...r.extension!, routed: [], counts: [] } });
+    expect(planCases(run(t.runId))).toEqual([]);
+    // A pane whose camera moved since is asked about again, and no other.
+    putEnv({ ...getEnv(t.runId, 1)!, env_rev: 2, cameras: { "3": { ...getEnv(t.runId, 1)!.cameras["3"], x: 5 } } });
+    putRun({ ...run(t.runId), env_rev: 2 });
+    expect(planCases(run(t.runId)).map((c) => c.pane)).toEqual([3]);
+  });
+
+  it("a finding not filed again counts as fixed only where something changed since it was last looked at", () => {
+    const s = closed();
+    const at = getReview(s.runId, s.reviewId)!;
+    putReview({ ...at, env_rev: 1 });
+    const later = { ...at, id: "rvlater", kind: "change" as const, env_rev: 1, change_ids: [] };
+    const e = byMsg(s, "Alex stands outside");
+    const here = () => run(s.runId);
+    expect(unchangedSince(here(), later)(e)).toBe(true);
+    // The pane next to it was redrawn.
+    const doc = s.host.docs[`panes/${s.runId}:1`] as any;
+    s.host.docs[`panes/${s.runId}:2`] = { ...doc, sb_rev: 2, items: doc.items.map((p: any) => (p.index === 4 ? { ...p, image: "other" } : p)) };
+    expect(unchangedSince(here(), { ...later, sb_rev: 2 })(e)).toBe(false);
+    expect(unchangedSince(here(), { ...later, sb_rev: 2 })(byMsg(s, "Thumb"))).toBe(true);
+    // Its camera moved.
+    putEnv({ ...getEnv(s.runId, 1)!, env_rev: 2, cameras: { "3": { ...getEnv(s.runId, 1)!.cameras["3"], yawDeg: 90 } } });
+    expect(unchangedSince(here(), { ...later, env_rev: 2 })(e)).toBe(false);
+    // The owner's own flow asks as before.
+    const r = here();
+    expect(unchangedSince({ ...r, settings: { ...r.settings, autonomous: false } }, later)(e)).toBe(false);
+  });
+
+  it("a reviewer asked about a finding after its review sees the pane as it is now, and which file that is", () => {
+    const s = closed();
+    reopen(s, 1);
+    timer();
+    arbitrate(s, () => ({ decision: "drawing" }));
+    paint(s, s.reviewId);
+    arbitrate(s, () => ({ decision: "accept" }));
+    const seen = ok("sbr_pane_image", { pane: 1 }, { sessionId: "r-a" });
+    expect(seen).toMatchObject({ sb_rev: run(s.runId).sb_rev, file: expect.stringContaining("/fixes/") });
+    expect(seen.sb_rev).toBeGreaterThan(1);
+  });
   it("makes one ticket per pane for a run larger than the live one, in bounded reads and documents", () => {
     const host = runHost(closedRun(bigDocs(2)) as Record<string, unknown>);
     setHandlers(host.handlers);
