@@ -10,11 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ARBITER_LIMITS, arbiterDoc, openCases } from "../src/arbiter";
 import { AUTO_MS, TRIAGE_BATCH, forgetChecks, takeTriageBatch, triagePending } from "../src/autopilot";
 import { getActivity, getRun, getSessionIndex, listReviews, putRun } from "../src/store";
-import { ledgerLite } from "../src/records";
+import { getLedgerEntry, ledgerLite, saveLedgerEntry } from "../src/records";
 import { similarFinder } from "../src/similar";
 import { runHost, setHandlers } from "./fakeHost";
 import { BIG_ID, BIG_ROLES, ORC_SID, bigDocs, uidOf } from "./bigSeed.mjs";
-import { type Auto, ended, get, ok, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
+import { type Auto, arbitrate, ended, get, ok, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 
 beforeEach(() => {
   forgetChecks();
@@ -121,6 +121,25 @@ describe("triage in batches", () => {
     }
     expect(run(s.runId).triage).toMatchObject({ given_up: true, model: "codex:eyes" });
     expect(triagePending(run(s.runId))).toBe(null);
+  });
+
+  it("a proposal whose originator has no session goes to the arbiter and does not hold the run for good", () => {
+    const s = backlog(2);
+    triage(s, s.reviewId, { sessionId: "fr-1" }, () => ({ status: "resolved-by-evidence" }));
+    // As change reviews before 1.10.0 left computed findings: nobody to ask.
+    const ids = ledgerLite(s.runId).map((e) => e.id);
+    ids.forEach((id, i) => {
+      const e = getLedgerEntry(s.runId, id)!;
+      e.originator = { ...e.originator!, session_id: i ? "never-of-this-run" : null };
+      e.pending_resolution!.notified = false;
+      saveLedgerEntry(s.runId, e);
+    });
+    timer();
+    expect(ledgerLite(s.runId).map((e) => e.status)).toEqual(["needs-decision", "needs-decision"]);
+    expect(openCases(run(s.runId)).map((c) => c.ref).sort()).toEqual([...ids].sort());
+    arbitrate(s, () => ({ decision: "open", must_change: "Redraw it." }));
+    timer();
+    expect(run(s.runId).status).toBe("closed");
   });
 
 describe("the owner's flow", () => {

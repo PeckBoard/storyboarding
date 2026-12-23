@@ -239,6 +239,8 @@ The findings reviewer judges the drawings, so it runs on the model of the first
 reviewer role that reads drawings (`drawingModel`), not on the orchestrator's
 (1.10.1). A triage given up on another model than that one starts again by
 itself, once, with its replacements counted anew.
+A proposal nobody can answer (its originator has no session, or none of this
+run) goes to the arbiter once the triage is done (`escalateUnowned`, 1.10.2).
 
 **What comes next** (`advance`, at the end of every tick and turn end), once
 the triage, the originators, the threads and the arbiter are done: every open

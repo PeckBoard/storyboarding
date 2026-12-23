@@ -970,6 +970,22 @@ export function askOriginators(run: Run): void {
   wakeAfterPause(run);
 }
 
+/// A proposal nobody can answer: whoever owes it has no session, or one that
+/// is not of this run (a computed finding its reviewer never confirmed, on
+/// which a change review before 1.10.0 proposed "fixed"). No turn ever ends
+/// for it, so it goes to the arbiter now instead of holding the run for good.
+export function escalateUnowned(run: Run): boolean {
+  if (!isAutonomous(run) || !isLive(run)) return false;
+  const stuck = ledgerLite(run.id).filter((e) => {
+    const p = e.pending_resolution;
+    if (!p || p.escalated || e.status === "needs-decision" || isLedgerSettled(e.status)) return false;
+    const sid = owedBy(run, e);
+    return !sid || !getSessionIndex(sid);
+  });
+  if (stuck.length) escalateGone(run, stuck);
+  return stuck.length > 0;
+}
+
 /// An originator was sent a pending resolution and has not answered yet, or
 /// a dispute waits for the proposer's reply: the orchestrator is meant to
 /// wait (watchdog `orchestratorHasWork`). An escalated one is the owner's.

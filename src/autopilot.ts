@@ -28,7 +28,7 @@ import { AUTONOMOUS_LINE, spawnMessage } from "./prompt";
 import { findingRows, ledgerLite } from "./records";
 import { writeReport } from "./report";
 import { freshFindingsReviewer, freshReviewer } from "./resume";
-import { askOriginators, owedBy, wakeAfterPause } from "./room";
+import { askOriginators, escalateUnowned, owedBy, wakeAfterPause } from "./room";
 import { allPanes, closingReasons, ownerPauseReason } from "./rules";
 import { failRun, resumeFromPause } from "./runs";
 import { latestSeq, tailState } from "./sessionsView";
@@ -377,6 +377,12 @@ function step(first: Run): void {
   if (triagePending(run)) return;
   if (run.asks_due) {
     askOriginators(run);
+    run = requireRun(run.id);
+  }
+  // Proposals nobody can answer go to the arbiter, which starts at once.
+  if (escalateUnowned(run)) {
+    run = requireRun(run.id);
+    pumpArbiter(run, () => mayReplace(run.id, "arbiter"));
     run = requireRun(run.id);
   }
   if (arbiterBusy(run) || roomWaits(run) || threadsBusy(run) || artistBusy(run) || fixDeskBusy(run)) return;
