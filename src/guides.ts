@@ -58,7 +58,8 @@ export function setMockOf(run: Run, pane: number, rev: number, camera?: Partial<
 
 const MOCK_NOTE =
   "Blocks from the set plan as this camera sees them: position, size, order and what hides what. A character is a STANDING stand-in " +
-  "(the yellow block is where they face); their pose, light, texture and small details come from the shot row, not from here.";
+  "(the yellow block is where they face); their pose, light, texture and small details come from the shot row, not from here. " +
+  "Outlines are things one sees through or past; what is inside a block (a suit in a locker) is not shown.";
 
 export function toolSetMock(args: any, context: any): unknown {
   const a = argsOf(args, ["run_id", "pane", "env_rev", "camera", "positions"]);

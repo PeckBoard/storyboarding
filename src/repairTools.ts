@@ -385,7 +385,12 @@ export function toolResume(args: any, context: any): unknown {
       run_id: run.id,
       dry_run: true,
       would_change: p,
-      notes: "A session that is gone is replaced by a fresh one (session_id null: a fresh one, or the plugin looks it up). No ledger status changes and the round cap stays as it is; an autonomous run past its cap goes to its arbiter, one last review and its close.",
+      notes: "A session that is gone is replaced by a fresh one (session_id null: a fresh one, or the plugin looks it up). No ledger status changes. " +
+        (p.trial_panes
+          ? `TRIAL: fixes are made on panes ${p.trial_panes.join(", ")} only, then the run pauses for the owner.`
+          : p.more_rounds
+            ? `Up to ${p.more_rounds} more fix rounds on every pane with open findings.`
+            : "The round cap stays as it is; an autonomous run past its cap goes to its arbiter, one last review and its close."),
       confirm: token(state),
       next: APPLY_NEXT,
     };

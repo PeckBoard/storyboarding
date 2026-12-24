@@ -91,6 +91,27 @@ describe("the set mock", () => {
     expect(y.ALEX.x).toBeGreaterThan(y.OVEN.x);
   });
 
+  it("draws a rail as a bar at its height, not as a wall that hides who holds it", () => {
+    // The live run's S9-06, set plan r15.
+    const thing = (id: string, name: string, x: number, y: number, w: number, d: number, h: number) => ({ id, name, room: "ENG", x, y, w, d, h, rotationDeg: 0, source: "S9", provisional: true, positionsByPane: null });
+    const env = {
+      ...galley(),
+      walls: [{ id: "W26", x1: 26, y1: -13, x2: 36, y2: -13, height: 6 }],
+      items: [
+        thing("RAILS", "Continuous handholds along south side of crossing at z 1.15, grips every 0.45 m", 28.35, -6.52, 4.65, 0.09, 1.15),
+        thing("CONSOLE", "Intact central multi-screen console, faces west", 31.65, -7, 0.64, 1.75, 1.2),
+        thing("PIPES", "Burst dry ceiling pipes", 30, -11, 0.6, 2, 0.8),
+      ],
+      positions: { "80": { ALEX: { x: 26.14, y: -7, facingDeg: 0 } } },
+    } as EnvModel;
+    const m = drawSetMock(env, 80, { x: 26.15, y: -5, z: 1.16, yawDeg: 306, pitchDeg: -2, fovDeg: 100, aspect: 1.778 }, env.positions["80"]);
+    const x = Object.fromEntries(m.objects.map((o) => [o.id, o]));
+    expect(x.RAILS.share).toBeLessThan(0.05);
+    expect(x.ALEX.share).toBeGreaterThan(0.05);
+    expect(x.CONSOLE).toBeDefined();
+    expect(x.PIPES).toBeDefined();
+  });
+
   it("leaves out whoever's own eyes the camera is, and stays quick with a long list", () => {
     const env = galley();
     const own = drawSetMock(env, 3, { ...env.cameras["3"], x: 18, y: -11.85, z: 1.57 }, env.positions["3"]);
@@ -270,6 +291,8 @@ describe("a round of guided fixes", () => {
   it("a trial works a few panes, waits for the owner, and the full round follows", () => {
     const s = closed();
     expect(err("sbr_resume", { run_id: s.runId, more_rounds: 2, trial_panes: [99] }, USER)).toContain("pane indexes from 0 to 6");
+    const dry = ok("sbr_resume", { run_id: s.runId, more_rounds: 2, trial_panes: [1] }, USER);
+    expect(dry).toMatchObject({ would_change: { more_rounds: 2, trial_panes: [1] }, notes: expect.stringContaining("panes 1 only, then the run pauses") });
     resume(s, { more_rounds: 2, trial_panes: [1] });
     timer();
     expect(getRound(s.runId, s.reviewId)!.tickets.filter((t) => t.status !== "rejected").map((t) => t.pane)).toEqual([1]);

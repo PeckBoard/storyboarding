@@ -906,6 +906,10 @@ export interface ResumePreview {
   reason: string;
   note: string;
   model: string | null;
+  /// Fix rounds that would be allowed from here, and the only panes a trial
+  /// would work before the run waits for its owner.
+  more_rounds: number | null;
+  trial_panes: number[] | null;
   /// The sessions that would be sent what they still owe.
   sessions: { role: string; session_id: string | null; owes: string }[];
   stock: Stock;
@@ -944,6 +948,8 @@ function preview(body: ResumeInput): ResumePreview {
     reason: p.reason,
     note: p.note,
     model: p.model,
+    more_rounds: p.rounds,
+    trial_panes: p.trial,
     sessions,
     stock,
     state: resumeState(p),

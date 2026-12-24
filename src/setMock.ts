@@ -37,7 +37,13 @@ const LINE: RGB = [26, 28, 32];
 const FACE: RGB = [255, 225, 80];
 const ITEMS: RGB[] = [[196, 152, 96], [90, 175, 150], [235, 110, 70], [170, 120, 190], [120, 160, 90], [205, 120, 140], [110, 140, 200], [190, 175, 80], [90, 170, 190], [175, 130, 110]];
 /// Something one sees through is drawn as an outline.
-const SEE_THROUGH = /transparent|see-through|glass|shimmer|open cent(re|er)|force ?field/i;
+const SEE_THROUGH = /transparent|see-through|glass|shimmer|open cent(re|er)|force ?field|wreckage|debris field|wires|cables?\b/i;
+/// A rail is modelled as long as it runs and as high as it is mounted; drawn
+/// as that block it would be a wall hiding whoever holds it.
+const RAIL = /\b(hand)?rails?\b|\bhandholds?\b|\bgrab ?bars?\b|\brailings?\b/i;
+const BAR = 0.07;
+const OVERHEAD = /\bceiling\b|\boverhead\b/i;
+const FLOATING = /\bfloating\b|\bhovering\b/i;
 
 /// Closer than this to a character's middle the camera is that character's
 /// own eyes (or as good as), and its stand-in would fill the frame.
@@ -89,18 +95,28 @@ function shapesOf(env: EnvModel, pane: number, cam: EnvCamera, positions: Record
     if (!/closed|sealed|shut/i.test(state)) continue;
     out.push({ name: d.id, id: d.id, kind: "door", colour: DOOR, corners: slab(d.x1, d.y1, d.x2, d.y2, 0.05, 0, 2.2), outline: false });
   }
+  const ceiling = Math.min(3.4, ...env.walls.map((w) => w.height || 2.6));
   env.items.forEach((it, i) => {
     const moved = atPane(it.positionsByPane, pane);
     // The model has no height above the floor; builders write it in the name
     // ("Vent • z 2.6"), and it is the item's middle.
     const z = /\bz\s*=?\s*(\d+(?:\.\d+)?)/i.exec(it.name);
-    const low = z ? Math.max(0, Number(z[1]) - it.h / 2) : 0;
+    const rail = RAIL.test(it.name) || RAIL.test(it.id);
+    let low = 0;
+    let high = it.h;
+    if (rail) {
+      high = (z ? Number(z[1]) : it.h) + BAR / 2;
+      low = Math.max(0, high - BAR);
+    } else if (z || OVERHEAD.test(it.name) || FLOATING.test(it.name)) {
+      low = Math.max(0, z ? Number(z[1]) - it.h / 2 : OVERHEAD.test(it.name) ? ceiling - it.h : 1.4 - it.h / 2);
+      high = low + it.h;
+    }
     out.push({
       name: it.name,
       id: it.id,
       kind: "item",
       colour: ITEMS[i % ITEMS.length],
-      corners: block(moved?.x ?? it.x, moved?.y ?? it.y, it.w, it.d, low, low + it.h, it.rotationDeg),
+      corners: block(moved?.x ?? it.x, moved?.y ?? it.y, it.w, it.d, low, high, it.rotationDeg),
       outline: SEE_THROUGH.test(it.name),
     });
   });
