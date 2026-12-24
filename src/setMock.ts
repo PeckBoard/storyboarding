@@ -198,9 +198,9 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
     const c = clipNear([[r.x, -r.y, 0], [r.x + r.w, -r.y, 0], [r.x + r.w, -(r.y + r.h), 0], [r.x, -(r.y + r.h), 0]].map((p) => view(basis, p as Vec3)));
     if (c.length > 2) canvas.fill(c.map(toPixel), floor, -2);
   }
-  const line3 = (a: Vec3, b: Vec3, colour: number) => {
+  const line3 = (a: Vec3, b: Vec3, colour: number, seen?: (x: number, y: number) => void) => {
     const c = clipNear([view(basis, a), view(basis, b)]);
-    if (c.length >= 2) canvas.line(toPixel(c[0]), toPixel(c[1]), colour);
+    if (c.length >= 2) canvas.line(toPixel(c[0]), toPixel(c[1]), colour, seen);
   };
   shapes.forEach((s, i) => {
     if (s.outline) return;
@@ -242,22 +242,21 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
   shapes.forEach((s, i) => {
     if (!s.outline) return;
     const colour = canvas.colour(shade(s.colour, 1.1));
-    const pts: [number, number, number][] = [];
-    for (const [a, b, c, d] of FACES) {
-      for (const [p, q] of [[a, b], [b, c], [c, d], [d, a]]) {
-        line3(s.corners[p], s.corners[q], colour);
-        for (const v of clipNear([view(basis, s.corners[p]), view(basis, s.corners[q])])) pts.push(toPixel(v));
-      }
-    }
-    if (!pts.length) return;
-    const xs = pts.map((p) => p[0]);
-    const ys = pts.map((p) => p[1]);
-    const lo = Math.max(0, Math.min(...xs));
-    const hi = Math.min(W - 1, Math.max(...xs));
-    const top = Math.max(0, Math.min(...ys));
-    const low = Math.min(H - 1, Math.max(...ys));
-    if (!(hi > lo) || !(low > top)) return;
-    const n = (hi - lo) * (low - top);
+    // Only the edges that no wall or thing hides count: a hull opening two
+    // rooms away is not in this picture.
+    let lo = W;
+    let hi = -1;
+    let top = H;
+    let low = -1;
+    const mark = (x: number, y: number) => {
+      lo = Math.min(lo, x);
+      hi = Math.max(hi, x);
+      top = Math.min(top, y);
+      low = Math.max(low, y);
+    };
+    for (const [a, b, c, d] of FACES) for (const [p, q] of [[a, b], [b, c], [c, d], [d, a]]) line3(s.corners[p], s.corners[q], colour, mark);
+    if (hi - lo < 4 && low - top < 4) return;
+    const n = Math.max(1, hi - lo) * Math.max(1, low - top);
     seen[i] = { n, x: ((lo + hi) / 2) * n, y: (top + (low - top) * 0.2) * n, lo, hi };
   });
 

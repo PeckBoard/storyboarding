@@ -98,8 +98,9 @@ export class Canvas {
     }
   }
 
-  /// A one-pixel line that things in front of it hide.
-  line(a: [number, number, number], b: [number, number, number], colour: number): void {
+  /// A one-pixel line that things in front of it hide; `seen` gets each pixel
+  /// of it that is not hidden.
+  line(a: [number, number, number], b: [number, number, number], colour: number, seen?: (x: number, y: number) => void): void {
     // Only the part inside the picture is walked.
     let t0 = 0;
     let t1 = 1;
@@ -120,8 +121,11 @@ export class Canvas {
     const steps = Math.max(1, Math.ceil(Math.max(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) * (t1 - t0)));
     for (let i = 0; i <= steps; i++) {
       const t = t0 + ((t1 - t0) * i) / steps;
-      const at = Math.round(a[1] + (b[1] - a[1]) * t) * this.w + Math.round(a[0] + (b[0] - a[0]) * t);
-      if ((a[2] + (b[2] - a[2]) * t) * 1.01 >= this.near[at]) this.px[at] = colour;
+      const x = Math.round(a[0] + (b[0] - a[0]) * t);
+      const y = Math.round(a[1] + (b[1] - a[1]) * t);
+      if ((a[2] + (b[2] - a[2]) * t) * 1.01 < this.near[y * this.w + x]) continue;
+      this.px[y * this.w + x] = colour;
+      seen?.(x, y);
     }
   }
 

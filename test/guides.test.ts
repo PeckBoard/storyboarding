@@ -85,6 +85,9 @@ describe("the set mock", () => {
     expect(x.FIELD).toBeDefined();
     const p = decode(m.canvas.png());
     expect([p.w, p.h]).toEqual([800, 450]);
+    // Behind a wall there is nothing to see of it, and nothing to say.
+    const far = { ...env, items: [...env.items, { ...env.items[2], id: "BREACH", name: "Hull breach, open centre", x: 40, y: -7, w: 0.1, d: 12, h: 3 }], walls: [...env.walls, { id: "W18", x1: 14, y1: -9, x2: 22, y2: -9, height: 3.4 }] };
+    expect(drawSetMock(far, 3, { ...env.cameras["3"], yawDeg: 0 }, {}).objects.map((o) => o.id)).not.toContain("BREACH");
     // From the other side the two change places.
     const back = drawSetMock(env, 3, { ...env.cameras["3"], x: 16.6, y: -16.4, yawDeg: 48 }, env.positions["3"]);
     const y = Object.fromEntries(back.objects.map((o) => [o.id, o]));
@@ -321,6 +324,10 @@ describe("a round of guided fixes", () => {
     const id = f.finding?.ledger_id ?? f.ledger_id;
     expect(ok("sbr_pose", { ledger_id: id, ...HAND_POSE }, a)).toMatchObject({ saved: true, pane: 1 });
     expect(err("sbr_pose", { ledger_id: "SB-F999", ...HAND_POSE }, a)).toContain("not a ledger entry");
+    // Measuring what is drawn: the live run's S9-25 had an arm a third too long.
+    const drawn = (x: number) => ({ pane: 2, figures: [{ height: 1.167, joints: { r_shoulder: [0.4, 0.4], r_elbow: [0.4 + x / 2, 0.4], r_wrist: [0.4 + x, 0.4] }, depth: { r_elbow: "front", r_wrist: "front" }, parts: ["r_arm"] }] });
+    expect(ok("sbr_pose", drawn(0.4), a)).toMatchObject({ measured: true, too_long: [expect.stringContaining("r_elbow"), expect.stringContaining("r_wrist")] });
+    expect(ok("sbr_pose", drawn(0.28), a)).toMatchObject({ measured: true, too_long: [] });
     ok("sbr_brief", { review_id: s.reviewId, role: "environment" }, { sessionId: "r-e" });
     expect(err("sbr_pose", { ledger_id: id, ...HAND_POSE }, { sessionId: "r-e" })).toContain("anatomy reviewer");
     expect(s.host.docs[`guide/${s.runId}:pose:${id}`]).toMatchObject({ pane: 1, by_session: "r-a" });

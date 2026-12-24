@@ -27,6 +27,7 @@
 //   threads/<run>          { ids }: the thread ids, oldest first
 //   threads/<run>:<id>     Thread
 
+import { extended } from "./rounds";
 import { applyEnvPatch, ENV_PATCH_FIELDS } from "./env";
 import { draftRev, paneCountOf } from "./envTools";
 import { submitChange, tick } from "./flow";
@@ -793,7 +794,10 @@ function applyDecision(run: Run, t: Thread, p: ThreadProposal): void {
 function applyArt(run: Run, t: Thread, p: ThreadProposal): void {
   const ids = p.patch.ledger_ids as string[];
   const text = p.patch.text as string;
-  if (runMode(run) === "write") {
+  // In extra fix rounds the decided text goes on the pane's own ticket, which
+  // is painted from a guide, judged against it and counted (rounds.ts); a
+  // redraw of its own would be none of that, and would pass a trial's limit.
+  if (runMode(run) === "write" && !extended(run)) {
     const ledger = ledgerLiteMap(run.id);
     const open = ids.filter((id) => ledger[id]?.status === "open");
     t.apply = { kind: "redraw", to: run.artist_session_id ?? null, sent_at: nowIso(), change_id: null, note: "" };

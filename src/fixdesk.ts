@@ -539,6 +539,15 @@ export function fixDeskPrompt(run: Run): string {
   ].join("\n");
 }
 
+function mockLines(t: FixTicket): string[] {
+  if (!t.mock) return [];
+  return [
+    `EXPECTED SET: LOOK at sbr_set_mock({ pane: ${t.pane} }) before you draw. Every wall, door and object ${t.whole ? "goes" : "inside the boxes goes"} where that picture has it: same side,`,
+    "same order from left to right, same size in the frame, same thing in front. Do not keep a layout of the old drawing that differs from it.",
+    "Its characters are standing stand-ins: take the pose from the shot row, the place and the facing from the mock.",
+  ];
+}
+
 export function ticketBrief(run: Run, t: FixTicket): string {
   const out = fixPath(run.id, t.id);
   if (t.kind === "limb") return limbBrief(run, t);
@@ -551,13 +560,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
       ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
       ...paneFacts(run, t.label),
       ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
-      ...(t.mock
-        ? [
-            `EXPECTED SET: LOOK at sbr_set_mock({ pane: ${t.pane} }) before you draw. Every wall, door and object goes where that picture has it: same side,`,
-            "same order from left to right, same size in the frame, same thing in front. Do not keep a layout of the old drawing that differs from it.",
-            "Its characters are standing stand-ins: take the pose from the shot row, the place and the facing from the mock.",
-          ]
-        : []),
+      ...mockLines(t),
       "",
       `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) and the panes next to it (${[t.pane - 1, t.pane + 1].filter((p) => p >= 0 && p < run.pane_count).join(" and ")}), and at the references named above.`,
       "2. Generate ONE new image of the whole pane, same style and aspect, then end your turn.",
@@ -583,6 +586,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
     "Fix ONLY these asks (one image for all of them):",
     ...asks,
     ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+    ...mockLines(t),
     "",
     `1. sbr_pane_image({ pane: ${t.pane} }) and look at it.`,
     "2. Generate ONE edited image of the whole pane fixing only these asks, then end your turn.",

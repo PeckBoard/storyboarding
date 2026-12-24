@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.12.1",
+  "version": "1.12.2",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -1679,7 +1679,7 @@
     },
     {
       "name": "sbr_pose",
-      "description": "Show how a body part SHOULD look: mark its joints on the pane and get a mannequin with real limb lengths back as an image, with what makes the pose impossible. The anatomy reviewer calls it with the ledger_id of its finding (the fix is then painted from it); the fix desk with the ticket_id of a body-part ticket, and gets the command that builds the plate to paint on. Points are [x, y] on the pane, 0,0 the top left and 1,1 the bottom right.",
+      "description": "Show how a body part SHOULD look: mark its joints on the pane and get a mannequin with real limb lengths back as an image, with what makes the pose impossible. The anatomy reviewer calls it with the ledger_id of its finding (the fix is then painted from it); the fix desk with the ticket_id of a body-part ticket, and gets the command that builds the plate to paint on. Points are [x, y] on the pane, 0,0 the top left and 1,1 the bottom right. The anatomy reviewer can also measure limbs as drawn: pane instead of ledger_id.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -1690,6 +1690,11 @@
           "ledger_id": {
             "type": "string",
             "description": "Anatomy reviewer: the finding the pose belongs to."
+          },
+          "pane": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Anatomy reviewer, without ledger_id: measure this pane's limbs with the joints AS DRAWN. Nothing is saved."
           },
           "figures": {
             "type": "array",

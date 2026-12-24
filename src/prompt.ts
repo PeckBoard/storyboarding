@@ -718,6 +718,9 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "cover }) with the joints where they SHOULD be and an outline around the part as it is now. It answers with a",
     "mannequin and says what is impossible, such as an arm longer than it can be; the fix is painted from it.",
     "Give each such finding a `box` tight around the wrong part.",
+    "MEASURE, do not guess: for every arm or leg that reaches for something or is seen at most of its length, mark",
+    "its joints AS DRAWN with sbr_pose({ pane, figures }), with the standing height taken from the head (1/7.5 of it).",
+    "It answers each limb's length in percent of the real one; well over 100% is a finding, also when it looks fine.",
   ],
   character: [
     "Check each character in each pane against its reference sheet AND against its previous",

@@ -203,7 +203,7 @@ function storedPose(runId: string, ledgerId: string): StoredPose | null {
   return v && typeof v === "object" && v.guide ? (v as StoredPose) : null;
 }
 
-const POSE_ARGS = ["ticket_id", "ledger_id", "figures", "cover", "move"];
+const POSE_ARGS = ["ticket_id", "ledger_id", "pane", "figures", "cover", "move"];
 
 export function toolPose(args: any, context: any): unknown {
   const a = argsOf(args, POSE_ARGS);
@@ -212,6 +212,7 @@ export function toolPose(args: any, context: any): unknown {
   const run = requireRun(entry.run_id);
   if (entry.role === "anatomy") {
     if (a.ticket_id !== undefined) throw new Error("a reviewer names its finding: ledger_id, not ticket_id");
+    if (a.ledger_id === undefined || a.ledger_id === null) return measure(run, a, sid);
     const id = reqString(a, "ledger_id", 40);
     const e = getLedgerEntry(run.id, id);
     if (!e) throw new Error(`${id} is not a ledger entry of run ${run.id}`);
@@ -252,6 +253,26 @@ export function toolPose(args: any, context: any): unknown {
       `Build the plate with run_command: \`${plate}\`${others.length ? ` (if that converter is missing: ${others.map((c) => `\`${c}\``).join(", then ")})` : ""}. ` +
       `Then LOOK at ${files.plate} with your image viewer: the mannequin must join the drawn body at the right place, and nothing wrong may still show beside it. ` +
       "If not, call sbr_pose again. If it does, generate ONE image from the plate and end your turn.",
+  };
+}
+
+/// The limbs of a pane AS DRAWN against their real lengths; nothing is saved.
+function measure(run: Run, a: Record<string, any>, sid: string): unknown {
+  const panes = getPanes(run.id, run.sb_rev);
+  const at = paneArg(a, "pane", panes.length);
+  const meta = panes[at].image ? getImageMeta(panes[at].image!) : null;
+  if (!meta || !(meta.width > 0)) throw new Error(`pane ${at} has no image of its own to measure on`);
+  const d = drawPose(poseArgs(a), meta.width, meta.height);
+  clearSessionIdle(sid);
+  const long = Object.entries(d.lengths).filter(([, v]) => v > 106).map(([k, v]) => `${k} ${v}%`);
+  return {
+    pane: at,
+    measured: true,
+    ...poseAnswer(d, meta),
+    too_long: long,
+    next: long.length
+      ? "Drawn longer than it can be: check your marks and the height once, then file it with sbr_finding and give the right pose with sbr_pose({ ledger_id, … })."
+      : "No limb is too long by these marks. Nothing was saved.",
   };
 }
 
@@ -383,6 +404,9 @@ export function checksOf(t: FixTicket): Check[] {
     ];
   }
   if (!t.mock) return [];
+  if (!t.whole) {
+    return [{ key: "boxes", ask: "inside the repainted boxes: is every object of the mock on the same side, in the same order, as large as there, and in front of the same things?" }];
+  }
   return [
     { key: "sides", ask: "is every named object of the mock that the drawing shows on the same side of the frame and in the same left-to-right order?" },
     { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock?" },
@@ -456,12 +480,13 @@ export const GUIDE_TOOL_SCHEMAS = [
       "Show how a body part SHOULD look: mark its joints on the pane and get a mannequin with real limb lengths back as an image, with what " +
       "makes the pose impossible. The anatomy reviewer calls it with the ledger_id of its finding (the fix is then painted from it); the fix " +
       "desk with the ticket_id of a body-part ticket, and gets the command that builds the plate to paint on. Points are [x, y] on the pane, " +
-      "0,0 the top left and 1,1 the bottom right.",
+      "0,0 the top left and 1,1 the bottom right. The anatomy reviewer can also measure limbs as drawn: pane instead of ledger_id.",
     input_schema: {
       type: "object",
       properties: {
         ticket_id: { type: "string", description: "Fix desk: the body-part ticket." },
         ledger_id: { type: "string", description: "Anatomy reviewer: the finding the pose belongs to." },
+        pane: { type: "integer", minimum: 0, description: "Anatomy reviewer, without ledger_id: measure this pane's limbs with the joints AS DRAWN. Nothing is saved." },
         figures: {
           type: "array",
           minItems: 1,
