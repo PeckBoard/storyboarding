@@ -9,7 +9,7 @@ import { docStore, setHandlers } from "./fakeHost";
 import { MOCK_PANES, mockUpsertArgs } from "./mockEnv";
 import { err, ok, ORC, run, setPanes, seedRun, type Seeded } from "./seed";
 import { emptyEnv, type EnvItem, type Finding } from "../src/types";
-import { getEnv, getFindings, getLedger, getReview, putEnv } from "../src/store";
+import { getEnv, getFindings, getLedger, getReview, getSessionIndex, putEnv, putRun, putSessionIndex } from "../src/store";
 import { dispatch } from "../src/lib";
 import { API } from "../src/http";
 
@@ -84,6 +84,35 @@ describe("sbr_env_get", () => {
     expect(r2.env.items.find((i: any) => i.id === "HV-03").x).toBeCloseTo(1.2, 6);
     expect(r1.env.committed).toBe(true);
     expect(err("sbr_env_get", { env_rev: 9 }, ENV)).toContain("does not exist");
+  });
+
+  it("only reads for an outside session once a model is committed; its first edit makes it the builder", () => {
+    const seeded = seedPanes();
+    buildMock(seeded);
+    const chat = { sessionId: "chat-1" };
+    const got = ok("sbr_env_get", { run_id: seeded.runId }, chat);
+    expect(got.role).toBe(null);
+    expect(got.env_rev).toBe(1);
+    expect(got.env.items.length).toBeGreaterThan(0);
+    expect(run(seeded.runId).env_session_id).toBe("env-1");
+    expect(getSessionIndex("chat-1")).toBe(null);
+    ok("sbr_env_upsert", { run_id: seeded.runId, items: [{ id: "HV-03", x: 1.2, y: 1.2 }] }, chat);
+    expect(run(seeded.runId).env_session_id).toBe("chat-1");
+  });
+
+  it("hands the role back from a session that got it by a look, and refuses one that edited", () => {
+    const seeded = seedPanes();
+    buildMock(seeded);
+    // What 1.11.3 left behind on a live run.
+    putSessionIndex("chat-1", { run_id: seeded.runId, review_id: null, role: "environment_builder", progress_seq: 1 });
+    putRun({ ...run(seeded.runId), env_session_id: "chat-1" });
+    expect(err("sbr_cancel", { id: seeded.runId }, { sessionId: "chat-1" })).toContain("cannot cancel");
+    const got = ok("sbr_env_get", { run_id: seeded.runId, release: true }, { sessionId: "chat-1" });
+    expect(got.env_session_id).toBe("env-1");
+    expect(run(seeded.runId).env_session_id).toBe("env-1");
+    expect(getSessionIndex("chat-1")).toBe(null);
+    expect(err("sbr_env_get", { release: true }, ENV)).toContain("edited environment revision");
+    ok("sbr_cancel", { id: seeded.runId }, { sessionId: "chat-1" });
   });
 });
 

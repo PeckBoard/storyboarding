@@ -28,6 +28,7 @@ import {
   getReview,
   getSessionIndex,
   listReviews,
+  deleteSessionIndex,
   nowIso,
   putEnv,
   putRun,
@@ -165,10 +166,63 @@ function envPanes(run: Run): Record<string, unknown>[] {
 }
 
 // ── sbr_env_get ─────────────────────────────────────────────────────────────
+/// A run with a committed model has its builder: a session that is not part of
+/// the run (an owner's chat, a helper) only READS here. It becomes the builder
+/// by its first `sbr_env_upsert`, never by looking. (Registering on a read once
+/// put an outside chat in the builder's place on a live run.)
+function outsideReader(a: Record<string, any>, context: any): Run | null {
+  const sid = callerSessionId(context);
+  const named = optString(a, "run_id", 80);
+  if (!sid || !named || getSessionIndex(sid)) return null;
+  const run = requireRun(named);
+  return Number(run.env_rev) > 0 && run.env_session_id ? run : null;
+}
+
+/// `release`: a session that became the builder without ever editing the model
+/// hands the role back to the last session that did.
+function releaseBuilder(run: Run, sid: string, role: Role): unknown {
+  if (role !== "environment_builder") throw new Error(`this session is the ${role} of run ${run.id}; only an environment builder can hand that role back`);
+  let previous: string | null = null;
+  for (let rev = draftRev(run); rev > 0; rev--) {
+    for (const by of [...(getEnv(run.id, rev)?.edited_by ?? [])].reverse()) {
+      if (by === sid) throw new Error(`this session edited environment revision r${rev}, so it stays an environment builder of run ${run.id}`);
+      const e = getSessionIndex(by);
+      if (!previous && e?.run_id === run.id && e.role === "environment_builder") previous = by;
+    }
+  }
+  if (run.env_session_id === sid) {
+    if (!previous) throw new Error(`run ${run.id} has no earlier environment builder to hand the role back to`);
+    run.env_session_id = previous;
+    run.updated_at = nowIso();
+    putRun(run);
+  }
+  deleteSessionIndex(sid);
+  appendActivity(run.id, "A session that never edited the environment handed the builder's role back", "info");
+  return { run_id: run.id, released: true, env_session_id: run.env_session_id, next: "This session no longer belongs to the run." };
+}
 
 export function toolEnvGet(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "env_rev"]);
-  const { run, entry } = envCaller(a, context, "read the environment model");
+  const a = argsOf(args, ["run_id", "env_rev", "release"]);
+  const outside = outsideReader(a, context);
+  if (outside) {
+    if (a.release === true) throw new Error(`this session is not part of run ${outside.id}; there is nothing to hand back`);
+    const rev = revArg(a, outside) ?? Number(outside.env_rev);
+    const geo = geoForRevision(outside, rev);
+    return {
+      run_id: outside.id,
+      role: null,
+      env: envAnswer(modelOf(outside, rev)),
+      env_rev: rev,
+      committed_rev: Number(outside.env_rev),
+      draft_rev: getEnv(outside.id, draftRev(outside)) ? draftRev(outside) : null,
+      pane_count: paneCountOf(outside),
+      panes: envPanes(outside),
+      checks: geo ? { problems: geo.problems, missing: geo.missing } : null,
+      next: "Read only: this session is not part of the run. If you were asked to edit the environment, sbr_env_upsert with this run_id makes you its environment builder.",
+    };
+  }
+  const { run, sid, entry } = envCaller(a, context, "read the environment model");
+  if (a.release === true) return releaseBuilder(run, sid, entry.role);
   const rev = revArg(a, run) ?? defaultRev(run, entry);
   const model = modelOf(run, rev);
   const paneCount = paneCountOf(run);
@@ -466,8 +520,9 @@ export const ENV_TOOL_SCHEMAS = [
       "per-pane character positions and pane cameras, the set states and the inventory " +
       "reviewer's required list, plus how many computed geometry problems that revision has. " +
       "Without env_rev you get the revision YOUR review was frozen against, or the draft when " +
-      "you are the environment builder. Calling it as a fresh session registers you as this run's " +
-      "environment builder.",
+      "you are the environment builder. While the run has no committed model, calling it as a " +
+      "fresh session registers you as this run's environment builder; after that an outside " +
+      "session only reads.",
     input_schema: {
       type: "object",
       properties: {
@@ -475,6 +530,10 @@ export const ENV_TOOL_SCHEMAS = [
         env_rev: {
           type: "integer",
           description: "Which revision to read. Default: the one your review froze, else the draft.",
+        },
+        release: {
+          type: "boolean",
+          description: "true: hand the environment builder's role back, for a session that got it by mistake and never edited the model.",
         },
       },
       required: [],
