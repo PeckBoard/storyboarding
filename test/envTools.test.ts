@@ -107,7 +107,7 @@ describe("sbr_env_get", () => {
     putSessionIndex("chat-1", { run_id: seeded.runId, review_id: null, role: "environment_builder", progress_seq: 1 });
     putRun({ ...run(seeded.runId), env_session_id: "chat-1" });
     expect(err("sbr_cancel", { id: seeded.runId }, { sessionId: "chat-1" })).toContain("cannot cancel");
-    const got = ok("sbr_env_get", { run_id: seeded.runId, release: true }, { sessionId: "chat-1" });
+    const got = ok("sbr_env_get", { run_id: seeded.runId, env_rev: 0 }, { sessionId: "chat-1" });
     expect(got.env_session_id).toBe("env-1");
     expect(run(seeded.runId).env_session_id).toBe("env-1");
     expect(getSessionIndex("chat-1")).toBe(null);

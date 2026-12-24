@@ -1,6 +1,6 @@
 {
   "name": "peckboard-storyboarding",
-  "version": "1.11.4",
+  "version": "1.11.5",
   "private": true,
   "description": "PeckBoard plugin: review a storyboard against its manuscript with one session per reviewer role, an environment model drawn as a 2D plan and a 3D view, computed geometry checks, and a live page with a view per reviewer.",
   "type": "module",

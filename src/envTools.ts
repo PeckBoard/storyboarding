@@ -203,9 +203,12 @@ function releaseBuilder(run: Run, sid: string, role: Role): unknown {
 
 export function toolEnvGet(args: any, context: any): unknown {
   const a = argsOf(args, ["run_id", "env_rev", "release"]);
+  // env_rev 0 is no revision: a session whose tool list predates `release`
+  // can still ask for it that way.
+  const release = a.release === true || a.env_rev === 0;
   const outside = outsideReader(a, context);
   if (outside) {
-    if (a.release === true) throw new Error(`this session is not part of run ${outside.id}; there is nothing to hand back`);
+    if (release) throw new Error(`this session is not part of run ${outside.id}; there is nothing to hand back`);
     const rev = revArg(a, outside) ?? Number(outside.env_rev);
     const geo = geoForRevision(outside, rev);
     return {
@@ -222,7 +225,7 @@ export function toolEnvGet(args: any, context: any): unknown {
     };
   }
   const { run, sid, entry } = envCaller(a, context, "read the environment model");
-  if (a.release === true) return releaseBuilder(run, sid, entry.role);
+  if (release) return releaseBuilder(run, sid, entry.role);
   const rev = revArg(a, run) ?? defaultRev(run, entry);
   const model = modelOf(run, rev);
   const paneCount = paneCountOf(run);
@@ -533,7 +536,7 @@ export const ENV_TOOL_SCHEMAS = [
         },
         release: {
           type: "boolean",
-          description: "true: hand the environment builder's role back, for a session that got it by mistake and never edited the model.",
+          description: "true: hand the environment builder's role back, for a session that got it by mistake and never edited the model (env_rev 0 means the same).",
         },
       },
       required: [],
