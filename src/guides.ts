@@ -18,14 +18,14 @@
 
 import { type FixAsk, type FixTicket, findTicket, fixPath, fixesDir, getRound, putRound } from "./fixdesk";
 import { writeFile } from "./host";
-import { JOINTS, type HandPose, type Joint, PARTS, type Part, type Pose, type PoseGuide, REACH, type Drawn, drawPose } from "./mannequin";
+import { figureIn, limbShares, JOINTS, type HandPose, type Joint, PARTS, type Part, type Pose, type PoseGuide, REACH, type Drawn, drawPose } from "./mannequin";
 import { noteLooked } from "./arbiter";
 import { LOCK_MS, runLocked } from "./lock";
-import { pgm } from "./raster";
+import { GUIDE_W, pgm } from "./raster";
 import { getLedgerEntry } from "./records";
 import { workDir } from "./runs";
 import { callerOf } from "./sessionTools";
-import { type MockObject, type SetMock, drawSetMock } from "./setMock";
+import { type MockFigure, type MockObject, type MockOptions, type SetMock, drawSetMock, standingHeight } from "./setMock";
 import { clearSessionIdle, getDoc, getEnv, getImageMeta, getPanes, nowIso, putDoc, requireRun } from "./store";
 import { type EnvCamera, type EnvPosition, type Run } from "./types";
 import { argsOf, intArg, isObj, numArg, onlyKeys, optString, paneArg, reqNum, reqString, str } from "./validate";
@@ -42,7 +42,7 @@ export function paneCamera(run: Run, pane: number): EnvCamera | null {
 
 const CAMERA_FIELDS = ["x", "y", "z", "yawDeg", "pitchDeg", "fovDeg", "aspect"] as const;
 
-export function setMockOf(run: Run, pane: number, rev: number, camera?: Partial<EnvCamera>, positions?: Record<string, Partial<EnvPosition>>): SetMock & { camera: EnvCamera } {
+export function setMockOf(run: Run, pane: number, rev: number, camera?: Partial<EnvCamera>, positions?: Record<string, Partial<EnvPosition>>, opts?: MockOptions): SetMock & { camera: EnvCamera } {
   const env = rev > 0 ? getEnv(run.id, rev) : null;
   if (!env) throw new Error(`run ${run.id} has no environment revision ${rev}`);
   const own = env.cameras[String(pane)];
@@ -53,7 +53,7 @@ export function setMockOf(run: Run, pane: number, rev: number, camera?: Partial<
     if (!env.characters.some((c) => c.id === id)) throw new Error(`positions.${id} is not a character of the model: ${env.characters.map((c) => c.id).join(", ") || "it has none"}`);
     at[id] = { ...(at[id] ?? { x: 0, y: 0, facingDeg: 0 }), ...p };
   }
-  return { ...drawSetMock(env, pane, cam, at), camera: cam };
+  return { ...drawSetMock(env, pane, cam, at, opts), camera: cam };
 }
 
 const MOCK_NOTE =
@@ -147,7 +147,7 @@ function hand(v: unknown, where: string): HandPose {
   return { dir, palm, curl, spread: numArg(v, "spread", 0, 1, where) ?? 0.25 };
 }
 
-function figure(v: unknown, i: number): Pose {
+function figure(v: unknown, i: number, planned = false): Pose {
   const where = `figures[${i}]`;
   if (!isObj(v)) throw new Error(`${where} must be an object`);
   onlyKeys(v, ["name", "height", "joints", "depth", "hands", "face", "parts"], where);
@@ -174,11 +174,13 @@ function figure(v: unknown, i: number): Pose {
   const parts = [...new Set(v.parts.map(str))];
   const bad = parts.find((p) => !(PARTS as readonly string[]).includes(p));
   if (bad !== undefined) throw new Error(`${where}.parts: '${bad}' is not one of ${PARTS.join(", ")}`);
-  return { name: optString(v, "name", 40, where), height: reqNum(v, "height", 0.05, 30, where), joints, depth, hands, face: v.face ? vec(v.face, `${where}.face`) : null, parts: parts as Part[] };
+  return { name: optString(v, "name", 40, where), height: planned ? (numArg(v, "height", 0.05, 30, where) ?? 0) : reqNum(v, "height", 0.05, 30, where), joints, depth, hands, face: v.face ? vec(v.face, `${where}.face`) : null, parts: parts as Part[] };
 }
 
-export function poseArgs(a: Record<string, any>): PoseGuide {
-  if (!Array.isArray(a.figures) || !a.figures.length || a.figures.length > 3) throw new Error("figures is required: 1 to 3 figures with what is wrong on them");
+/// `planned`: figures in a set picture, whose height the set plan gives; none
+/// at all when nobody is in the shot.
+export function poseArgs(a: Record<string, any>, planned = false): PoseGuide {
+  if (!Array.isArray(a.figures) || (!a.figures.length && !planned) || a.figures.length > 3) throw new Error("figures is required: 1 to 3 figures with what is wrong on them");
   const cover = a.cover ?? [];
   if (!Array.isArray(cover) || cover.length > 8) throw new Error("cover must be a list of at most 8 outlines");
   let move: PoseGuide["move"] = null;
@@ -187,7 +189,7 @@ export function poseArgs(a: Record<string, any>): PoseGuide {
     onlyKeys(a.move, ["area", "dx", "dy"], "move");
     move = { area: polygon(a.move.area, "move.area"), dx: reqNum(a.move, "dx", -0.5, 0.5, "move"), dy: reqNum(a.move, "dy", -0.5, 0.5, "move") };
   }
-  return { figures: a.figures.map(figure), cover: cover.map((c, i) => polygon(c, `cover[${i}]`)), move };
+  return { figures: a.figures.map((f, i) => figure(f, i, planned)), cover: cover.map((c, i) => polygon(c, `cover[${i}]`)), move };
 }
 
 interface StoredPose {
@@ -203,7 +205,7 @@ function storedPose(runId: string, ledgerId: string): StoredPose | null {
   return v && typeof v === "object" && v.guide ? (v as StoredPose) : null;
 }
 
-const POSE_ARGS = ["ticket_id", "ledger_id", "pane", "figures", "cover", "move"];
+const POSE_ARGS = ["ticket_id", "ledger_id", "pane", "figures", "absent", "cover", "move"];
 
 export function toolPose(args: any, context: any): unknown {
   const a = argsOf(args, POSE_ARGS);
@@ -230,8 +232,39 @@ export function toolPose(args: any, context: any): unknown {
   const own = getRound(run.id, round.review_id)!;
   const ticket = own.tickets.find((t) => t.id === found.id)!;
   if (own.session_id !== sid) throw new Error("this session is no longer the fix desk of that ticket's round; end your turn");
-  if (ticket.kind !== "limb") throw new Error(`ticket ${ticket.id} is not a body-part ticket; follow its brief`);
+  if (ticket.kind !== "limb" && !isBlockTicket(ticket)) throw new Error(`ticket ${ticket.id} takes no pose; follow its brief`);
   if (ticket.status !== "queued" && ticket.status !== "briefed") throw new Error(`ticket ${ticket.id} is ${ticket.status}`);
+  if (ticket.kind !== "limb") {
+    const guide = poseArgs(a, true);
+    const absent = Array.isArray(a.absent) ? (a.absent as unknown[]).map(str).filter(Boolean) : [];
+    const b = blockOut(run, ticket.pane, { ...guide, absent });
+    clearSessionIdle(sid);
+    const answer = {
+      ticket_id: ticket.id,
+      ready: !b.problems.length,
+      problems: b.problems,
+      lengths_pct: b.lengths,
+      heights: b.heights,
+      left_to_right: b.mock.objects,
+      note: "The set as blocks with the figures in it, at the size the set plan gives them. RED is a character's own RIGHT, BLUE their LEFT.",
+      _image_base64: b.mock.canvas.png(),
+      _image_mime: "image/png",
+    };
+    if (b.problems.length) return { ...answer, next: "Correct what `problems` names and call sbr_pose again; make no image yet." };
+    const file = `${workDir(run.id)}/guides/${ticket.id}-base`;
+    writeFile(`${file}.ppm`, blockOut(run, ticket.pane, { ...guide, absent }, true).mock.canvas.ppm());
+    ticket.pose = guide;
+    ticket.absent = absent;
+    putRound(own);
+    const [cmd, ...others] = baseCommands(run, ticket, file);
+    return {
+      ...answer,
+      base: `${file}.png`,
+      next:
+        `Make the base with run_command: \`${cmd}\`${others.length ? ` (if that converter is missing: ${others.map((c) => `\`${c}\``).join(", then ")})` : ""}. LOOK at ${file}.png: is every figure where the shot row has them, and does ` +
+        "each hand touch what it holds? If not, call sbr_pose again. If it is right, paint over it as the brief says and end your turn.",
+    };
+  }
   const guide = poseArgs(a);
   const d = drawPose(guide, ticket.width, ticket.height);
   clearSessionIdle(sid);
@@ -329,6 +362,108 @@ export function plateCommands(run: Run, t: FixTicket, d: Drawn): string[] {
   return pick(run, { magick: im("magick"), convert: im("convert"), ffmpeg: ff });
 }
 
+// ── The block-out ───────────────────────────────────────────────────────────
+
+/// A pane whose set, camera or placement is wrong is painted OVER its block
+/// picture: an edit of the old drawing keeps the old layout.
+export function isBlockTicket(t: Pick<FixTicket, "whole" | "mock">): boolean {
+  return !!t.whole && !!t.mock;
+}
+
+/// The set of a pane as blocks, with its characters posed in it.
+export function blockOut(run: Run, pane: number, g: PoseGuide & { absent?: string[] }, bare = false): { mock: SetMock; problems: string[]; lengths: Record<string, number>; heights: Record<string, number> } {
+  const env = getEnv(run.id, Number(run.env_rev) || 0);
+  const cam = env?.cameras[String(pane)];
+  if (!env || !cam) throw new Error(`pane ${pane} has no camera in the set plan`);
+  const W = GUIDE_W;
+  const H = Math.max(200, Math.min(1400, Math.round((W * 1) / (cam.aspect > 0 ? cam.aspect : 1.778))));
+  const problems: string[] = [];
+  const lengths: Record<string, number> = {};
+  const heights: Record<string, number> = {};
+  const figures: MockFigure[] = [];
+  const plain = setMockOf(run, pane, env.env_rev, undefined, undefined, { absent: g.absent });
+  const named = (n: string) => env.characters.find((c) => c.id.toLowerCase() === n.toLowerCase() || c.name.toLowerCase() === n.toLowerCase());
+  for (const [i, f] of g.figures.entries()) {
+    const c = named(f.name) ?? (env.characters.length === 1 && !f.name ? env.characters[0] : undefined);
+    if (!c) {
+      problems.push(`figures[${i}].name must be one of the set plan's characters: ${env.characters.map((x) => x.id).join(", ") || "it has none"}`);
+      continue;
+    }
+    const at = env.positions[String(pane)]?.[c.id];
+    const plan = at ? standingHeight(cam, at, c.heightM) : null;
+    if (!plan && !(f.height > 0)) {
+      problems.push(`${c.id} has no place in front of this pane's camera in the set plan: give their standing height, as a share of the pane's height`);
+      continue;
+    }
+    // The plan's own size: a head drawn too large is the commonest fault.
+    const height = plan?.height ?? f.height;
+    heights[c.id] = Math.round(height * 100) / 100;
+    const distance = plan?.distance ?? (c.heightM * (cam.aspect / 2 / Math.tan((cam.fovDeg * Math.PI) / 360))) / f.height;
+    const d = figureIn({ ...f, height }, c.heightM, distance, W, H);
+    problems.push(...d.problems.map((p) => `${c.id}: ${p}`));
+    for (const [k, v] of Object.entries(d.lengths)) lengths[`${c.id} ${k.split(" ").pop()}`] = v;
+    const stand = plain.objects.find((o) => o.id === c.id && o.kind === "character");
+    if (stand && (d.to < stand.from - 0.02 || d.from > stand.to + 0.02)) {
+      problems.push(`${c.id} is posed at ${d.from.toFixed(2)} to ${d.to.toFixed(2)} of the width, but the set plan has them at ${stand.from} to ${stand.to}: part of the body must be there`);
+    }
+    figures.push({ id: c.id, name: c.name, distance, paint: d.paint });
+  }
+  for (const o of plain.objects) {
+    if (o.kind === "character" && o.share > 0.01 && !figures.some((f) => f.id === o.id)) problems.push(`${o.id} is in this picture (${o.from} to ${o.to} of the width): pose them in figures, or name them in absent when the shot row leaves them out`);
+  }
+  return { mock: setMockOf(run, pane, env.env_rev, undefined, undefined, { figures, absent: g.absent, bare }), problems, lengths, heights };
+}
+
+function baseCommands(run: Run, t: FixTicket, file: string): string[] {
+  const im = (bin: string) => `${bin} ${file}.ppm -filter point -resize ${t.width}x${t.height}! ${file}.png`;
+  return pick(run, { magick: im("magick"), convert: im("convert"), ffmpeg: `ffmpeg -y -loglevel error -i ${file}.ppm -vf scale=${t.width}:${t.height}:flags=neighbor -frames:v 1 ${file}.png` });
+}
+
+/// How long each limb of each character is in this frame, by the plan.
+function planSizes(run: Run, pane: number): string[] {
+  const env = getEnv(run.id, Number(run.env_rev) || 0);
+  const cam = env?.cameras[String(pane)];
+  if (!env || !cam) return [];
+  const aspect = cam.aspect > 0 ? cam.aspect : 1.778;
+  return env.characters.flatMap((c) => {
+    const at = env.positions[String(pane)]?.[c.id];
+    const s = at ? standingHeight(cam, at, c.heightM) : null;
+    if (!s) return [];
+    return [
+      `   - ${c.id} is ${s.height.toFixed(2)} of the frame's HEIGHT tall here. The longest a limb can look, in shares of the frame's height (divide by ${aspect.toFixed(2)} for a sideways distance in x): ` +
+        Object.entries(limbShares(s.height)).map(([k, v]) => `${k} ${v}`).join(", ") + ". Shorter means it points toward or away from the viewer (depth).",
+    ];
+  });
+}
+
+/// The steps of a whole-pane ticket that is painted over its block picture.
+export function blockSteps(run: Run, t: FixTicket, convert: string[]): string[] {
+  const out = fixPath(run.id, t.id);
+  const [cmd, ...others] = convert;
+  return [
+    "PAINT OVER THE SET PLAN. Do not edit the old drawing: it has the wrong layout, and an edit of it keeps that layout.",
+    `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) for who is there, their costume state, the light, the materials and the style; at the panes next to it; and at sbr_set_mock({ pane: ${t.pane} }) for what every block is.`,
+    `2. sbr_pose({ ticket_id: "${t.id}", figures: [{ name, joints, depth, hands, face, parts }], absent? }) puts each character into the block picture as a mannequin.`,
+    "   - Pose what the shot row says: standing, leaning, floating, reaching. parts: everything of the body that is in the frame.",
+    "   - Points are [x, y] on the pane, 0,0 top left to 1,1 bottom right; joints may lie outside the frame. Leave height out: the plan's is used.",
+    ...planSizes(run, t.pane),
+    "   - Keep the body where the plan's block stands. A hand that holds or touches something ends ON that thing in the picture.",
+    "   - depth.<joint> says \"front\" or \"back\" for a limb pointing toward or away from the viewer; hands as { r: { dir, palm, curl }, l: … }.",
+    ...(t.pose ? [`   Your last pose, to start from: ${JSON.stringify(t.pose.figures)}`] : []),
+    "3. Make the base with the command it answers and look at it.",
+    "4. Generate ONE image with the BASE as the picture to edit (open it last) and the old drawing and the character sheets as references only:",
+    "   \"Turn this block-out into the finished storyboard frame. Every block becomes the real object it stands for, at exactly this place and size,",
+    "   with the same edges, overlaps and camera. The mannequin becomes the character: same pose, same head size, same hands on the same things;",
+    "   red is their own right side, blue their left. Dark blue surfaces are openings into space. Materials, light, costume and style as in the",
+    "   reference drawing. Do not move, resize, add or leave out any large object.\" Then end your turn.",
+    `5. Next turn: if ${fixesDir(run.id)}/ does not exist yet, run_command \`mkdir -p ${fixesDir(run.id)}\` once. Convert it with run_command, <generated> = the file name your image tool reported:`,
+    `   \`${cmd}\``,
+    ...(others.length ? [`   If that converter is missing, in order: ${others.map((c) => `\`${c}\``).join(" , then ")}`] : []),
+    `   Compare it with the base. The result must stay ${t.width}×${t.height} px and at most 1 MiB.`,
+    `6. sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
+  ];
+}
+
 /// The painted plate back into the pane, through the area with a soft edge.
 export function limbCommands(run: Run, t: FixTicket, edit: string, out: string): string[] {
   const f = guideFiles(run.id, t.id);
@@ -408,6 +543,7 @@ export function checksOf(t: FixTicket): Check[] {
     return [{ key: "boxes", ask: "inside the repainted boxes: is every object of the mock on the same side, in the same order, as large as there, and in front of the same things?" }];
   }
   return [
+    ...(t.pose?.figures.length ? [{ key: "figure", ask: "does every character follow the mannequin: same place, same head height and size, limbs the same way, each hand on the same thing, red strip side = red side?" }] : []),
     { key: "sides", ask: "is every named object of the mock that the drawing shows on the same side of the frame and in the same left-to-right order?" },
     { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock?" },
     { key: "set", ask: "does the drawing add no large object or opening that the mock does not have?" },
@@ -423,6 +559,10 @@ export function guidePicture(run: Run, t: FixTicket): { base64: string; note: st
     return { base64: d.canvas.png(), note: `EXPECTED: the mannequin this image was painted from. It shows the pane's pixels ${x},${y} to ${x + w},${y + h}, enlarged. RED is the character's own RIGHT, BLUE their LEFT.` };
   }
   if (!t.mock || !paneCamera(run, t.pane)) return null;
+  if (isBlockTicket(t) && t.pose) {
+    const b = blockOut(run, t.pane, { ...t.pose, absent: t.absent });
+    return { base64: b.mock.canvas.png(), note: "EXPECTED: the picture this image was painted over, with names. The set as blocks, the characters as mannequins (RED their own RIGHT, BLUE their LEFT).", left_to_right: b.mock.objects };
+  }
   const m = setMockOf(run, t.pane, Number(run.env_rev) || 0);
   return { base64: m.canvas.png(), note: `EXPECTED: ${MOCK_NOTE}`, left_to_right: m.objects };
 }
@@ -484,25 +624,26 @@ export const GUIDE_TOOL_SCHEMAS = [
     input_schema: {
       type: "object",
       properties: {
-        ticket_id: { type: "string", description: "Fix desk: the body-part ticket." },
+        ticket_id: { type: "string", description: "Fix desk: the body-part ticket, or the whole-pane ticket that is painted over the set plan (then every character in the shot is posed in the set, and the answer is the base picture)." },
+        absent: { type: "array", items: { type: "string" }, description: "Whole-pane tickets: characters the shot row leaves out of this pane." },
         ledger_id: { type: "string", description: "Anatomy reviewer: the finding the pose belongs to." },
         pane: { type: "integer", minimum: 0, description: "Anatomy reviewer, without ledger_id: measure this pane's limbs with the joints AS DRAWN. Nothing is saved." },
         figures: {
           type: "array",
-          minItems: 1,
           maxItems: 3,
+          description: "Who is painted. Empty only for a whole-pane ticket with nobody in the shot.",
           items: {
             type: "object",
             properties: {
               name: { type: "string", description: "Who it is, when there is more than one." },
-              height: { type: "number", description: "Standing height as a share of the pane's height." },
+              height: { type: "number", description: "Standing height as a share of the pane's height. Left out for a whole-pane ticket: the set plan gives it." },
               joints: { ...joints(POINT), description: "Where each joint should be; it may lie outside the frame." },
               depth: { ...joints({ type: "string", enum: ["front", "back", "flat"] }), description: "For a foreshortened limb: which way it goes from the joint before it." },
               hands: { type: "object", properties: { r: HAND, l: HAND }, additionalProperties: false },
               face: VEC("Where the face points, when the head is painted."),
               parts: { type: "array", items: { type: "string", enum: [...PARTS] }, minItems: 1, description: "ONLY what is wrong and painted again. r and l are the character's own right and left." },
             },
-            required: ["height", "joints", "parts"],
+            required: ["joints", "parts"],
             additionalProperties: false,
           },
         },

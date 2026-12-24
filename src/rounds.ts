@@ -23,6 +23,7 @@ import { submitChange } from "./flow";
 import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
 import { isLimbAsk, paneCamera } from "./guides";
+import { insideShare } from "./image";
 import { lookLine } from "./looks";
 import { arbiterApply } from "./room";
 import { AUTONOMOUS_LINE, onModelLine, paneRowLines } from "./prompt";
@@ -369,6 +370,8 @@ const FULL: [number, number, number, number] = [0, 0, 1, 1];
 
 /// Roles whose findings are about the set, besides the measured ones.
 const SET_ROLES = ["environment", "inventory"];
+/// Share of the pane up to which a set finding is a fixture, not the layout.
+const SMALL_BOX = 0.12;
 
 /// Every open entry of the run as one ticket per pane.
 export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
@@ -411,7 +414,9 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     // the rest of the pane when that needs an image too.
     const limb = new Set(mine.filter((e, i) => !!found.get(e.id)?.box && !isRestage(e.message) && isLimbAsk(asks[i])).map((e) => e.id));
     const others = mine.filter((e) => !limb.has(e.id));
-    const whole = mine.length > AREA_ASKS || others.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
+    // A wrong layout is painted anew over the set plan; a small fixture is not.
+    const layout = !!paneCamera(run, index) && others.some((e) => isGeo(e) || (SET_ROLES.includes(e.role) && insideShare(found.get(e.id)?.box) > SMALL_BOX));
+    const whole = layout || mine.length > AREA_ASKS || others.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
     const rest = whole || !others.length ? [] : asks.filter((a) => limb.has(a.ledger_id));
     const own = asks.filter((a) => !rest.includes(a));
     tickets.push({
@@ -426,7 +431,8 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       asks: own,
       rects: own.map((a) => (whole ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
       ...(whole ? { whole: true } : {}),
-      ...(others.some((e) => isGeo(e) || SET_ROLES.includes(e.role)) && paneCamera(run, index) ? { mock: true } : {}),
+      ...(whole && others.some((e) => isGeo(e) || SET_ROLES.includes(e.role)) && paneCamera(run, index) ? { mock: true } : {}),
+      ...(run.extension ? { ext: run.extension.at } : {}),
       ...(whole || others.length ? {} : { kind: "limb" as const }),
       ...(rest.length ? { rest } : {}),
       status: "queued",

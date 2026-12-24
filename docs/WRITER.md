@@ -344,6 +344,17 @@ expected, and judged against it.
   (the enlarged crop with the mannequin over the wrong part), the desk paints
   one image from it, and `sbr_fix_proposed({ generated })` answers the command
   that puts it back with a soft edge. All other pixels stay the pane's.
+- **The block-out** (1.13.0; `blockOut`, `figureIn`): a pane whose layout is
+  wrong (a geospatial, framing or computed finding, or a set finding that covers
+  more than an eighth of it) is not an edit of the old drawing, which keeps the
+  old layout: it is painted OVER the set plan. The desk poses every character in
+  the shot with `sbr_pose`; the plugin puts them into the block picture as
+  mannequins, at the size and depth the plan gives them (so a rail passes in
+  front of them), and writes it without labels (`guides/<ticket>-base.ppm`,
+  openings as dark surfaces). A character left out, posed away from its place or
+  with a limb that is too long is refused. The arbiter compares with that same
+  picture. Measured on the live run: set objects 0.5 to 2.5% of the frame off,
+  against 4 to 11% for edits of the old drawing.
 - **At most two images a pane and round** (`followUp`, `PANE_IMAGES`): a body
   part an accepted image left wrong (`keep`) or that waited for it (`rest`), or
   a rejected image once more, told what was wrong with it.

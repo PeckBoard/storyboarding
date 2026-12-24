@@ -88,6 +88,14 @@ const NEEDS: Record<Part, Joint[]> = {
   l_leg: ["l_hip", "l_knee", "l_ankle"],
 };
 
+/// The longest each limb can look in the frame, in shares of its height, for a
+/// figure `height` tall in it.
+export function limbShares(height: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [a, b, share] of BONES) if (!b.startsWith("l_")) out[`${a.replace("r_", "")} to ${b.replace("r_", "")}`] = Math.round(share * height * 1000) / 1000;
+  return out;
+}
+
 /// The reach of a stretched arm from the shoulder to the middle of the palm.
 export const REACH = 0.172 + 0.157 + 0.055;
 
@@ -207,17 +215,74 @@ function tubesOf(p: Pose, at: Partial<Record<Joint, Vec3>>, S: number): Tube[] {
   return out;
 }
 
+/// Paint tubes on a canvas: `at` puts a point (y UP) on it, `k` scales its
+/// lengths, `near` says how near a depth is (larger is nearer).
+function paintTubes(canvas: Canvas, tubes: Tube[], at: (x: number, y: number) => [number, number], k: number, near: (z: number) => number, owner: number): void {
+  const shades: Record<string, number[]> = {};
+  for (const [c, rgb] of Object.entries(COLOURS)) shades[c] = Array.from({ length: SHADES + 1 }, (_, i) => canvas.colour(mul(rgb as Vec3, 0.3 + (0.7 * i) / SHADES) as RGB));
+  const { w: GW, h: GH } = canvas;
+  const ball = (cx: number, cy: number, cz: number, r: number, colour: number[]) => {
+    const r2 = r * r;
+    for (let y = Math.max(0, Math.ceil(cy - r)); y <= Math.min(GH - 1, cy + r); y++) {
+      const dy = y - cy;
+      const half = Math.sqrt(Math.max(0, r2 - dy * dy));
+      for (let x = Math.max(0, Math.ceil(cx - half)); x <= Math.min(GW - 1, cx + half); x++) {
+        const dx = x - cx;
+        const nz = Math.sqrt(Math.max(0, r2 - dx * dx - dy * dy));
+        const i = y * GW + x;
+        const n = near(cz + nz);
+        if (n <= canvas.near[i]) continue;
+        canvas.near[i] = n;
+        canvas.owner[i] = owner;
+        const lit = Math.max(0, (dx * LIGHT[0] - dy * LIGHT[1] + nz * LIGHT[2]) / r);
+        canvas.px[i] = colour[Math.round(lit * SHADES * (nz < 0.3 * r ? 0.5 : 1))];
+      }
+    }
+  };
+  for (const [a, b, ra, rb, c] of tubes) {
+    const [ax, ay] = at(a[0], a[1]);
+    const [bx, by] = at(b[0], b[1]);
+    const len = Math.hypot(bx - ax, by - ay, (b[2] - a[2]) * k);
+    const n = Math.max(1, Math.ceil(len / Math.max(1, Math.min(ra, rb) * k * 0.22)));
+    for (let i = 0; i <= n; i++) ball(ax + ((bx - ax) * i) / n, ay + ((by - ay) * i) / n, (a[2] + ((b[2] - a[2]) * i) / n) * k, (ra + ((rb - ra) * i) / n) * k, shades[c]);
+  }
+}
+
+/// What a figure's parts still need before they can be drawn.
+function missingOf(p: Pose, problems: string[]): void {
+  for (const part of p.parts) {
+    const missing = NEEDS[part].filter((j) => !p.joints[j]);
+    if (missing.length) problems.push(`${part} needs the joints ${missing.join(", ")}`);
+    if ((part === "r_hand" || part === "l_hand") && !p.hands[part[0] as "r" | "l"]) problems.push(`${part} needs hands.${part[0]} (dir, palm, curl)`);
+  }
+}
+
+/// A whole figure standing (or floating) IN a set picture: `distance` metres
+/// from the camera at its root, `heightM` tall, hidden by what is nearer.
+export function figureIn(p: Pose, heightM: number, distance: number, W: number, H: number): { lengths: Record<string, number>; problems: string[]; from: number; to: number; paint: (canvas: Canvas, owner: number) => void } {
+  const problems: string[] = [];
+  const lengths: Record<string, number> = {};
+  missingOf(p, problems);
+  const S = p.height * H;
+  const tubes = tubesOf(p, solve(p, W, H, lengths, problems), S);
+  const xs = tubes.flatMap(([a, b, ra, rb]) => [a[0] - ra, a[0] + ra, b[0] - rb, b[0] + rb]);
+  const metre = heightM / S;
+  return {
+    lengths,
+    problems,
+    from: Math.min(...xs) / W,
+    to: Math.max(...xs) / W,
+    paint: (canvas, owner) => paintTubes(canvas, tubes, (x, y) => [x, H - y], 1, (z) => 1 / Math.max(0.1, distance - z * metre), owner),
+  };
+}
+
 /// Draw the guide for a pane of `W` × `H` pixels.
 export function drawPose(g: PoseGuide, W: number, H: number): Drawn {
   const problems: string[] = [];
   const lengths: Record<string, number> = {};
   const tubes: Tube[] = [];
   for (const p of g.figures) {
-    for (const part of p.parts) {
-      const missing = NEEDS[part].filter((j) => !p.joints[j]);
-      if (missing.length) problems.push(`${part} needs the joints ${missing.join(", ")}`);
-      if ((part === "r_hand" || part === "l_hand") && !p.hands[part[0] as "r" | "l"]) problems.push(`${part} needs hands.${part[0]} (dir, palm, curl)`);
-    }
+    missingOf(p, problems);
     tubes.push(...tubesOf(p, solve(p, W, H, lengths, problems), p.height * H));
   }
 
@@ -260,34 +325,9 @@ export function drawPose(g: PoseGuide, W: number, H: number): Drawn {
   const k = GW / w;
   const canvas = new Canvas(GW, GH, GREY);
   const local = (x: number, y: number): [number, number] => [(x - crop.x) * k, (y - crop.y) * k];
-  const deep = new Float32Array(GW * GH).fill(-Infinity);
-  const shades: Record<string, number[]> = {};
-  for (const [c, rgb] of Object.entries(COLOURS)) shades[c] = Array.from({ length: SHADES + 1 }, (_, i) => canvas.colour(mul(rgb as Vec3, 0.3 + (0.7 * i) / SHADES) as RGB));
+  paintTubes(canvas, tubes, (x, y) => local(x, H - y), k, (z) => 1e6 + z, 1);
   const body = new Uint8Array(GW * GH);
-  const ball = (cx: number, cy: number, cz: number, r: number, colour: number[]) => {
-    const r2 = r * r;
-    for (let y = Math.max(0, Math.ceil(cy - r)); y <= Math.min(GH - 1, cy + r); y++) {
-      const dy = y - cy;
-      const half = Math.sqrt(Math.max(0, r2 - dy * dy));
-      for (let x = Math.max(0, Math.ceil(cx - half)); x <= Math.min(GW - 1, cx + half); x++) {
-        const dx = x - cx;
-        const nz = Math.sqrt(Math.max(0, r2 - dx * dx - dy * dy));
-        const i = y * GW + x;
-        if (cz + nz <= deep[i]) continue;
-        deep[i] = cz + nz;
-        body[i] = 1;
-        const lit = Math.max(0, (dx * LIGHT[0] - dy * LIGHT[1] + nz * LIGHT[2]) / r);
-        canvas.px[i] = colour[Math.round(lit * SHADES * (nz < 0.3 * r ? 0.5 : 1))];
-      }
-    }
-  };
-  for (const [a, b, ra, rb, c] of tubes) {
-    const [ax, ay] = local(a[0], H - a[1]);
-    const [bx, by] = local(b[0], H - b[1]);
-    const len = Math.hypot(bx - ax, by - ay, (b[2] - a[2]) * k);
-    const n = Math.max(1, Math.ceil(len / Math.max(1, Math.min(ra, rb) * k * 0.22)));
-    for (let i = 0; i <= n; i++) ball(ax + ((bx - ax) * i) / n, ay + ((by - ay) * i) / n, (a[2] + ((b[2] - a[2]) * i) / n) * k, (ra + ((rb - ra) * i) / n) * k, shades[c]);
-  }
+  for (let i = 0; i < body.length; i++) if (canvas.owner[i] === 1) body[i] = 1;
 
   const poly = (pts: [number, number][], dx = 0, dy = 0) => pts.map(([x, y]) => local((x + dx) * W, (y + dy) * H));
   const covered = new Uint8Array(GW * GH);

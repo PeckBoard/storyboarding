@@ -6,11 +6,11 @@ import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks } from "../src/autopilot";
 import { getRound } from "../src/fixdesk";
-import { type PoseGuide, REACH, drawPose } from "../src/mannequin";
+import { type PoseGuide, REACH, drawPose, figureIn } from "../src/mannequin";
 import { Canvas, grow, pgm } from "../src/raster";
 import { getLedgerEntry, ledgerLite } from "../src/records";
 import { decideWords, wordCases } from "../src/rounds";
-import { drawSetMock, mockLabel } from "../src/setMock";
+import { drawSetMock, mockLabel, standingHeight } from "../src/setMock";
 import { getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
 import { type EnvModel, emptyEnv } from "../src/types";
 import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, ok, png, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
@@ -112,6 +112,16 @@ describe("the set mock", () => {
     expect(x.RAILS.share).toBeLessThan(0.05);
     expect(x.ALEX.share).toBeGreaterThan(0.05);
     expect(x.CONSOLE).toBeDefined();
+    // A posed figure takes the block's place, and the rail still passes in
+    // front of it: the depth is the plan's.
+    const at = env.positions["80"].ALEX;
+    const cam = { x: 26.15, y: -5, z: 1.16, yawDeg: 306, pitchDeg: -2, fovDeg: 100, aspect: 1.778 };
+    const stand = standingHeight(cam, at, 1.68)!;
+    const f = figureIn({ name: "", height: stand.height, joints: { pelvis: [0.2, 0.62], neck: [0.2, 0.4] }, depth: {}, hands: {}, face: null, parts: ["torso"] }, 1.68, stand.distance, 800, 450);
+    const posed = drawSetMock(env, 80, cam, env.positions["80"], { figures: [{ id: "ALEX", name: "Alex", distance: stand.distance, paint: f.paint }], bare: true });
+    const rails = posed.objects.find((o) => o.id === "RAILS")!;
+    expect(rails.from).toBeLessThan(0.17);
+    expect(posed.objects.filter((o) => o.id === "ALEX")).toHaveLength(1);
     expect(x.PIPES).toBeDefined();
   });
 
@@ -210,9 +220,17 @@ const desk = (s: Auto) => {
   return { round, sid: { sessionId: round.session_id! }, t: round.tickets.find((x) => x.id === round.current)! };
 };
 
+/// Alex standing where the galley plan has them in pane 3.
+const STANDS = {
+  name: "Alex",
+  joints: { pelvis: [0.29, 0.55], neck: [0.29, 0.27], head: [0.29, 0.18], r_shoulder: [0.24, 0.29], r_elbow: [0.23, 0.44], r_wrist: [0.235, 0.58], l_shoulder: [0.34, 0.29], l_elbow: [0.35, 0.44], l_wrist: [0.345, 0.58], r_hip: [0.265, 0.56], r_knee: [0.262, 0.78], r_ankle: [0.265, 1.0], l_hip: [0.315, 0.56], l_knee: [0.318, 0.78], l_ankle: [0.315, 1.0] },
+  parts: ["head", "torso", "r_arm", "l_arm", "r_leg", "l_leg"],
+};
+
 function handIn(s: Auto): string {
   const { sid, t } = desk(s);
   if (t.kind === "limb") ok("sbr_pose", { ticket_id: t.id, ...HAND_POSE }, sid);
+  if (t.whole && t.mock) expect(ok("sbr_pose", { ticket_id: t.id, figures: [STANDS] }, sid)).toMatchObject({ ready: true, problems: [] });
   const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
   s.host.files[path] = png(100, 80, `fixed ${t.id}`);
   ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
@@ -244,9 +262,21 @@ describe("a round of guided fixes", () => {
     expect(back.command).toContain("-i .peckboard/generated-images/a.png");
     expect(back.command).toContain("gblur");
 
-    // The brief of pane 3 sends the desk to the mock.
+    // Pane 3 is painted over the set plan, with Alex posed in it.
     const first = handIn(s);
+    expect(s.host.sent[s.host.sent.length - 1].text).toContain("PAINT OVER THE SET PLAN");
     expect(s.host.sent[s.host.sent.length - 1].text).toContain("sbr_set_mock({ pane: 3 })");
+    expect(s.host.sent[s.host.sent.length - 1].text).toMatch(/ALEX is 0\.9\d of the frame's HEIGHT tall here.*shoulder to elbow 0\.1[56]/);
+    const block = desk(s).t.id;
+    expect(err("sbr_fix_proposed", { ticket_id: block, path: "x.png" }, sid)).toContain("sbr_pose first");
+    expect(ok("sbr_pose", { ticket_id: block, figures: [] }, sid)).toMatchObject({ ready: false, problems: [expect.stringContaining("ALEX is in this picture")] });
+    const aside = { ...STANDS, joints: Object.fromEntries(Object.entries(STANDS.joints).map(([j, [x, y]]) => [j, [x + 0.4, y]])) };
+    expect(ok("sbr_pose", { ticket_id: block, figures: [aside] }, sid).problems[0]).toContain("the set plan has them at");
+    const base = ok("sbr_pose", { ticket_id: block, figures: [STANDS] }, sid);
+    // Their size is the plan's: nobody has to guess it.
+    expect(base).toMatchObject({ ready: true, heights: { ALEX: expect.closeTo(0.93, 1) }, base: `.storyboards/${s.runId}/guides/${block}-base.png` });
+    expect(base.left_to_right.filter((o: any) => o.id === "ALEX")).toHaveLength(1);
+    expect(s.host.texts[`.storyboards/${s.runId}/guides/${block}-base.ppm`]).toMatch(/^P6\n800 450\n/);
     const mock = ok("sbr_set_mock", { pane: 3 }, sid);
     expect(mock.left_to_right.map((o: any) => o.id)).toContain("OVEN");
     handIn(s);

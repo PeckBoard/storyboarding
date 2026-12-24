@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.12.2",
+  "version": "1.13.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -1685,7 +1685,14 @@
         "properties": {
           "ticket_id": {
             "type": "string",
-            "description": "Fix desk: the body-part ticket."
+            "description": "Fix desk: the body-part ticket, or the whole-pane ticket that is painted over the set plan (then every character in the shot is posed in the set, and the answer is the base picture)."
+          },
+          "absent": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Whole-pane tickets: characters the shot row leaves out of this pane."
           },
           "ledger_id": {
             "type": "string",
@@ -1698,8 +1705,8 @@
           },
           "figures": {
             "type": "array",
-            "minItems": 1,
             "maxItems": 3,
+            "description": "Who is painted. Empty only for a whole-pane ticket with nobody in the shot.",
             "items": {
               "type": "object",
               "properties": {
@@ -1709,7 +1716,7 @@
                 },
                 "height": {
                   "type": "number",
-                  "description": "Standing height as a share of the pane's height."
+                  "description": "Standing height as a share of the pane's height. Left out for a whole-pane ticket: the set plan gives it."
                 },
                 "joints": {
                   "type": "object",
@@ -2114,7 +2121,6 @@
                 }
               },
               "required": [
-                "height",
                 "joints",
                 "parts"
               ],

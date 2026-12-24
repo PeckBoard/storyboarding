@@ -112,3 +112,8 @@ export function imageSize(base64: string): { width: number; height: number } {
   }
   return unknown;
 }
+
+/// Share of the pane a 0–1 box covers; all of it when there is none.
+export function insideShare(box: readonly number[] | null | undefined): number {
+  return box && box.length === 4 ? box[2] * box[3] : 1;
+}

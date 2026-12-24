@@ -75,7 +75,7 @@ import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById
 import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { buildPaneTickets, extended, paneFacts } from "./rounds";
-import { isLimbAsk, limbBrief, limbCommands } from "./guides";
+import { blockSteps, isBlockTicket, isLimbAsk, limbBrief, limbCommands } from "./guides";
 import type { PoseGuide } from "./mannequin";
 import { errMsg } from "./verdict";
 
@@ -141,7 +141,10 @@ export interface FixTicket {
   /// again, over the mannequin of `pose`. `mock`: the set mock is compared.
   kind?: "limb";
   pose?: PoseGuide;
+  absent?: string[];
   mock?: boolean;
+  /// The extra rounds (`extension.at`) it was made in: images are counted per pane.
+  ext?: string;
   /// Anatomy asks that wait for this ticket's image; and why the image before
   /// this one was rejected.
   rest?: FixAsk[];
@@ -523,7 +526,7 @@ export function fixDeskPrompt(run: Run): string {
       ? [
           "A ticket marked WHOLE PANE is a redraw: one new image of the whole pane with every ask right, converted with the",
           "command the ticket gives, no boxes. It names its references and the shot row; do not keep what the asks call wrong.",
-          "When it names sbr_set_mock, that picture is where everything has to be: sides, order, sizes and what hides what.",
+          "One that says PAINT OVER THE SET PLAN starts from a block picture with the characters posed in it (sbr_pose), never from the old drawing.",
           "A ticket marked BODY PART paints only a hand, an arm or a head again, over a mannequin you pose with sbr_pose.",
         ]
       : []),
@@ -553,6 +556,17 @@ export function ticketBrief(run: Run, t: FixTicket): string {
   if (t.kind === "limb") return limbBrief(run, t);
   if (t.whole) {
     const [cmd, ...others] = compositeCommands(run, t, "<generated>", out);
+    if (isBlockTicket(t)) {
+      return [
+        `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
+        "WHOLE PANE: a new image in which ALL of these are right. Several may be the same problem in other words; where two contradict, follow the set plan and the shot row:",
+        ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
+        ...paneFacts(run, t.label),
+        ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+        "",
+        ...blockSteps(run, t, [cmd, ...others]),
+      ].join("\n");
+    }
     return [
       `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
       "WHOLE PANE: redraw this pane so that ALL of these are right. Several may be the same problem in other words;",
@@ -611,6 +625,9 @@ export function fixDeskNudge(run: Run, t: FixTicket): string {
           "If not, look at the plate, generate ONE image from it and end your turn."
         : `Pose it with sbr_pose({ ticket_id: "${t.id}", … }), build the plate, generate ONE image from it and end your turn.`)
     );
+  }
+  if (isBlockTicket(t) && !t.pose) {
+    return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. Pose its characters in the set with sbr_pose({ ticket_id: "${t.id}", … }), make the base, paint ONE image over it and end your turn.`;
   }
   return (
     `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still ` +
@@ -964,6 +981,7 @@ export function toolFixProposed(args: any, context: any): unknown {
   const a = argsOf(args, ["ticket_id", "path", "generated"]);
   const { run, sid, round, ticket } = deskContext(context, a, "propose a fix");
   if (ticket.kind === "limb" && !ticket.pose) throw new Error(`ticket ${ticket.id} has no pose yet: sbr_pose first, then paint from its plate`);
+  if (isBlockTicket(ticket) && !ticket.pose) throw new Error(`ticket ${ticket.id} is painted over its block picture: sbr_pose first (figures: [] when nobody is in the shot), then paint over the base it answers`);
   const made = optString(a, "generated", 300);
   if (made) {
     if (ticket.kind !== "limb") throw new Error("generated is for a body-part ticket; this one has its command in the brief");
@@ -1181,7 +1199,7 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
   if (!round || !t || !round.model) return null;
   const ledger = ledgerLiteMap(run.id);
   const open = asks.filter((k) => ledger[k.ledger_id]?.status === "open" && !ledger[k.ledger_id]?.pending_resolution);
-  if (!open.length || round.tickets.filter((x) => x.label === t.label && x.proposal).length >= PANE_IMAGES) return null;
+  if (!open.length || round.tickets.filter((x) => x.label === t.label && x.proposal && x.ext === t.ext).length >= PANE_IMAGES) return null;
   const pane = getPanes(run.id, run.sb_rev).find((p) => p.label === t.label);
   const meta = pane?.image && pane.image_path ? getImageMeta(pane.image) : null;
   if (!pane?.image || !pane.image_path || !meta || !(meta.width > 0) || !(meta.height > 0)) return null;
@@ -1201,6 +1219,8 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
     rects: open.map((a) => (t.whole && !limb ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
     ...(limb ? { kind: "limb" as const } : { ...(t.whole ? { whole: true } : {}), ...(t.mock ? { mock: true } : {}) }),
     ...(again ? { again: clip(again, LIMITS.note) } : {}),
+    ...(again && t.pose && !limb ? { pose: t.pose, ...(t.absent ? { absent: t.absent } : {}) } : {}),
+    ...(t.ext ? { ext: t.ext } : {}),
     status: "queued",
     proposal: null,
     conflicts: [],

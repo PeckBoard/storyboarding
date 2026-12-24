@@ -70,6 +70,8 @@ function paint(s: Auto, reviewId: string): void {
     const sid = { sessionId: round.session_id! };
     const t = round.tickets.find((x) => x.id === round.current)!;
     if (t.kind === "limb") ok("sbr_pose", { ticket_id: t.id, ...HAND_POSE }, sid);
+    // Painted over the set plan; nobody is modelled in this one.
+    if (t.whole && t.mock) expect(ok("sbr_pose", { ticket_id: t.id, figures: [] }, sid)).toMatchObject({ ready: true });
     const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
     s.host.files[path] = png(100, 80, `fixed ${t.id}`);
     ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);

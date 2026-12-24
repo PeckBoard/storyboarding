@@ -35,7 +35,13 @@ const GRID: RGB = [104, 110, 120];
 const DOOR: RGB = [226, 204, 120];
 const LINE: RGB = [26, 28, 32];
 const FACE: RGB = [255, 225, 80];
+const SPACE: RGB = [14, 20, 44];
 const ITEMS: RGB[] = [[196, 152, 96], [90, 175, 150], [235, 110, 70], [170, 120, 190], [120, 160, 90], [205, 120, 140], [110, 140, 200], [190, 175, 80], [90, 170, 190], [175, 130, 110]];
+/// Beside a mannequin nothing of the set is red or blue: those are its sides.
+const CALM: RGB[] = [[150, 140, 96], [104, 140, 104], [146, 118, 150], [170, 150, 120], [120, 124, 92], [112, 100, 84], [164, 164, 128], [128, 104, 124], [92, 118, 98], [180, 166, 146]];
+/// An opening or a pane of glass: in a picture that is painted over it is a
+/// dark surface, or the painter would close it.
+const OPENING = /breach|hull perimeter|barrier|force ?field|window|glass|viewport|open cent(re|er)/i;
 /// Something one sees through is drawn as an outline.
 const SEE_THROUGH = /transparent|see-through|glass|shimmer|open cent(re|er)|force ?field|wreckage|debris field|wires|cables?\b/i;
 /// A rail is modelled as long as it runs and as high as it is mounted; drawn
@@ -181,8 +187,33 @@ export function mockLabel(name: string): string {
   return words.join(" ").slice(0, 20);
 }
 
+/// A posed figure in place of a character's standing block (mannequin.ts).
+export interface MockFigure {
+  id: string;
+  name: string;
+  distance: number;
+  paint: (canvas: Canvas, owner: number) => void;
+}
+
+export interface MockOptions {
+  figures?: MockFigure[];
+  /// Characters that are not in this shot.
+  absent?: string[];
+  /// To be painted over: no labels, and openings as dark surfaces.
+  bare?: boolean;
+}
+
+/// How far a character is from the camera, and how tall they are in the frame
+/// (standing), as the plan has them; null when they are behind it.
+export function standingHeight(camera: EnvCamera, p: EnvPosition, heightM: number): { distance: number; height: number } | null {
+  const frame = frameOf(camera);
+  const mid = view(cameraBasis(camera), [p.x, -p.y, heightM / 2]);
+  if (mid[2] < 0.3) return null;
+  return { distance: mid[2], height: (heightM * (frame.W / 2 / Math.tan(frame.fov / 2))) / mid[2] };
+}
+
 /// Draw what `camera` sees of the set at a pane.
-export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, positions: Record<string, EnvPosition>): SetMock {
+export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, given: Record<string, EnvPosition>, opts: MockOptions = {}): SetMock {
   const frame = frameOf(camera);
   const W = GUIDE_W;
   const H = Math.max(200, Math.min(1400, Math.round(W / frame.W)));
@@ -191,7 +222,11 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
   const focal = W / 2 / Math.tan(frame.fov / 2);
   const toPixel = (v: Vec3): [number, number, number] => [W / 2 + (focal * v[0]) / v[2], H / 2 - (focal * v[1]) / v[2], 1 / v[2]];
   const notes: string[] = [];
+  const figures = opts.figures ?? [];
+  const gone = new Set([...(opts.absent ?? []), ...figures.map((f) => f.id)]);
+  const positions = Object.fromEntries(Object.entries(given).filter(([id]) => !gone.has(id)));
   const shapes = shapesOf(env, pane, camera, positions, notes);
+  if (figures.length) shapes.filter((s) => s.kind === "item").forEach((s, i) => (s.colour = CALM[i % CALM.length]));
 
   const floor = canvas.colour(FLOOR);
   for (const r of env.rooms) {
@@ -203,14 +238,16 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
     if (c.length >= 2) canvas.line(toPixel(c[0]), toPixel(c[1]), colour, seen);
   };
   shapes.forEach((s, i) => {
-    if (s.outline) return;
+    const open = s.outline && opts.bare && OPENING.test(s.name);
+    if (s.outline && !open) return;
     const pts = s.corners.map((p) => view(basis, p));
     if (pts.every((p) => p[2] < NEAR)) return;
     FACES.forEach(([a, b, c, d, k], f) => {
       const poly = clipNear([pts[a], pts[b], pts[c], pts[d]]);
-      if (poly.length > 2) canvas.fill(poly.map(toPixel), canvas.colour(shade(s.colour, k)), i * 6 + f);
+      if (poly.length > 2) canvas.fill(poly.map(toPixel), canvas.colour(open ? SPACE : shade(s.colour, k)), i * 6 + f);
     });
   });
+  figures.forEach((f, j) => f.paint(canvas, (shapes.length + j) * 6));
   // One metre lines on the floor, where nothing stands on them.
   const grid = canvas.colour(GRID);
   for (const r of env.rooms) {
@@ -221,7 +258,7 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
 
   // Outlines, and where each thing is seen.
   const ink = canvas.colour(LINE);
-  const seen = shapes.map(() => ({ n: 0, x: 0, y: 0, lo: W, hi: 0 }));
+  const seen = [...shapes, ...figures].map(() => ({ n: 0, x: 0, y: 0, lo: W, hi: 0 }));
   const edge: number[] = [];
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
@@ -240,7 +277,7 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
   }
   for (const i of edge) canvas.px[i] = ink;
   shapes.forEach((s, i) => {
-    if (!s.outline) return;
+    if (!s.outline || (opts.bare && OPENING.test(s.name))) return;
     const colour = canvas.colour(shade(s.colour, 1.1));
     // Only the edges that no wall or thing hides count: a hull opening two
     // rooms away is not in this picture.
@@ -270,6 +307,10 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
     if (!e) byId.set(k, { ...seen[i], s });
     else Object.assign(e, { n: e.n + seen[i].n, x: e.x + seen[i].x, y: e.y + seen[i].y, lo: Math.min(e.lo, seen[i].lo), hi: Math.max(e.hi, seen[i].hi) });
   });
+  figures.forEach((f, j) => {
+    const e = seen[shapes.length + j];
+    if (e.n) objects.push({ id: f.id, name: f.name, kind: "character", x: Math.round((e.x / e.n / W) * 1000) / 1000, from: Math.round((e.lo / W) * 1000) / 1000, to: Math.round((e.hi / W) * 1000) / 1000, share: Math.round((e.n / (W * H)) * 1000) / 1000, distance_m: Math.round(f.distance * 10) / 10, y: e.y / e.n, cx: e.x / e.n });
+  });
   for (const e of byId.values()) {
     const share = e.n / (W * H);
     if (share < 0.0006) continue;
@@ -283,7 +324,7 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, posi
   const paper = canvas.colour([18, 20, 26]);
   const white = canvas.colour([240, 242, 248]);
   const used: [number, number, number, number][] = [];
-  for (const o of [...objects].sort((a, b) => b.share - a.share).slice(0, 14)) {
+  for (const o of opts.bare ? [] : [...objects].sort((a, b) => b.share - a.share).slice(0, 14)) {
     const text = mockLabel(o.name) || o.id.toUpperCase();
     const w = text.length * 12 + 6;
     let x = Math.max(2, Math.min(W - w - 2, Math.round(o.cx - w / 2)));
