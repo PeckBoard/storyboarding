@@ -365,6 +365,13 @@ export function readFileBase64(path: string): FileBytes {
   };
 }
 
+/// Write one text file under the calling session's folder (capability
+/// `files-write`): the guide pictures the fix desk paints from (guides.ts).
+export function writeFile(path: string, content: string): void {
+  assertMayWrite(null);
+  hostCall("peckboard_write_file", { path, content, create_dirs: true });
+}
+
 export interface ProjectFile {
   path: string;
   size: number;

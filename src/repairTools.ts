@@ -31,7 +31,7 @@ import { abandonedIntents, findingRows, findingsLite, isObj, ledgerLite, ledgerN
 import { reindexRow, restoreOriginRoute, rewriteDocs } from "./restore";
 import { openCount } from "./rules";
 import { type SweepItem, syncSweepOwed } from "./sweep";
-import { MORE_ROUNDS_MAX, RESUME_NOTE_MAX, failedRoles, isResumable, previewResume, resumeRun, sweepItemIssue } from "./resume";
+import { MORE_ROUNDS_MAX, TRIAL_MAX, RESUME_NOTE_MAX, failedRoles, isResumable, previewResume, resumeRun, sweepItemIssue } from "./resume";
 import { appendActivity, clip, getDrawing, getReview, listReviews, listRuns, putReview, putRun, requireRun } from "./store";
 import { NOT_RUN_SESSIONS, callerSessionId, refuseRunSession, runOf, sessionParents } from "./tools";
 import { type Run, LIMITS, isAutonomous } from "./types";
@@ -368,7 +368,7 @@ export function toolRepairFindings(args: any, context: any): unknown {
 
 export function toolResume(args: any, context: any): unknown {
   const by = repairCaller(context, "resume a run");
-  const a = argsOf(args, ["run_id", "dry_run", "note", "model", "more_rounds", "confirm"]);
+  const a = argsOf(args, ["run_id", "dry_run", "note", "model", "more_rounds", "trial_panes", "confirm"]);
   const run = runOf(reqString(a, "run_id", 80));
   const { dry, confirm } = applyArgs(a);
   const half = finishHalfDone("sbr_resume", run, dry, confirm, by);
@@ -377,8 +377,8 @@ export function toolResume(args: any, context: any): unknown {
   const text = optString(a, "note", RESUME_NOTE_MAX);
   const model = optString(a, "model", 200);
   const rounds = a.more_rounds;
-  const body = { id: run.id, note: text, model, ...(rounds !== undefined ? { more_rounds: rounds } : {}) };
-  const token = (state: string) => tokenOf("sbr_resume", run.id, [text, model, rounds ?? null], state);
+  const body = { id: run.id, note: text, model, ...(rounds !== undefined ? { more_rounds: rounds } : {}), ...(a.trial_panes !== undefined ? { trial_panes: a.trial_panes } : {}) };
+  const token = (state: string) => tokenOf("sbr_resume", run.id, [text, model, rounds ?? null, a.trial_panes ?? null], state);
   if (dry) {
     const { state, ...p } = previewResume(body);
     return {
@@ -741,6 +741,7 @@ export const REPAIR_TOOL_SCHEMAS = [
         dry_run: DRY_RUN,
         note: { type: "string", description: `Optional: a note for the orchestrator, sent word for word as this session's, not the owner's (max ${RESUME_NOTE_MAX} characters).` },
         more_rounds: { type: "integer", minimum: 1, maximum: MORE_ROUNDS_MAX, description: `Optional: allow this many more fix rounds (1 to ${MORE_ROUNDS_MAX}). Also reopens a run that closed with open findings.` },
+        trial_panes: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 1, maxItems: TRIAL_MAX, description: `Optional, with more_rounds: work only these pane indexes (at most ${TRIAL_MAX}), then pause for the owner to look.` },
         model: { type: "string", description: "Optional: start a fresh orchestrator on this model id." },
         confirm: CONFIRM,
       },

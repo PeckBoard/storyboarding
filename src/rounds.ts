@@ -22,7 +22,9 @@ import { type FixAsk, type FixTicket, fixSeveritiesOf, getRound, isRestage, mark
 import { submitChange } from "./flow";
 import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
+import { isLimbAsk, paneCamera } from "./guides";
 import { lookLine } from "./looks";
+import { arbiterApply } from "./room";
 import { AUTONOMOUS_LINE, onModelLine, paneRowLines } from "./prompt";
 import { findingsById, findingsLite, getLedgerEntry, ledgerLite, shortHash } from "./records";
 import { ARBITER } from "./report";
@@ -87,6 +89,8 @@ interface SidesDoc {
   rows: Record<string, Side>;
   /// The plan job of this review was made (or none was needed).
   planned: boolean;
+  /// Panes whose dialogue and coverage findings were looked at: words or drawing.
+  words?: Record<string, { decision: "words" | "drawing"; key: string }>;
 }
 
 function sidesOf(runId: string, reviewId: string): SidesDoc {
@@ -170,6 +174,63 @@ function isGeo(e: LedgerLite): boolean {
   return e.role === "geospatial" || e.role === "framing" || e.provenance === "computed";
 }
 
+/// A trial works on its panes only.
+function inTrial(run: Run, pane: number): boolean {
+  return !run.trial || run.trial.panes.includes(pane);
+}
+
+/// Findings on what is said, heard or told, which a picture may not show.
+const WORD_ROLES = ["dialogue", "coverage"];
+
+function wordKey(run: Run, pane: number): string {
+  const label = getPanes(run.id, run.sb_rev)[pane]?.label;
+  const row = getShotPlan(run.id, Number(run.shot_plan_rev) || 0)?.find((p) => p.id === label);
+  return shortHash(canonical([paneStates(run)(Number(run.sb_rev) || 0, 0, pane), row?.action ?? null, row?.dialogue ?? null]));
+}
+
+/// WORDS OR DRAWING: the panes with open dialogue or coverage findings the
+/// arbiter has not looked at as they are now. What needs words only changes the
+/// shot row and makes no image.
+export function wordCases(run: Run): { pane: number; ledger_ids: string[] }[] {
+  if (!extended(run) || run.mode !== "write" || !(Number(run.shot_plan_rev) > 0)) return [];
+  const review = workReview(run);
+  if (!review || run.extension!.routed.includes(review.id) || triagePending(run)) return [];
+  const byPane = new Map<number, string[]>();
+  for (const e of openEntries(ledgerLite(run.id))) if (inTrial(run, e.pane) && WORD_ROLES.includes(e.role)) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
+  if (!byPane.size) return [];
+  const said = listReviews(run).map((r) => sidesOf(run.id, r.id).words ?? {});
+  return [...byPane]
+    .filter(([pane]) => said.every((w) => !w[String(pane)] || w[String(pane)].key !== wordKey(run, pane)))
+    .sort((a, b) => a[0] - b[0])
+    .map(([pane, ledger_ids]) => ({ pane, ledger_ids }));
+}
+
+/// The arbiter's word on them. `keep`: the findings that need the drawing.
+export function decideWords(run: Run, pane: number, ledger_ids: string[], decision: "words" | "drawing", action: string, keep: string[], reason: string, sid: string): Record<string, unknown> {
+  const review = workReview(run);
+  if (!review) throw new Error("a review is running; nothing is decided now");
+  const done = decision === "words" ? ledger_ids.filter((id) => !keep.includes(id)) : [];
+  if (done.length) {
+    const label = getPanes(run.id, run.sb_rev)[pane]?.label;
+    const plan = currentShotPlan(run);
+    if (!plan.some((p) => p.id === label)) throw new Error(`pane ${pane} has no row in the shot plan`);
+    const next = plan.map((p) => (p.id === label ? { ...p, action } : p));
+    assertShotPlanFraming(next, "the reworded shot plan");
+    const rev = Number(run.shot_plan_rev) + 1;
+    putShotPlan(run.id, rev, next);
+    run.shot_plan_rev = rev;
+    putRun(run);
+    const drawing = getDrawing(run.id);
+    if (drawing) putDrawing({ ...drawing, shot_plan_rev: rev });
+    for (const id of done) arbiterApply(requireRun(run.id), id, "fixed", sid, `the shot row's words were changed: ${reason}`, null, false);
+    appendActivity(run.id, clip(`The arbiter changed the words of ${label}: ${action}`, LIMITS.activityLine), "info");
+  }
+  const now = requireRun(run.id);
+  const doc = sidesOf(now.id, review.id);
+  putSides(now.id, review.id, { ...doc, words: { ...(doc.words ?? {}), [String(pane)]: { decision, key: wordKey(now, pane) } } });
+  return { pane, decision, settled: done, ...(keep.length ? { still_open: keep } : {}) };
+}
+
 /// The panes the arbiter still has to say it for, with their findings.
 export function planCases(run: Run): { pane: number; ledger_ids: string[] }[] {
   if (!extended(run) || !(Number(run.env_rev) > 0)) return [];
@@ -179,7 +240,7 @@ export function planCases(run: Run): { pane: number; ledger_ids: string[] }[] {
   if (doc.planned) return [];
   const byPane = new Map<number, string[]>();
   for (const e of openEntries(ledgerLite(run.id))) {
-    if (isGeo(e) && !doc.rows[String(e.pane)]) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
+    if (inTrial(run, e.pane) && isGeo(e) && !doc.rows[String(e.pane)]) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
   }
   return [...byPane].sort((a, b) => a[0] - b[0]).map(([pane, ledger_ids]) => ({ pane, ledger_ids }));
 }
@@ -214,7 +275,9 @@ export function planBusy(run: Run): boolean {
     "",
     `1. sbr_env_get({ run_id: "${run.id}" }) shows the model: a pane's camera is cameras["<pane>"], who stands where is positions["<pane>"].`,
     "2. Change them with sbr_env_upsert, in as many calls as you need. A wall, door or item that moves must stay right for every other pane.",
-    `3. When every pane above is done, call sbr_env_commit({ run_id: "${run.id}", summary }) ONCE and end your turn. The plugin has the panes reviewed again.`,
+    "3. LOOK at sbr_set_mock({ pane }) for every pane above: it shows what the camera of your draft sees. Compare it with what was asked and",
+    "   with the pane's drawing (sbr_pane_image), and correct the numbers until it is right: the pane is redrawn from this picture.",
+    `4. When every pane above is done, call sbr_env_commit({ run_id: "${run.id}", summary }) ONCE and end your turn. The plugin has the panes reviewed again.`,
   ].join("\n");
   const old = run.env_session_id;
   try {
@@ -304,6 +367,9 @@ function newestFindings(run: Run, ids: string[]): Map<string, Finding> {
 const RANK: Record<Severity, number> = { BLOCKER: 0, MAJOR: 1, MINOR: 2 };
 const FULL: [number, number, number, number] = [0, 0, 1, 1];
 
+/// Roles whose findings are about the set, besides the measured ones.
+const SET_ROLES = ["environment", "inventory"];
+
 /// Every open entry of the run as one ticket per pane.
 export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
   const severities = fixSeveritiesOf(run);
@@ -312,7 +378,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
   const notes: string[] = [];
   const plan: string[] = [];
   const entries = openEntries(ledgerLite(run.id)).filter((e) => {
-    if (!severities.includes(e.severity)) return false;
+    if (!severities.includes(e.severity) || !inTrial(run, e.pane)) return false;
     if (isGeo(e) && sides[String(e.pane)]?.decision === "plan") {
       plan.push(e.id);
       return false;
@@ -341,7 +407,13 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       const ruling = e.ruling ? getLedgerEntry(run.id, e.id)?.ruling?.text : null;
       return { ledger_id: e.id, role: e.role as FixAsk["role"], severity: e.severity, message: f?.message || e.message, fix: ruling || decidedArtFix(run.id, e.id) || f?.fix || "", box: f?.box ?? FULL };
     });
-    const whole = asks.length > AREA_ASKS || mine.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
+    // A hand or a limb is painted alone, over a mannequin (guides.ts); after
+    // the rest of the pane when that needs an image too.
+    const limb = new Set(mine.filter((e, i) => !!found.get(e.id)?.box && !isRestage(e.message) && isLimbAsk(asks[i])).map((e) => e.id));
+    const others = mine.filter((e) => !limb.has(e.id));
+    const whole = mine.length > AREA_ASKS || others.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
+    const rest = whole || !others.length ? [] : asks.filter((a) => limb.has(a.ledger_id));
+    const own = asks.filter((a) => !rest.includes(a));
     tickets.push({
       id: `FX-${review.id.slice(-6)}-${index}`,
       pane: index,
@@ -351,9 +423,11 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       orig_path: pane.image_path,
       width: meta.width,
       height: meta.height,
-      asks,
-      rects: asks.map((a) => (whole ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
-      ...(whole ? { whole: true } : {}),
+      asks: own,
+      rects: own.map((a) => (whole ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
+      ...(whole ? { whole: true, ...(others.some((e) => isGeo(e) || SET_ROLES.includes(e.role)) && paneCamera(run, index) ? { mock: true } : {}) } : {}),
+      ...(whole || others.length ? {} : { kind: "limb" as const }),
+      ...(rest.length ? { rest } : {}),
       status: "queued",
       proposal: null,
       conflicts: [],
@@ -361,6 +435,8 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     });
   }
   const n = tickets.filter((t) => t.whole).length;
+  const limbs = tickets.filter((t) => t.kind === "limb" || t.rest?.length).length;
+  if (limbs) notes.push(`${limbs} pane${limbs === 1 ? " gets" : "s get"} only a body part painted again`);
   if (n) notes.push(`${n} pane${n === 1 ? " is" : "s are"} redrawn whole`);
   if (plan.length) notes.push(`${plan.length} finding${plan.length === 1 ? "" : "s"} settled in the set plan, not drawn`);
   if (later.length) notes.push(`${later.length} finding${later.length === 1 ? "" : "s"} beyond ${TICKET_ASKS} on one pane wait for the next round`);
@@ -407,12 +483,40 @@ function restagePlan(run: Run, tickets: FixTicket[]): void {
   }
 }
 
+/// A TRIAL (`sbr_resume` with trial_panes): the round on a few panes, then the
+/// run waits for its owner. It counts as no round, and what it decided about
+/// the set plan is asked again for the panes it did not touch.
+function trialRound(run: Run, review: Review): boolean {
+  const panes = run.trial!.panes;
+  if (run.trial!.review_id !== review.id) {
+    run.trial = { panes, review_id: review.id };
+    putRun(run);
+    appendActivity(run.id, `Trial on panes ${panes.join(", ")}`, "info");
+    const older = getRound(run.id, review.id);
+    const working = older ? supplementRound(run, review, older) : startFixDesk(run, review, false).round?.status === "working";
+    if (working) return true;
+  }
+  const now = requireRun(run.id);
+  const doc = sidesOf(now.id, review.id);
+  putSides(now.id, review.id, { ...doc, planned: false, rows: Object.fromEntries(Object.entries(doc.rows).filter(([, s]) => s.decision !== "plan")) });
+  now.trial = null;
+  now.status = "needs-owner";
+  now.owner_pause = null;
+  now.owner_reason = `The trial on panes ${panes.join(", ")} is done. Look at the new images; resume the run to do the same on every pane`;
+  now.now = clip(now.owner_reason, LIMITS.activityLine);
+  now.updated_at = nowIso();
+  putRun(now);
+  appendActivity(now.id, now.now, "info");
+  return true;
+}
+
 /// Start this round's fixes, once per finished review. True when the fix desk
 /// works now. Closes the run instead when the last round hardly helped.
 export function routeRound(run: Run): boolean {
   const review = workReview(run);
   if (!review || run.extension!.routed.includes(review.id)) return false;
   const x = run.extension!;
+  if (run.trial) return trialRound(run, review);
   const open = ledgerLite(run.id).filter((e) => !isLedgerSettled(e.status)).length;
   const before = x.counts[x.counts.length - 1];
   x.counts = [...x.counts, open];

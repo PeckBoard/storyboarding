@@ -24,7 +24,7 @@
 //   arbiter/<run>        ArbiterDoc
 //   arbiter/<run>:d:<n>  { rows: ArbiterDecision[] } (report.ts)
 
-import { acceptTicket, getRound, listRounds, noteTriaged, putRound, rejectTicket } from "./fixdesk";
+import { type FixTicket, acceptTicket, getRound, listRounds, noteTriaged, putRound, rejectTicket } from "./fixdesk";
 import { newId } from "./flow";
 import { geoForRevision } from "./geo";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, requireFolder, storeGetFresh } from "./host";
@@ -32,7 +32,8 @@ import { looksForPanes } from "./looks";
 import { AUTONOMOUS_LINE } from "./prompt";
 import { getLedgerEntry, ledgerLite, shortHash } from "./records";
 import { type ArbiterDecision, ARBITER, putDecision } from "./report";
-import { decideSide, planCases } from "./rounds";
+import { checksOf, paneCamera } from "./guides";
+import { decideSide, decideWords, planCases, wordCases } from "./rounds";
 import { similarFinder } from "./similar";
 import { arbiterApply, channelPosts, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
@@ -178,6 +179,7 @@ export function openCases(run: Run): CaseRef[] {
     if (e.status !== "needs-decision" || taken.has(e.id) || isExhausted(e, fingerprintOf(run, panes, e.pane))) continue;
     out.push({ id: `finding:${e.uid ?? e.id}`, kind: "finding", ledger_ids: [e.id], ref: e.id });
   }
+  for (const p of wordCases(run)) out.push({ id: `words:${p.pane}`, kind: "words", ledger_ids: p.ledger_ids, ref: String(p.pane) });
   for (const p of planCases(run)) out.push({ id: `plan:${p.pane}`, kind: "plan", ledger_ids: p.ledger_ids, ref: String(p.pane) });
   return [...out, ...images];
 }
@@ -271,9 +273,14 @@ export function arbiterPrompt(run: Run): string {
     "  thread: \"choose\" with proposal_id, or \"no-change\";",
     "  conflict: \"choose\" with keep: the ledger ids to do; the others are settled by your reason;",
     "  fix_image: \"accept\" when it is better than the pane now and breaks nothing, naming in keep every ask",
-    "    it does NOT fix (those stay open for the next fix), or \"reject\";",
-    "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; \"plan\" with must_change: what the set",
-    "    plan must say instead, with numbers.",
+    "    it does NOT fix (those stay open for the next fix), or \"reject\" saying what is off: it is painted once more;",
+    "    BETTER IS NOT FIXED: an ask that is only closer goes in keep. When the case has `expected`, look at that",
+    "    picture too and answer every one of its `checks` with { ok, saw }: ok false means reject;",
+    "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
+    "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
+    "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
+    "    drawing first: it is what the plan's camera sees, and a redraw is made to match it. \"plan\" with must_change:",
+    "    what the set plan must say instead, with numbers (sbr_set_mock tries a camera or position out).",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
     `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
     `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,
@@ -530,7 +537,13 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
     looks: looksForPanes(run, at),
     environment: at.slice(0, 3).map((i) => ({ pane: i, facts: environmentFacts(run, i) })),
   };
+  if (c.kind === "words") {
+    base.question =
+      `Do these findings on pane ${c.ref} need the DRAWING changed, or only the WORDS of its shot row (manuscript.lines: action)? ` +
+      "A sound, a line, a cue or a note that a picture cannot show is words.";
+  }
   if (c.kind === "plan") {
+    if (paneCamera(run, Number(c.ref))) base.expected = `sbr_set_mock({ pane: ${c.ref} })`;
     base.question =
       `These findings measure pane ${c.ref} (${panes[Number(c.ref)]?.label ?? ""}) against the set plan (environment.facts: camera, positions). ` +
       "Which one is wrong? Judge by the manuscript, the shot row and the panes around it, not by which is easier to change.";
@@ -560,6 +573,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
         asks: t.asks.map((a) => ({ ledger_id: a.ledger_id, message: a.message, fix: a.fix, box: a.box })),
         before: `sbr_pane_image({ pane: ${now?.index ?? t.pane} })`,
         after: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, fix: "${t.id}" })`,
+        ...(hasGuide(run, t) ? { expected: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, guide: "${t.id}" })`, checks: checksOf(t) } : {}),
         ...(now?.image !== t.orig_sha ? { stale: "the pane was redrawn since this image was made: reject it" } : {}),
       };
     }
@@ -567,11 +581,17 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
   return base;
 }
 
+/// Was the image made from a picture of what is expected?
+function hasGuide(run: Run, t: FixTicket): boolean {
+  return t.kind === "limb" ? !!t.pose : !!t.mock && !!paneCamera(run, t.pane);
+}
+
 const HOW: Record<CaseRef["kind"], string> = {
+  words: 'decision "words" (with must_change: the whole new action text of the row; keep: the findings that need the drawing) | "drawing"',
   finding: 'decision "fixed" | "resolved-by-evidence" | "open" (with must_change)',
   thread: 'decision "choose" (with proposal_id) | "no-change"',
   conflict: 'decision "choose" (with keep: the ledger ids to do)',
-  fix_image: 'decision "accept" (with keep: the asks it does NOT fix, if any) | "reject", after looking at both images',
+  fix_image: 'decision "accept" (with keep: the asks it does NOT fix, if any; with checks when the case has them) | "reject", after looking at every image it names',
   plan: 'decision "drawing" (it must be redrawn to match the set plan) | "plan" (the drawing tells the story right; with must_change: what the set plan must say instead)',
 };
 
@@ -619,13 +639,14 @@ export function fixImageSha(runId: string, ticketId: string): string | null {
   return null;
 }
 
-export const ARBITER_DECISIONS = ["fixed", "resolved-by-evidence", "open", "choose", "no-change", "accept", "reject", "drawing", "plan"] as const;
+export const ARBITER_DECISIONS = ["fixed", "resolved-by-evidence", "open", "choose", "no-change", "accept", "reject", "drawing", "plan", "words"] as const;
 const ALLOWED: Record<CaseRef["kind"], readonly string[]> = {
   finding: ["fixed", "resolved-by-evidence", "open"],
   thread: ["choose", "no-change"],
   conflict: ["choose"],
   fix_image: ["accept", "reject"],
   plan: ["drawing", "plan"],
+  words: ["words", "drawing"],
 };
 
 export function toolArbiterDecide(args: any, context: any): unknown {
@@ -653,7 +674,7 @@ export function toolArbiterDecide(args: any, context: any): unknown {
   return { decided: results.filter((r) => !("refused" in r)).length, results, ...after(run.id) };
 }
 
-const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep"];
+const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep", "checks"];
 
 /// What waits after a call, and what to do next.
 function after(runId: string): { waiting: number; next: string } {
@@ -738,9 +759,19 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
   if (c.kind === "plan") {
     const pane = Number(c.ref);
     if (panes[pane]?.image && !looked.includes(`pane:${pane}`)) throw new Error(`LOOK at pane ${pane} first (sbr_pane_image({ pane: ${pane} }))`);
+    if (paneCamera(run, pane) && !looked.includes(`mock:${pane}`)) throw new Error(`LOOK at what the plan's camera sees first (sbr_set_mock({ pane: ${pane} })): you say which of the two is wrong`);
     const must = optString(a, "must_change", LIMITS.fix);
     if (decision === "plan" && !must) throw new Error("must_change is required with \"plan\": exactly what the set plan must say instead (camera, position, wall or item, with numbers)");
     return decideSide(run, pane, c.ledger_ids, decision as "drawing" | "plan", must ?? "", sid);
+  }
+  if (c.kind === "words") {
+    const must = optString(a, "must_change", LIMITS.message);
+    if (decision === "words" && !must) throw new Error("must_change is required with \"words\": the WHOLE new action text of the shot row");
+    const keep = Array.isArray(a.keep) ? [...new Set((a.keep as unknown[]).map(str))].filter(Boolean) : [];
+    const bad = keep.find((id) => !c.ledger_ids.includes(id));
+    if (bad) throw new Error(`keep names the findings that need the drawing, from ${c.ledger_ids.join(", ")} ('${bad}' is not one)`);
+    if (decision === "words" && keep.length === c.ledger_ids.length) throw new Error("when every finding needs the drawing the decision is \"drawing\"");
+    return decideWords(run, Number(c.ref), c.ledger_ids, decision as "words" | "drawing", must, keep, reason, sid);
   }
   if (c.kind === "thread") {
     const pid = decision === "choose" ? reqString(a, "proposal_id", 40) : null;
@@ -761,11 +792,21 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
   }
   const t = getRound(run.id, c.round!)!.tickets.find((x) => x.id === c.ref)!;
   const pane = panes.find((p) => p.label === t.label);
+  const guided = hasGuide(run, t);
+  if (guided && !looked.includes(`guide:${t.id}`)) throw new Error(`LOOK at what was expected first: sbr_pane_image({ pane: ${pane?.index ?? t.pane}, guide: "${t.id}" })`);
   const missing = [pane ? `pane:${pane.index}` : "", `fix:${t.id}`].filter((x) => x && !looked.includes(x));
   if (missing.length) {
     throw new Error(`LOOK at both images first: sbr_pane_image({ pane: ${pane?.index ?? t.pane} }) is the pane now, sbr_pane_image({ pane: ${pane?.index ?? t.pane}, fix: "${t.id}" }) the proposed fix`);
   }
   if (decision === "reject") return rejectTicket(run.id, t.id, by, reason);
+  if (guided) {
+    const given = a.checks && typeof a.checks === "object" ? (a.checks as Record<string, any>) : {};
+    for (const q of checksOf(t)) {
+      const x = given[q.key];
+      if (!x || typeof x.ok !== "boolean" || str(x.saw).length < 8) throw new Error(`checks.${q.key} is required to accept: { ok, saw }. ${q.ask}`);
+      if (!x.ok) throw new Error(`checks.${q.key} is not ok (${str(x.saw).slice(0, 120)}), so the image is a reject: better is not fixed`);
+    }
+  }
   const asks = t.asks.map((x) => x.ledger_id);
   const keep = Array.isArray(a.keep) ? [...new Set((a.keep as unknown[]).map(str))].filter(Boolean) : [];
   const bad = keep.find((id) => !asks.includes(id));
@@ -780,7 +821,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
 export function arbiterView(run: Run): Record<string, unknown> {
   const doc = arbiterDoc(run.id);
   const cases = openCases(run);
-  const by = { finding: 0, thread: 0, conflict: 0, fix_image: 0, plan: 0 };
+  const by = { finding: 0, thread: 0, conflict: 0, fix_image: 0, plan: 0, words: 0 };
   for (const c of cases) by[c.kind]++;
   return {
     session_id: doc.session_id,
@@ -799,6 +840,17 @@ export function arbiterView(run: Run): Record<string, unknown> {
 export const ARBITER_TOOLS: Record<string, (args: any, context: any) => unknown> = {
   sbr_arbiter_next: toolArbiterNext,
   sbr_arbiter_decide: toolArbiterDecide,
+};
+
+const CHECKS = {
+  type: "object",
+  description: "With accept on a fix image that has an expected picture: check key → { ok, saw }, one for each of the case's checks.",
+  additionalProperties: {
+    type: "object",
+    properties: { ok: { type: "boolean" }, saw: { type: "string", description: "What you see in the new image." } },
+    required: ["ok", "saw"],
+    additionalProperties: false,
+  },
 };
 
 export const ARBITER_TOOL_SCHEMAS = [
@@ -820,7 +872,8 @@ export const ARBITER_TOOL_SCHEMAS = [
     description:
       "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; " +
       "thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept (keep names " +
-      "the asks it does not fix) or reject after looking at the pane before and after; plan: drawing or plan, whichever is wrong. " +
+      "the asks it does not fix; checks answers what the case asks of its expected picture) or reject after looking at the pane before and after; " +
+      "plan: drawing or plan, whichever is wrong; words: words when only the shot row's text has to change, or drawing. " +
       "It never waives, never changes a severity and decides nothing but " +
       "the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
     input_schema: {
@@ -834,6 +887,7 @@ export const ARBITER_TOOL_SCHEMAS = [
         must_change: { type: "string", description: `With open or plan: what exactly has to change (max ${LIMITS.fix} characters).` },
         proposal_id: { type: "string", description: "With choose on a thread: the proposal (P1, …)." },
         keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open." },
+        checks: CHECKS,
         decisions: {
           type: "array",
           description: `Instead of the fields above: up to ${ARBITER_LIMITS.group} decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.`,
@@ -847,6 +901,7 @@ export const ARBITER_TOOL_SCHEMAS = [
               must_change: { type: "string" },
               proposal_id: { type: "string" },
               keep: { type: "array", items: { type: "string" } },
+              checks: CHECKS,
             },
             required: ["case_id", "decision", "reason", "evidence"],
             additionalProperties: false,

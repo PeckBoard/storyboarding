@@ -1,0 +1,334 @@
+// Fixes guided by pictures (src/guides.ts, setMock.ts, mannequin.ts, raster.ts;
+// docs/WRITER.md): the two pictures, the body-part ticket and what the arbiter
+// has to answer, the trial, and the words route.
+
+import { inflateSync } from "node:zlib";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetChecks } from "../src/autopilot";
+import { getRound } from "../src/fixdesk";
+import { type PoseGuide, REACH, drawPose } from "../src/mannequin";
+import { Canvas, grow, pgm } from "../src/raster";
+import { getLedgerEntry, ledgerLite } from "../src/records";
+import { decideWords, wordCases } from "../src/rounds";
+import { drawSetMock, mockLabel } from "../src/setMock";
+import { getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
+import { type EnvModel, emptyEnv } from "../src/types";
+import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, ok, png, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
+
+/// The pixels of a palette PNG, checked chunk by chunk.
+function decode(b64: string): { w: number; h: number; at: (x: number, y: number) => number[] } {
+  const b = Buffer.from(b64, "base64");
+  expect(b.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  const parts: Record<string, Buffer> = {};
+  for (let i = 8; i < b.length; ) {
+    const n = b.readUInt32BE(i);
+    parts[b.toString("latin1", i + 4, i + 8)] = b.subarray(i + 8, i + 8 + n);
+    i += 12 + n;
+  }
+  expect(Object.keys(parts)).toEqual(["IHDR", "PLTE", "IDAT", "IEND"]);
+  const w = parts.IHDR.readUInt32BE(0);
+  const h = parts.IHDR.readUInt32BE(4);
+  const raw = inflateSync(parts.IDAT);
+  expect(raw.length).toBe((w + 1) * h);
+  return { w, h, at: (x, y) => [...parts.PLTE.subarray(raw[y * (w + 1) + 1 + x] * 3).subarray(0, 3)] };
+}
+
+/// Two rooms' worth of the galley of the live run (set plan r15).
+function galley(runId = "rn-1"): EnvModel {
+  const item = (id: string, name: string, x: number, y: number, w: number, d: number, h: number) => ({ id, name, room: "GALLEY", x, y, w, d, h, rotationDeg: 0, source: "S7", provisional: true, positionsByPane: null });
+  return {
+    ...emptyEnv(runId, 1, "2026-12-24T00:00:00.000Z"),
+    committed: true,
+    rooms: [{ id: "GALLEY", name: "Galley", x: 14, y: -17, w: 8, h: 8, level: 0 }],
+    walls: [
+      { id: "W21", x1: 14, y1: -9, x2: 14, y2: -17, height: 3.4 },
+      { id: "W22", x1: 14, y1: -17, x2: 22, y2: -17, height: 3.4 },
+      { id: "W23", x1: 22, y1: -17, x2: 22, y2: -9, height: 3.4 },
+    ],
+    items: [item("TABLES", "West table, first of two", 15.8, -14.2, 1.15, 3.8, 0.76), item("OVEN", "Displaced dusty electric oven", 18.8, -13.8, 0.8, 0.7, 0.62), item("FIELD", "Shimmering blue transparent barrier", 19, -12.4, 4, 0.04, 3)],
+    characters: [{ id: "ALEX", name: "Alex", heightM: 1.68, colour: "#61B6E4" }],
+    positions: { "3": { ALEX: { x: 18, y: -11.85, facingDeg: 298 } } },
+    cameras: { "3": { x: 20.6, y: -10.6, z: 1.25, yawDeg: 220, pitchDeg: -8, fovDeg: 61, aspect: 1.778 } },
+  } as EnvModel;
+}
+
+describe("the picture buffer", () => {
+  it("writes a PNG any reader opens, and PNM files that are plain text", () => {
+    const c = new Canvas(300, 20, [10, 20, 30]);
+    c.rect(5, 5, 280, 9, c.colour([200, 100, 50]));
+    for (let x = 0; x < 300; x++) c.px[15 * 300 + x] = c.colour([x % 7, x % 3, 0]);
+    const p = decode(c.png());
+    expect([p.w, p.h]).toEqual([300, 20]);
+    expect([p.at(0, 0), p.at(5, 5), p.at(279, 8), p.at(280, 8), p.at(13, 15)]).toEqual([[10, 20, 30], [200, 100, 50], [200, 100, 50], [10, 20, 30], [6, 1, 0]]);
+    const text = c.ppm();
+    expect(text.startsWith("P6\n300 20\n127\n")).toBe(true);
+    // One byte a sample, also as UTF-8: that is how the file is written.
+    expect(Buffer.byteLength(text, "utf8")).toBe(14 + 300 * 20 * 3);
+    const m = new Uint8Array(100);
+    m[55] = 1;
+    expect(Buffer.byteLength(pgm(m, 10, 10), "utf8")).toBe(13 + 100);
+    expect([...grow(m, 10, 10, 1)].reduce((a, b) => a + b, 0)).toBe(9);
+  });
+});
+
+describe("the set mock", () => {
+  it("shows left, right and what is nearer as the pane's camera sees it", () => {
+    const env = galley();
+    const m = drawSetMock(env, 3, env.cameras["3"], env.positions["3"]);
+    // The live run's S7-04: this camera has Alex on the LEFT and the oven right.
+    const x = Object.fromEntries(m.objects.map((o) => [o.id, o]));
+    expect(x.ALEX.x).toBeLessThan(0.4);
+    expect(x.OVEN.x).toBeGreaterThan(0.6);
+    expect(x.ALEX.distance_m).toBeLessThan(x.OVEN.distance_m);
+    expect(m.objects.map((o) => o.x)).toEqual([...m.objects.map((o) => o.x)].sort((a, b) => a - b));
+    // A barrier one sees through hides nothing.
+    expect(x.FIELD).toBeDefined();
+    const p = decode(m.canvas.png());
+    expect([p.w, p.h]).toEqual([800, 450]);
+    // From the other side the two change places.
+    const back = drawSetMock(env, 3, { ...env.cameras["3"], x: 16.6, y: -16.4, yawDeg: 48 }, env.positions["3"]);
+    const y = Object.fromEntries(back.objects.map((o) => [o.id, o]));
+    expect(y.ALEX.x).toBeGreaterThan(y.OVEN.x);
+  });
+
+  it("leaves out whoever's own eyes the camera is, and stays quick with a long list", () => {
+    const env = galley();
+    const own = drawSetMock(env, 3, { ...env.cameras["3"], x: 18, y: -11.85, z: 1.57 }, env.positions["3"]);
+    expect(own.objects.some((o) => o.id === "ALEX")).toBe(false);
+    expect(own.notes.join()).toContain("their own view");
+    expect(mockLabel("Pressurization vent • z 2.6")).toBe("PRESSURIZATION VENT");
+    expect(mockLabel("Displaced dusty electric oven")).toBe("DUSTY ELECTRIC OVEN");
+    expect(mockLabel("West table, first of two")).toBe("WEST TABLE");
+  });
+});
+
+const arm = (wrist: [number, number]): PoseGuide => ({
+  figures: [{ name: "", height: 1, joints: { r_shoulder: [0.4, 0.4], r_elbow: [0.4, 0.57], r_wrist: wrist }, depth: {}, hands: { r: { dir: [0, -1, 0], palm: [0, 0, 1], curl: [0.2, 0.2, 0.2, 0.2, 0.2], spread: 0.3 } }, face: null, parts: ["r_arm", "r_hand"] }],
+  cover: [],
+  move: null,
+});
+
+describe("the mannequin", () => {
+  it("says when a limb is marked longer than it can be, and asks which way a short one goes", () => {
+    expect(REACH).toBeCloseTo(0.384, 3);
+    const good = drawPose(arm([0.4, 0.725]), 1600, 900);
+    expect(good.problems).toEqual([]);
+    expect(good.lengths).toMatchObject({ r_elbow: 99, r_wrist: 99 });
+    expect(drawPose(arm([0.4, 0.85]), 1600, 900).problems[0]).toMatch(/r_wrist: r_elbow to r_wrist is marked 78% longer than it can be/);
+    expect(drawPose(arm([0.4, 0.63]), 1600, 900).problems[0]).toContain('depth.r_wrist must say "front"');
+    const none = arm([0.4, 0.725]);
+    none.figures[0].hands = {};
+    expect(drawPose(none, 1600, 900).problems[0]).toContain("r_hand needs hands.r");
+  });
+
+  it("has a right thumb on the viewer's right when the palm faces the viewer with the fingers up, and a left one on the left", () => {
+    const hand = (s: "r" | "l", palm: [number, number, number]): number => {
+      const d = drawPose({ figures: [{ name: "", height: 2, joints: { [`${s}_wrist`]: [0.5, 0.6] }, depth: {}, hands: { [s]: { dir: [0, 1, 0], palm, curl: [0, 0, 0, 0, 0], spread: 0.2 } }, face: null, parts: [`${s}_hand`] }], cover: [], move: null } as any, 1600, 900);
+      // The thumb leaves the hand low, near the wrist: which side is wider there?
+      const { w, h } = d.canvas;
+      const wrist = ((0.5 * 1600 - d.crop.x) / d.crop.w) * w;
+      const row = Math.round(((0.6 * 900 - 2 * 900 * 0.045 - d.crop.y) / d.crop.h) * h);
+      const xs = Array.from({ length: w }, (_, x) => x).filter((x) => d.put[row * w + x]);
+      return (xs[0] + xs[xs.length - 1]) / 2 - wrist;
+    };
+    expect(hand("r", [0, 0, 1])).toBeGreaterThan(4);
+    expect(hand("l", [0, 0, 1])).toBeLessThan(-4);
+    // Seen from the back of the hand it is the other way round.
+    expect(hand("r", [0, 0, -1])).toBeLessThan(-4);
+  });
+
+  it("covers only the part and its outline, in a crop of the pane's shape, and a moved thing leaves grey behind", () => {
+    const g = arm([0.4, 0.725]);
+    g.cover = [[[0.44, 0.4], [0.5, 0.4], [0.5, 0.5], [0.44, 0.5]]];
+    g.move = { area: [[0.6, 0.7], [0.66, 0.7], [0.66, 0.78], [0.6, 0.78]], dx: -0.1, dy: 0 };
+    const d = drawPose(g, 1600, 900);
+    expect(d.crop.w / d.crop.h).toBeCloseTo(1600 / 900, 1);
+    const at = (m: Uint8Array, x: number, y: number) => m[Math.round(((y * 900 - d.crop.y) / d.crop.h) * d.canvas.h) * d.canvas.w + Math.round(((x * 1600 - d.crop.x) / d.crop.w) * d.canvas.w)];
+    expect([at(d.put, 0.4, 0.5), at(d.put, 0.47, 0.45), at(d.put, 0.63, 0.74), at(d.put, 0.35, 0.5)]).toEqual([1, 1, 1, 0]);
+    expect([at(d.moved!, 0.53, 0.74), at(d.moved!, 0.63, 0.74)]).toEqual([1, 0]);
+    const share = d.area.reduce((a, b) => a + b, 0) / d.area.length;
+    expect(share).toBeLessThan(0.35);
+  });
+});
+
+beforeEach(() => {
+  forgetChecks();
+  vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] });
+});
+afterEach(() => void vi.useRealTimers());
+
+const byMsg = (s: Auto, m: string) => ledgerLite(s.runId).find((e) => e.message.includes(m))!;
+
+/// A closed run with a wrong thumb (1), a wrong set and a wrong hand (3), and
+/// a small prop beside a wrong hand (5), and the galley as its set plan.
+function closed(): Auto {
+  const s = seedAuto({ fixModel: null, roles: ["anatomy", "environment"] });
+  const small = { box: BOX };
+  reviewAs(s.reviewId, "anatomy", { sessionId: "r-a" }, { 1: [{ message: "Thumb on the wrong side", ...small }], 3: [{ message: "Six fingers", ...small }], 5: [{ message: "Nail missing", ...small }] });
+  reviewAs(s.reviewId, "environment", { sessionId: "r-e" }, { 3: [{ message: "RESTAGE: Oven is on the wrong side" }], 5: [{ message: "Lamp is lit", ...small }] });
+  triage(s, s.reviewId, { sessionId: "fr-1" }, () => ({ status: "open" }));
+  ended("fr-1");
+  expect(run(s.runId).status).toBe("closed");
+  putEnv(galley(s.runId));
+  const r = run(s.runId);
+  putRun({ ...r, env_rev: 1, converter: "ffmpeg", settings: { ...r.settings, fix_model: FIX_MODEL } } as any);
+  vi.setSystemTime(Date.now() + 60_000);
+  return s;
+}
+
+function resume(s: Auto, args: Record<string, unknown>): any {
+  const dry = ok("sbr_resume", { run_id: s.runId, ...args }, USER);
+  return ok("sbr_resume", { run_id: s.runId, ...args, dry_run: false, confirm: dry.confirm }, USER);
+}
+
+const desk = (s: Auto) => {
+  const round = getRound(s.runId, s.reviewId)!;
+  return { round, sid: { sessionId: round.session_id! }, t: round.tickets.find((x) => x.id === round.current)! };
+};
+
+function handIn(s: Auto): string {
+  const { sid, t } = desk(s);
+  if (t.kind === "limb") ok("sbr_pose", { ticket_id: t.id, ...HAND_POSE }, sid);
+  const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
+  s.host.files[path] = png(100, 80, `fixed ${t.id}`);
+  ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
+  ended(sid);
+  return t.id;
+}
+
+describe("a round of guided fixes", () => {
+  it("paints a hand over a mannequin, a wrong set from its mock, and the hand that is still wrong after it", () => {
+    const s = closed();
+    resume(s, { more_rounds: 2 });
+    timer();
+    const { round, sid, t } = desk(s);
+    const live = round.tickets.filter((x) => x.status !== "rejected");
+    expect(live.map((x) => [x.pane, x.kind ?? (x.whole ? "whole" : "area"), !!x.mock, x.asks.length, x.rest?.length ?? 0])).toEqual([[1, "limb", false, 1, 0], [3, "whole", true, 2, 0], [5, "area", false, 1, 1]]);
+    expect(s.host.sent.filter((m) => m.session_id === sid.sessionId).pop()!.text).toContain("BODY PART");
+
+    // Pane 1: no image before a pose, and none from an impossible one.
+    expect(err("sbr_fix_proposed", { ticket_id: t.id, path: "x.png" }, sid)).toContain("sbr_pose first");
+    const long = { ...HAND_POSE, figures: [{ height: 1, joints: { r_shoulder: [0.1, 0.1], r_elbow: [0.6, 0.1], r_wrist: [0.6, 0.3] }, parts: ["r_arm"] }] };
+    expect(ok("sbr_pose", { ticket_id: t.id, ...long }, sid)).toMatchObject({ ready: false, problems: expect.arrayContaining([expect.stringContaining("longer than it can be")]) });
+    const posed = ok("sbr_pose", { ticket_id: t.id, ...HAND_POSE }, sid);
+    expect(posed).toMatchObject({ ready: true, problems: [], plate: `.storyboards/${s.runId}/guides/${t.id}-plate.png` });
+    expect(posed.next).toContain("maskedmerge");
+    decode(posed._image_base64);
+    expect(s.host.texts[`.storyboards/${s.runId}/guides/${t.id}-guide.ppm`]).toMatch(/^P6\n/);
+    expect(err("sbr_fix_proposed", { ticket_id: t.id, generated: "../x.png" }, sid)).toContain("folder-relative");
+    const back = ok("sbr_fix_proposed", { ticket_id: t.id, generated: ".peckboard/generated-images/a.png" }, sid);
+    expect(back.command).toContain("-i .peckboard/generated-images/a.png");
+    expect(back.command).toContain("gblur");
+
+    // The brief of pane 3 sends the desk to the mock.
+    const first = handIn(s);
+    expect(s.host.sent[s.host.sent.length - 1].text).toContain("sbr_set_mock({ pane: 3 })");
+    const mock = ok("sbr_set_mock", { pane: 3 }, sid);
+    expect(mock.left_to_right.map((o: any) => o.id)).toContain("OVEN");
+    handIn(s);
+    handIn(s);
+    expect(getRound(s.runId, s.reviewId)!.status).toBe("done");
+
+    // The arbiter: every picture looked at, every question answered.
+    const me = arb(s);
+    const c = ok("sbr_arbiter_next", {}, me).case;
+    expect(c.fix_image.checks.map((q: any) => q.key)).toEqual(["fingers", "thumbs", "limbs", "joined"]);
+    for (const x of [{ pane: 1 }, { pane: 1, fix: first }]) ok("sbr_pane_image", x, me);
+    const say = { case_id: c.case_id, evidence: c.evidence, decision: "accept", reason: "The thumb is on the right side now." };
+    expect(err("sbr_arbiter_decide", say, me)).toContain("LOOK at what was expected");
+    decode(ok("sbr_pane_image", { pane: 1, guide: first }, me)._image_base64);
+    expect(err("sbr_arbiter_decide", say, me)).toContain("checks.fingers is required");
+    const checks = Object.fromEntries(c.fix_image.checks.map((q: any) => [q.key, { ok: true, saw: "five, thumb to the right" }]));
+    expect(err("sbr_arbiter_decide", { ...say, checks: { ...checks, thumbs: { ok: false, saw: "both on the left" } } }, me)).toContain("better is not fixed");
+
+    // Pane 1 rejected once: painted once more, told why. Pane 3 accepted with
+    // the hand still wrong: the hand alone. Pane 5: the hand that waited.
+    const hand = byMsg(s, "Six fingers").id;
+    const seen: string[] = [];
+    arbitrate(s, (x) => {
+      const again = seen.includes(x.fix_image.label);
+      seen.push(x.fix_image.label);
+      if (x.fix_image.pane === 1) return again ? { decision: "accept" } : { decision: "reject", reason: "The thumb is still on the left side." };
+      return { decision: "accept", ...(x.fix_image.pane === 3 && !again ? { keep: [hand] } : {}) };
+    });
+    const more = getRound(s.runId, s.reviewId)!;
+    expect(more.status).toBe("working");
+    expect(more.tickets.slice(6).map((x) => [x.pane, x.kind, x.asks.map((a) => a.message), x.again ?? null])).toEqual([
+      [1, "limb", ["Thumb on the wrong side"], "The thumb is still on the left side."],
+      [3, "limb", ["Six fingers"], null],
+      [5, "limb", ["Nail missing"], null],
+    ]);
+    // The new tickets start from the image just accepted.
+    expect(more.tickets[7].orig_path).toContain("/fixes/");
+    for (let i = 0; i < 3; i++) handIn(s);
+    arbitrate(s, (x) => (x.fix_image.pane === 1 ? { decision: "reject", reason: "The thumb is on the left side again." } : { decision: "accept" }));
+    // Two images a pane and no more; what is left stays open.
+    expect(getRound(s.runId, s.reviewId)!.tickets).toHaveLength(9);
+    expect(ledgerLite(s.runId).filter((e) => e.status === "open").map((e) => e.message)).toEqual(["Thumb on the wrong side"]);
+  });
+
+  it("a trial works a few panes, waits for the owner, and the full round follows", () => {
+    const s = closed();
+    expect(err("sbr_resume", { run_id: s.runId, more_rounds: 2, trial_panes: [99] }, USER)).toContain("pane indexes from 0 to 6");
+    resume(s, { more_rounds: 2, trial_panes: [1] });
+    timer();
+    expect(getRound(s.runId, s.reviewId)!.tickets.filter((t) => t.status !== "rejected").map((t) => t.pane)).toEqual([1]);
+    handIn(s);
+    arbitrate(s, () => ({ decision: "accept" }));
+    timer();
+    expect(run(s.runId)).toMatchObject({ status: "needs-owner", trial: null, owner_reason: expect.stringContaining("trial on panes 1") });
+    timer();
+    expect(run(s.runId).status).toBe("needs-owner");
+    expect(run(s.runId).extension).toMatchObject({ routed: [], counts: [] });
+
+    resume(s, { more_rounds: 2 });
+    timer();
+    const round = getRound(s.runId, s.reviewId)!;
+    expect(round.status).toBe("working");
+    expect(round.tickets.filter((t) => t.status === "queued" || t.status === "briefed").map((t) => t.pane)).toEqual([3, 5]);
+    expect(run(s.runId).extension!.routed).toEqual([s.reviewId]);
+  });
+
+  it("the anatomy reviewer's own pose reaches the ticket, and only for its finding", () => {
+    const s = seedAuto({ fixModel: null, roles: ["anatomy", "environment"] });
+    const a = { sessionId: "r-a" };
+    ok("sbr_brief", { review_id: s.reviewId, role: "anatomy" }, a);
+    ok("sbr_pane_start", { pane: 1 }, a);
+    const f = ok("sbr_finding", { pane: 1, severity: "MAJOR", message: "Thumb on the wrong side", fix: "Swap it", box: BOX }, a);
+    const id = f.finding?.ledger_id ?? f.ledger_id;
+    expect(ok("sbr_pose", { ledger_id: id, ...HAND_POSE }, a)).toMatchObject({ saved: true, pane: 1 });
+    expect(err("sbr_pose", { ledger_id: "SB-F999", ...HAND_POSE }, a)).toContain("not a ledger entry");
+    ok("sbr_brief", { review_id: s.reviewId, role: "environment" }, { sessionId: "r-e" });
+    expect(err("sbr_pose", { ledger_id: id, ...HAND_POSE }, { sessionId: "r-e" })).toContain("anatomy reviewer");
+    expect(s.host.docs[`guide/${s.runId}:pose:${id}`]).toMatchObject({ pane: 1, by_session: "r-a" });
+  });
+
+  it("looking at a mock never makes an outside session part of the run, and tries a camera without saving it", () => {
+    const s = closed();
+    const chat = { sessionId: "chat" };
+    const before = JSON.stringify(s.host.docs);
+    const got = ok("sbr_set_mock", { run_id: s.runId, pane: 3, camera: { yawDeg: 200 } }, chat);
+    expect(got).toMatchObject({ env_rev: 1, tried: expect.any(String), camera: { yawDeg: 200, x: 20.6 } });
+    expect(JSON.stringify(s.host.docs)).toBe(before);
+    expect(err("sbr_set_mock", { run_id: s.runId, pane: 2 }, chat)).toContain("has no camera");
+    expect(err("sbr_set_mock", { run_id: s.runId, pane: 3, positions: { BO: { x: 1 } } }, chat)).toContain("not a character");
+  });
+
+  it("changes a shot row's words without an image", () => {
+    const s = closed();
+    resume(s, { more_rounds: 2 });
+    const r = run(s.runId);
+    putShotPlan(s.runId, 1, [{ id: "S4-06", beat: "b", action: "Mara turns.", shot: "MS", cast: [], props: [], dialogue: [] } as any]);
+    // As a write run with a coverage finding would stand before its round.
+    putRun({ ...r, mode: "write", shot_plan_rev: 1, extension: { ...r.extension!, routed: [] } });
+    const id = byMsg(s, "Lamp is lit").id;
+    const key = Object.keys(s.host.docs).find((k) => k.startsWith("ledger/") && (s.host.docs[k] as any)?.id === id);
+    expect(key).toBeDefined();
+    const out = decideWords(run(s.runId), 5, [id], "words", "Mara turns. She curses under her breath.", [], "The manuscript has her curse aloud.", "arb-1");
+    expect(out).toMatchObject({ settled: [id] });
+    expect(getShotPlan(s.runId, 2)![0].action).toContain("curses");
+    expect(getLedgerEntry(s.runId, id)!.status).toBe("fixed");
+    expect(run(s.runId).shot_plan_rev).toBe(2);
+    expect(wordCases(run(s.runId))).toEqual([]);
+  });
+});

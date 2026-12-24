@@ -819,10 +819,14 @@ export interface ResumeInput {
   /// Allow this many more fix rounds, also for a run that closed with open
   /// findings (rounds.ts).
   more_rounds?: unknown;
+  /// Try the next fix round on these panes only, then pause (rounds.ts).
+  trial_panes?: unknown;
 }
 
 export const MORE_ROUNDS_MAX = 10;
-const RESUME_FIELDS = ["id", "note", "model", "more_rounds"];
+const RESUME_FIELDS = ["id", "note", "model", "more_rounds", "trial_panes"];
+/// Panes a trial may have.
+export const TRIAL_MAX = 12;
 
 interface PreparedResume {
   run: Run;
@@ -833,6 +837,7 @@ interface PreparedResume {
   freshOrchestrator: boolean;
   stock: Stock;
   rounds: number | null;
+  trial: number[] | null;
 }
 
 /// Every check of a resume and what it starts from. With no half-done write
@@ -855,6 +860,14 @@ function prepare(body: ResumeInput): PreparedResume {
   const rounds = (more as number | null | undefined) ?? null;
   if (rounds && !isAutonomous(run)) throw new Error(`run ${run.id} is not autonomous; more_rounds is for autonomous runs`);
   if (rounds && !listReviews(run).some((r) => r.kind === "full" && r.status === "done")) throw new Error(`run ${run.id} has not finished its first review; there is nothing to fix yet`);
+  let trial: number[] | null = null;
+  if (body.trial_panes !== undefined && body.trial_panes !== null) {
+    const list = body.trial_panes;
+    const count = Number(run.pane_count) || 0;
+    if (!Array.isArray(list) || !list.length || list.length > TRIAL_MAX || !list.every((p) => Number.isInteger(p) && p >= 0 && p < count)) throw new Error(`trial_panes must be 1 to ${TRIAL_MAX} pane indexes from 0 to ${count - 1}`);
+    if (!rounds && !run.extension) throw new Error("trial_panes needs more_rounds: it tries the next fix round on a few panes");
+    trial = [...new Set(list as number[])].sort((a, b) => a - b);
+  }
   assertResumable(run, !!rounds);
   // Taken stock of as it will be: its last review is worked now.
   if (rounds) run.phase = "findings";
@@ -878,7 +891,7 @@ function prepare(body: ResumeInput): PreparedResume {
           ? `failed role(s): ${failedRoles(run).join(", ")}`
           : run.now,
   );
-  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run), rounds };
+  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run), rounds, trial };
 }
 
 /// What a confirm token of the resume is bound to (repairTools.ts): the run,
@@ -943,7 +956,7 @@ function preview(body: ResumeInput): ResumePreview {
 export function resumeRun(body: ResumeInput, by: string, guard?: (state: string) => void): { run: Run; stock: Stock; sessions: SessionAction[] } {
   const prepared = prepareResume(body);
   guard?.(resumeState(prepared));
-  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore, rounds } = prepared;
+  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore, rounds, trial } = prepared;
 
   // Status back by the phase; the reason moves into the history.
   const reopened = reopenReview(run, from, by);
@@ -988,6 +1001,7 @@ export function resumeRun(body: ResumeInput, by: string, guard?: (state: string)
     run.plan_job = null;
     run.extension = { rounds, changes: reviews.filter((r) => r.kind === "change" && r.status === "done").length, reviews: reviews.length, counts: [], routed: [], by, at: nowIso() };
   }
+  run.trial = trial ? { panes: trial, review_id: null } : null;
   run.now = clip(`${resumedText(by)}${note ? `: ${note}` : ""}`, LIMITS.activityLine);
   run.updated_at = nowIso();
   putRun(run);

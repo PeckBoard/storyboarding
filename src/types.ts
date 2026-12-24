@@ -484,6 +484,9 @@ export interface Run {
   /// More fix rounds were allowed after the run stopped (rounds.ts), and the
   /// environment builder's job of the round under way.
   extension?: RunExtension | null;
+  /// Try the next fix round on these panes only, then wait for the owner
+  /// (rounds.ts). `review_id`: the review it was started for.
+  trial?: { panes: number[]; review_id: string | null } | null;
   plan_job?: { session_id: string; panes: number[]; ledger_ids: string[]; ends: number; silent: number; at: string } | null;
   created_at: string;
   updated_at: string;

@@ -75,6 +75,8 @@ import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById
 import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { buildPaneTickets, extended, paneFacts } from "./rounds";
+import { isLimbAsk, limbBrief, limbCommands } from "./guides";
+import type { PoseGuide } from "./mannequin";
 import { errMsg } from "./verdict";
 
 export const FIXDESK = "fixdesk";
@@ -135,6 +137,15 @@ export interface FixTicket {
   decided: { by: string; at: string; note: string } | null;
   /// More fix rounds (rounds.ts): the whole pane is redrawn, not its boxes.
   whole?: boolean;
+  /// Fixes guided by pictures (guides.ts). `limb`: only a body part is painted
+  /// again, over the mannequin of `pose`. `mock`: the set mock is compared.
+  kind?: "limb";
+  pose?: PoseGuide;
+  mock?: boolean;
+  /// Anatomy asks that wait for this ticket's image; and why the image before
+  /// this one was rejected.
+  rest?: FixAsk[];
+  again?: string;
 }
 
 export type RoundStatus = "working" | "done" | "stalled" | "skipped";
@@ -512,6 +523,8 @@ export function fixDeskPrompt(run: Run): string {
       ? [
           "A ticket marked WHOLE PANE is a redraw: one new image of the whole pane with every ask right, converted with the",
           "command the ticket gives, no boxes. It names its references and the shot row; do not keep what the asks call wrong.",
+          "When it names sbr_set_mock, that picture is where everything has to be: sides, order, sizes and what hides what.",
+          "A ticket marked BODY PART paints only a hand, an arm or a head again, over a mannequin you pose with sbr_pose.",
         ]
       : []),
     "If two asks contradict each other and you cannot satisfy both, call",
@@ -528,6 +541,7 @@ export function fixDeskPrompt(run: Run): string {
 
 export function ticketBrief(run: Run, t: FixTicket): string {
   const out = fixPath(run.id, t.id);
+  if (t.kind === "limb") return limbBrief(run, t);
   if (t.whole) {
     const [cmd, ...others] = compositeCommands(run, t, "<generated>", out);
     return [
@@ -536,6 +550,14 @@ export function ticketBrief(run: Run, t: FixTicket): string {
       "where two contradict, follow the shot row below. Keep the characters on model and the set as the panes around it show it:",
       ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
       ...paneFacts(run, t.label),
+      ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+      ...(t.mock
+        ? [
+            `EXPECTED SET: LOOK at sbr_set_mock({ pane: ${t.pane} }) before you draw. Every wall, door and object goes where that picture has it: same side,`,
+            "same order from left to right, same size in the frame, same thing in front. Do not keep a layout of the old drawing that differs from it.",
+            "Its characters are standing stand-ins: take the pose from the shot row, the place and the facing from the mock.",
+          ]
+        : []),
       "",
       `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) and the panes next to it (${[t.pane - 1, t.pane + 1].filter((p) => p >= 0 && p < run.pane_count).join(" and ")}), and at the references named above.`,
       "2. Generate ONE new image of the whole pane, same style and aspect, then end your turn.",
@@ -560,6 +582,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
     `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
     "Fix ONLY these asks (one image for all of them):",
     ...asks,
+    ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
     "",
     `1. sbr_pane_image({ pane: ${t.pane} }) and look at it.`,
     "2. Generate ONE edited image of the whole pane fixing only these asks, then end your turn.",
@@ -576,6 +599,15 @@ export function ticketBrief(run: Run, t: FixTicket): string {
 
 export function fixDeskNudge(run: Run, t: FixTicket): string {
   const out = fixPath(run.id, t.id);
+  if (t.kind === "limb") {
+    return (
+      `Storyboarding run ${run.id}: your turn ended and body-part ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. ` +
+      (t.pose
+        ? `If you generated its image, call sbr_fix_proposed({ ticket_id: "${t.id}", generated: "<the generated file's path>" }) for the command that puts it back, run it, look, and hand in ${out}. ` +
+          "If not, look at the plate, generate ONE image from it and end your turn."
+        : `Pose it with sbr_pose({ ticket_id: "${t.id}", … }), build the plate, generate ONE image from it and end your turn.`)
+    );
+  }
   return (
     `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still ` +
     "owed. If you already generated its edited image, composite it with the command from the ticket and " +
@@ -925,8 +957,23 @@ export function checkProposal(run: Run, t: FixTicket, rawPath: unknown): FixProp
 }
 
 export function toolFixProposed(args: any, context: any): unknown {
-  const a = argsOf(args, ["ticket_id", "path"]);
+  const a = argsOf(args, ["ticket_id", "path", "generated"]);
   const { run, sid, round, ticket } = deskContext(context, a, "propose a fix");
+  if (ticket.kind === "limb" && !ticket.pose) throw new Error(`ticket ${ticket.id} has no pose yet: sbr_pose first, then paint from its plate`);
+  const made = optString(a, "generated", 300);
+  if (made) {
+    if (ticket.kind !== "limb") throw new Error("generated is for a body-part ticket; this one has its command in the brief");
+    if (!/^[A-Za-z0-9._/-]+\.(png|jpe?g|webp)$/i.test(made) || made.includes("..") || made.startsWith("/") || made.startsWith("-")) throw new Error("generated must be the folder-relative path of the image your tool made, e.g. .peckboard/generated-images/exec-….png");
+    clearSessionIdle(sid);
+    const out = fixPath(run.id, ticket.id);
+    const [cmd, ...others] = limbCommands(run, ticket, made, out);
+    return {
+      ticket_id: ticket.id,
+      command: cmd,
+      ...(others.length ? { if_that_converter_is_missing: others } : {}),
+      next: `Run it with run_command, LOOK at ${out}, then hand it in: sbr_fix_proposed({ ticket_id: "${ticket.id}", path: "${out}" }).`,
+    };
+  }
   if (ticket.status === "accepted" || ticket.status === "rejected" || ticket.status === "conflict") {
     throw new Error(`ticket ${ticket.id} is ${ticket.status}; nothing more to hand in for it`);
   }
@@ -1096,6 +1143,7 @@ export function acceptTicket(runId: string, ticketId: string, by: string, arb?: 
   ticket.status = "accepted";
   ticket.decided = { by, at: nowIso(), note: arb?.reason ?? "" };
   putRound(round);
+  const later = [...(ticket.rest ?? []), ...ticket.asks.filter((k) => keep.includes(k.ledger_id) && ticket.kind !== "limb" && isLimbAsk(k))];
   // Accepting a fix is the OWNER's decision (the page's route) or, in an
   // autonomous run, the ARBITER's: the asks it paints are fixed on that
   // authority, recorded on each finding's channel.
@@ -1111,7 +1159,75 @@ export function acceptTicket(runId: string, ticketId: string, by: string, arb?: 
       // a waived entry stays waived
     }
   }
-  return { ticket_id: ticket.id, status: ticket.status, sb_rev: reg.sb_rev, change_id: changeId, review_id: reviewId, joined: joining, ...(keep.length ? { still_open: keep } : {}) };
+  // Hands and limbs the new image still has wrong: that part alone, next.
+  const next = followUp(requireRun(fresh.id), round.review_id, ticket.id, later, null);
+  return { ticket_id: ticket.id, status: ticket.status, sb_rev: reg.sb_rev, change_id: changeId, review_id: reviewId, joined: joining, ...(keep.length ? { still_open: keep } : {}), ...(next ? { next_ticket: next } : {}) };
+}
+
+/// Images one pane may get in a round of an extended run.
+export const PANE_IMAGES = 2;
+
+/// One more ticket on a pane of an extended run, on the pane as it is now:
+/// what an accepted image left wrong on a body, or a rejected one again with
+/// what was wrong with it. The desk's own session goes on with it.
+function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], again: string | null): string | null {
+  if (!extended(run) || !isLive(run)) return null;
+  const round = getRound(run.id, reviewId);
+  const t = round?.tickets.find((x) => x.id === ticketId);
+  if (!round || !t || !round.model) return null;
+  const ledger = ledgerLiteMap(run.id);
+  const open = asks.filter((k) => ledger[k.ledger_id]?.status === "open" && !ledger[k.ledger_id]?.pending_resolution);
+  if (!open.length || round.tickets.filter((x) => x.label === t.label && x.proposal).length >= PANE_IMAGES) return null;
+  const pane = getPanes(run.id, run.sb_rev).find((p) => p.label === t.label);
+  const meta = pane?.image && pane.image_path ? getImageMeta(pane.image) : null;
+  if (!pane?.image || !pane.image_path || !meta || !(meta.width > 0) || !(meta.height > 0)) return null;
+  const limb = open.every(isLimbAsk) && (!again || t.kind === "limb" || !!t.rest?.length);
+  let id = "";
+  for (let k = 2; !id || round.tickets.some((x) => x.id === id); k++) id = `${t.id.replace(/-r\d+$/, "")}-r${k}`;
+  round.tickets.push({
+    id,
+    pane: pane.index,
+    label: t.label,
+    sb_rev: run.sb_rev,
+    orig_sha: pane.image,
+    orig_path: pane.image_path,
+    width: meta.width,
+    height: meta.height,
+    asks: open,
+    rects: open.map((a) => (t.whole && !limb ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
+    ...(limb ? { kind: "limb" as const } : { ...(t.whole ? { whole: true } : {}), ...(t.mock ? { mock: true } : {}) }),
+    ...(again ? { again: clip(again, LIMITS.note) } : {}),
+    status: "queued",
+    proposal: null,
+    conflicts: [],
+    decided: null,
+  });
+  appendActivity(run.id, again ? `Fix desk: ${t.label} is painted once more (${id})` : `Fix desk: the body part still wrong on ${t.label} is painted next (${id})`, "info");
+  if (round.status === "working") {
+    putRound(round);
+    return id;
+  }
+  const first = nextQueued(round)!;
+  first.status = "briefed";
+  round.current = first.id;
+  round.status = "working";
+  putRound(round);
+  const sid = round.session_id;
+  const entry = sid ? getSessionIndex(sid) : null;
+  if (sid && entry) {
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: Number(entry.progress_seq) || 0 });
+    try {
+      orchestrateSend(sid, ticketBrief(run, first));
+      return id;
+    } catch (_e) {
+      // gone: a fresh one below
+    }
+  }
+  round.status = "stalled";
+  putRound(round);
+  const review = getReview(run.id, reviewId);
+  if (review) startFixDesk(run, review, false);
+  return id;
 }
 
 export function rejectTicket(runId: string, ticketId: string, by: string, note: string): Record<string, unknown> {
@@ -1124,7 +1240,10 @@ export function rejectTicket(runId: string, ticketId: string, by: string, note: 
   ticket.decided = { by, at: nowIso(), note: clip(note, LIMITS.note) };
   putRound(round);
   appendActivity(run.id, `Fix ${ticket.id} (${ticket.label}) rejected by ${by}${note ? `: ${note}` : ""}; its findings stay open`, "info");
-  return { ticket_id: ticket.id, status: ticket.status, open: ticket.asks.map((k) => k.ledger_id) };
+  // The body part that waited for this image is painted on the pane as it is;
+  // without one the same asks get one more try, told what was wrong.
+  const next = followUp(requireRun(run.id), round.review_id, ticket.id, ticket.rest?.length ? ticket.rest : ticket.asks, ticket.rest?.length ? null : note || "no reason was given");
+  return { ticket_id: ticket.id, status: ticket.status, open: ticket.asks.map((k) => k.ledger_id), ...(next ? { next_ticket: next } : {}) };
 }
 
 // ── Orchestrator tools ──────────────────────────────────────────────────────
@@ -1301,8 +1420,9 @@ export const FIXDESK_TOOL_SCHEMAS = [
       properties: {
         ticket_id: { type: "string", description: "The ticket id from the brief." },
         path: { type: "string", description: "Folder-relative path of the composited image." },
+        generated: { type: "string", description: "Body-part tickets, before path: the file your image tool made. The answer is the command that puts it back into the pane." },
       },
-      required: ["ticket_id", "path"],
+      required: ["ticket_id"],
       additionalProperties: false,
     },
   },

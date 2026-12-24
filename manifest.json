@@ -1,12 +1,13 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.11.5",
+  "version": "1.12.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
     "store",
     "files-read",
+    "files-write",
     "projects",
     "models",
     "sessions-orchestrate",
@@ -422,6 +423,16 @@
             "maximum": 10,
             "description": "Optional: allow this many more fix rounds (1 to 10). Also reopens a run that closed with open findings."
           },
+          "trial_panes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 1,
+            "maxItems": 12,
+            "description": "Optional, with more_rounds: work only these pane indexes (at most 12), then pause for the owner to look."
+          },
           "model": {
             "type": "string",
             "description": "Optional: start a fresh orchestrator on this model id."
@@ -640,6 +651,10 @@
           "fix": {
             "type": "string",
             "description": "Arbiter only: a fix ticket id, to see its proposed fix image of this pane."
+          },
+          "guide": {
+            "type": "string",
+            "description": "Arbiter only: a fix ticket id, to see what its image was expected to look like (the mannequin or the set mock)."
           }
         },
         "required": [
@@ -1525,11 +1540,14 @@
           "path": {
             "type": "string",
             "description": "Folder-relative path of the composited image."
+          },
+          "generated": {
+            "type": "string",
+            "description": "Body-part tickets, before path: the file your image tool made. The answer is the command that puts it back into the pane."
           }
         },
         "required": [
-          "ticket_id",
-          "path"
+          "ticket_id"
         ],
         "additionalProperties": false
       }
@@ -1581,6 +1599,572 @@
         },
         "required": [
           "ticket_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_set_mock",
+      "description": "See what a pane's camera sees in the SET PLAN, as an image: walls, doors and items as labelled blocks, characters as standing stand-ins, with the visible things listed from left to right. Compare it with the drawing before you file or decide anything about the set, a camera or where somebody stands, and say which of the two is wrong. camera and positions try out a correction; nothing is saved. Reads only; it never makes a session part of a run.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "pane": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pane index, 0-based."
+          },
+          "env_rev": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Environment revision (default: the one in force; for the environment builder its draft)."
+          },
+          "camera": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              },
+              "yawDeg": {
+                "type": "number"
+              },
+              "pitchDeg": {
+                "type": "number"
+              },
+              "fovDeg": {
+                "type": "number"
+              },
+              "aspect": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Try this camera; what you leave out keeps the plan's value."
+          },
+          "positions": {
+            "type": "object",
+            "description": "Try these positions: character id → { x, y, facingDeg }.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                },
+                "facingDeg": {
+                  "type": "number"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "pane"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_pose",
+      "description": "Show how a body part SHOULD look: mark its joints on the pane and get a mannequin with real limb lengths back as an image, with what makes the pose impossible. The anatomy reviewer calls it with the ledger_id of its finding (the fix is then painted from it); the fix desk with the ticket_id of a body-part ticket, and gets the command that builds the plate to paint on. Points are [x, y] on the pane, 0,0 the top left and 1,1 the bottom right.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "description": "Fix desk: the body-part ticket."
+          },
+          "ledger_id": {
+            "type": "string",
+            "description": "Anatomy reviewer: the finding the pose belongs to."
+          },
+          "figures": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "Who it is, when there is more than one."
+                },
+                "height": {
+                  "type": "number",
+                  "description": "Standing height as a share of the pane's height."
+                },
+                "joints": {
+                  "type": "object",
+                  "properties": {
+                    "pelvis": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "neck": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "head": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "r_shoulder": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "r_elbow": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "r_wrist": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "l_shoulder": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "l_elbow": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "l_wrist": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "r_hip": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "r_knee": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "r_ankle": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "r_toe": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "l_hip": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "l_knee": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "l_ankle": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "l_toe": {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "Where each joint should be; it may lie outside the frame."
+                },
+                "depth": {
+                  "type": "object",
+                  "properties": {
+                    "pelvis": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "neck": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "head": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "r_shoulder": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "r_elbow": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "r_wrist": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "l_shoulder": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "l_elbow": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "l_wrist": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "r_hip": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "r_knee": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "r_ankle": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "r_toe": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "l_hip": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "l_knee": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "l_ankle": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    },
+                    "l_toe": {
+                      "type": "string",
+                      "enum": [
+                        "front",
+                        "back",
+                        "flat"
+                      ]
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "For a foreshortened limb: which way it goes from the joint before it."
+                },
+                "hands": {
+                  "type": "object",
+                  "properties": {
+                    "r": {
+                      "type": "object",
+                      "properties": {
+                        "dir": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "Where the fingers point: [right, up, toward the viewer]."
+                        },
+                        "palm": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "Where the palm looks: [right, up, toward the viewer]."
+                        },
+                        "curl": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 5,
+                          "maxItems": 5,
+                          "description": "Thumb, index, middle, ring, little: 0 straight to 1 a fist."
+                        },
+                        "spread": {
+                          "type": "number",
+                          "description": "How far the fingers are apart, 0 to 1 (default 0.25)."
+                        }
+                      },
+                      "required": [
+                        "dir",
+                        "palm"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "l": {
+                      "type": "object",
+                      "properties": {
+                        "dir": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "Where the fingers point: [right, up, toward the viewer]."
+                        },
+                        "palm": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 3,
+                          "maxItems": 3,
+                          "description": "Where the palm looks: [right, up, toward the viewer]."
+                        },
+                        "curl": {
+                          "type": "array",
+                          "items": {
+                            "type": "number"
+                          },
+                          "minItems": 5,
+                          "maxItems": 5,
+                          "description": "Thumb, index, middle, ring, little: 0 straight to 1 a fist."
+                        },
+                        "spread": {
+                          "type": "number",
+                          "description": "How far the fingers are apart, 0 to 1 (default 0.25)."
+                        }
+                      },
+                      "required": [
+                        "dir",
+                        "palm"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "face": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 3,
+                  "maxItems": 3,
+                  "description": "Where the face points, when the head is painted."
+                },
+                "parts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "head",
+                      "torso",
+                      "r_arm",
+                      "l_arm",
+                      "r_hand",
+                      "l_hand",
+                      "r_leg",
+                      "l_leg"
+                    ]
+                  },
+                  "minItems": 1,
+                  "description": "ONLY what is wrong and painted again. r and l are the character's own right and left."
+                }
+              },
+              "required": [
+                "height",
+                "joints",
+                "parts"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "cover": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              "minItems": 3
+            },
+            "description": "Tight outlines around the wrong part as it is drawn now."
+          },
+          "move": {
+            "type": "object",
+            "properties": {
+              "area": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "minItems": 3
+              },
+              "dx": {
+                "type": "number"
+              },
+              "dy": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "area",
+              "dx",
+              "dy"
+            ],
+            "additionalProperties": false,
+            "description": "A small thing that is out of reach, moved by dx, dy."
+          }
+        },
+        "required": [
+          "figures"
         ],
         "additionalProperties": false
       }
@@ -2024,7 +2608,7 @@
     },
     {
       "name": "sbr_arbiter_decide",
-      "description": "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept (keep names the asks it does not fix) or reject after looking at the pane before and after; plan: drawing or plan, whichever is wrong. It never waives, never changes a severity and decides nothing but the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
+      "description": "Arbiter only: decide the case sbr_arbiter_next gave. finding: fixed, resolved-by-evidence, or open with must_change; thread: choose a proposal_id, or no-change; conflict: choose with keep (the ledger ids to do); fix_image: accept (keep names the asks it does not fix; checks answers what the case asks of its expected picture) or reject after looking at the pane before and after; plan: drawing or plan, whichever is wrong; words: words when only the shot row's text has to change, or drawing. It never waives, never changes a severity and decides nothing but the case given. Refused when the evidence changed since. The owner can overturn any decision on the page.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2047,7 +2631,8 @@
               "accept",
               "reject",
               "drawing",
-              "plan"
+              "plan",
+              "words"
             ],
             "description": "The decision, of those its kind takes."
           },
@@ -2074,6 +2659,27 @@
             },
             "description": "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open."
           },
+          "checks": {
+            "type": "object",
+            "description": "With accept on a fix image that has an expected picture: check key → { ok, saw }, one for each of the case's checks.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "saw": {
+                  "type": "string",
+                  "description": "What you see in the new image."
+                }
+              },
+              "required": [
+                "ok",
+                "saw"
+              ],
+              "additionalProperties": false
+            }
+          },
           "decisions": {
             "type": "array",
             "description": "Instead of the fields above: up to 8 decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.",
@@ -2094,7 +2700,8 @@
                     "accept",
                     "reject",
                     "drawing",
-                    "plan"
+                    "plan",
+                    "words"
                   ]
                 },
                 "reason": {
@@ -2113,6 +2720,27 @@
                   "type": "array",
                   "items": {
                     "type": "string"
+                  }
+                },
+                "checks": {
+                  "type": "object",
+                  "description": "With accept on a fix image that has an expected picture: check key → { ok, saw }, one for each of the case's checks.",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "ok": {
+                        "type": "boolean"
+                      },
+                      "saw": {
+                        "type": "string",
+                        "description": "What you see in the new image."
+                      }
+                    },
+                    "required": [
+                      "ok",
+                      "saw"
+                    ],
+                    "additionalProperties": false
                   }
                 }
               },

@@ -20,6 +20,7 @@ import { RUN_TOOL_SCHEMAS } from "../src/tools";
 import { REPAIR_TOOL_SCHEMAS } from "../src/repairTools";
 import { WRITE_TOOL_SCHEMAS } from "../src/writeTools";
 import { FIXDESK_TOOL_SCHEMAS } from "../src/fixdesk";
+import { GUIDE_TOOL_SCHEMAS } from "../src/guides";
 import { SWEEP_TOOL_SCHEMAS } from "../src/sweep";
 import { LOOK_TOOL_SCHEMAS } from "../src/looks";
 import { LIBRARY_TOOL_SCHEMAS } from "../src/library";
@@ -45,6 +46,7 @@ function codeTools(): {
     ...ENV_TOOL_SCHEMAS,
     ...WRITE_TOOL_SCHEMAS,
     ...FIXDESK_TOOL_SCHEMAS,
+    ...GUIDE_TOOL_SCHEMAS,
     ...SWEEP_TOOL_SCHEMAS,
     ...LOOK_TOOL_SCHEMAS,
     ...LIBRARY_TOOL_SCHEMAS,
@@ -94,6 +96,7 @@ const CAPABILITY: Record<string, string> = {
   orchestrate_terminate: "sessions-orchestrate",
   read_file_base64: "files-read",
   read_file: "files-read",
+  write_file: "files-write",
   list_project_files: "files-read",
   session_events: "sessions-read",
   list_sessions_brief: "sessions-read",
@@ -117,7 +120,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.11.5");
+    expect(manifest.version).toBe("1.12.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -146,10 +149,9 @@ describe("manifest.json", () => {
     expect(manifest.hooks_only ?? []).toEqual([]);
     needed.add("user-authority");
     expect([...manifest.capabilities].sort()).toEqual([...needed].sort());
-    // No program runs (pdftoppm is the orchestrator session's), no file is
-    // written by the plugin, no network.
+    // No program runs (pdftoppm is the orchestrator session's), no network;
+    // the only files written are the guide pictures (guides.ts).
     expect(manifest.capabilities).not.toContain("exec");
-    expect(manifest.capabilities).not.toContain("files-write");
     expect(manifest.capabilities).not.toContain("http");
     expect(manifest.ui.connect ?? []).toEqual([]);
     expect(manifest.ui.popups ?? false).toBe(false);
@@ -226,6 +228,8 @@ describe("manifest.json", () => {
       "sbr_fix_proposed",
       "sbr_fix_conflict",
       "sbr_fix_accept",
+      "sbr_set_mock",
+      "sbr_pose",
       "sbr_sweep",
       "sbr_look_get",
       "sbr_look_upsert",

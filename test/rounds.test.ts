@@ -9,7 +9,7 @@ import { ledgerLite } from "../src/records";
 import { planCases, unchangedSince } from "../src/rounds";
 import { getEnv, getReview, listReviews, putEnv, putReview, putRun } from "../src/store";
 import { emptyEnv } from "../src/types";
-import { type Auto, BOX, FIX_MODEL, USER, arb, arbitrate, ended, err, everySaid, expireWindow, ok, personWords, png, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
+import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, everySaid, expireWindow, ok, personWords, png, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 import { BIG_ID, bigDocs, closedRun } from "./bigSeed.mjs";
 import { hostCalls, runHost, setHandlers } from "./fakeHost";
 
@@ -69,6 +69,7 @@ function paint(s: Auto, reviewId: string): void {
     if (round.status !== "working") return;
     const sid = { sessionId: round.session_id! };
     const t = round.tickets.find((x) => x.id === round.current)!;
+    if (t.kind === "limb") ok("sbr_pose", { ticket_id: t.id, ...HAND_POSE }, sid);
     const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
     s.host.files[path] = png(100, 80, `fixed ${t.id}`);
     ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
@@ -132,8 +133,9 @@ describe("more fix rounds", () => {
     const seam = byMsg(s, "Collar seam").id;
     const a = arb(s);
     const first = ok("sbr_arbiter_next", {}, a).case;
-    for (const x of [{ pane: 1 }, { pane: 1, fix: first.fix_image.ticket }]) ok("sbr_pane_image", x, a);
-    const d = { case_id: first.case_id, evidence: first.evidence, decision: "accept", reason: "The thumb is on the palm side now." };
+    const id = first.fix_image.ticket;
+    for (const x of [{ pane: 1 }, { pane: 1, fix: id }, { pane: 1, guide: id }]) ok("sbr_pane_image", x, a);
+    const d = { case_id: first.case_id, evidence: first.evidence, decision: "accept", reason: "The thumb is on the palm side now.", checks: Object.fromEntries(first.fix_image.checks.map((q: any) => [q.key, { ok: true, saw: "five, thumb to the right" }])) };
     expect(err("sbr_arbiter_decide", { ...d, keep: [seam] }, a)).toContain("is not one");
     expect(err("sbr_arbiter_decide", { ...d, keep: [byMsg(s, "Thumb").id] }, a)).toContain("is a reject");
     arbitrate(s, (x) => ({ decision: "accept", ...(x.fix_image.pane === 2 ? { keep: [seam] } : {}) }));
@@ -164,6 +166,9 @@ describe("more fix rounds", () => {
     // Every image is rejected but one, and that one fixes one ask.
     const stud = byMsg(s, "Ear stud").id;
     arbitrate(s, (x) => (x.fix_image.pane === 2 ? { decision: "accept", keep: x.fix_image.asks.map((k: any) => k.ledger_id).filter((id: string) => id !== stud) } : { decision: "reject" }));
+    // Each rejected one is painted once more, and rejected again.
+    paint(s, s.reviewId);
+    arbitrate(s, () => ({ decision: "reject" }));
     const change = newest(s);
     expireWindow(s, change.id);
     // The reviewers see as many problems as before.

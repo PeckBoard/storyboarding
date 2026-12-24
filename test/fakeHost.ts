@@ -23,6 +23,7 @@ export const HOST_FUNCTIONS = [
   "orchestrate_terminate",
   "read_file_base64",
   "read_file",
+  "write_file",
   "list_project_files",
   // The Sessions view (sessionsView.ts): slim event tails and the session list.
   "session_events",
@@ -133,6 +134,10 @@ export function runHost(
         const content = texts[path];
         if (content === undefined) return { error: `path '${path}' is outside the folder or missing` };
         return { content, truncated: false, size: Buffer.byteLength(content, "utf8") };
+      },
+      peckboard_write_file: ({ path, content }: any) => {
+        texts[path] = content;
+        return { ok: true };
       },
       peckboard_read_file_base64: ({ path }: any) => {
         const base64 = files[path];

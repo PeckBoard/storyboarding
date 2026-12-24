@@ -150,6 +150,8 @@ export function arb(s: Auto): Sid {
 export function look(c: any, sid: Sid): void {
   for (const l of c.look_at) ok("sbr_pane_image", { pane: l.pane }, sid);
   if (c.fix_image) ok("sbr_pane_image", { pane: c.fix_image.pane, fix: c.fix_image.ticket }, sid);
+  if (c.fix_image?.expected) ok("sbr_pane_image", { pane: c.fix_image.pane, guide: c.fix_image.ticket }, sid);
+  if (c.kind === "plan" && c.expected) ok("sbr_set_mock", { pane: Number(c.case_id.split(":")[1]) }, sid);
 }
 
 /// The arbiter works its queue: `rule` answers the decision for each case.
@@ -165,12 +167,20 @@ export function arbitrate(s: Auto, rule: (c: any) => Record<string, unknown>, ma
       continue;
     }
     look(n.case, sid);
-    ok("sbr_arbiter_decide", { case_id: n.case.case_id, evidence: n.case.evidence, reason: "The pane shows it plainly, against the sheet.", ...rule(n.case) }, sid);
+    const said = rule(n.case);
+    const checks = said.decision === "accept" && n.case.fix_image?.checks ? { checks: Object.fromEntries(n.case.fix_image.checks.map((q: any) => [q.key, { ok: true, saw: "as the expected picture has it" }])) } : {};
+    ok("sbr_arbiter_decide", { case_id: n.case.case_id, evidence: n.case.evidence, reason: "The pane shows it plainly, against the sheet.", ...checks, ...said }, sid);
     done.push(n.case.kind);
     if (run(s.runId).status !== "reviewing") return done;
   }
   throw new Error("the arbiter's queue never emptied");
 }
+
+/// A right hand on the pane, for a body-part ticket or an anatomy finding.
+export const HAND_POSE = {
+  figures: [{ height: 1.2, joints: { r_wrist: [0.2, 0.3] }, hands: { r: { dir: [0, 1, 0], palm: [0, 0, 1], curl: [0.2, 0.2, 0.3, 0.3, 0.4] } }, parts: ["r_hand"] }],
+  cover: [[[0.1, 0.1], [0.3, 0.1], [0.3, 0.3], [0.1, 0.3]]],
+};
 
 /// The batch window runs out and the page (or the timer) ticks.
 export function expireWindow(s: Auto, reviewId: string): void {

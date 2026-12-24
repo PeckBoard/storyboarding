@@ -128,6 +128,39 @@ function unseat() {
   d.close();
 }
 
+/// The guide pictures (src/guides.ts) on the real host: their time, and the
+/// files the plugin writes for the fix desk.
+async function guides() {
+  await tool("sbr_set_mock", { run_id: id, pane: 5, env_rev: 1 });
+  const hand = { dir: [0.2, 1, 0], palm: [0, 0, 1], curl: [0.2, 0.3, 0.3, 0.4, 0.4] };
+  const pose = {
+    figures: [{ height: 2, joints: { pelvis: [0.5, 1.5], neck: [0.5, 0.9], head: [0.5, 0.7], r_shoulder: [0.4, 0.95], r_elbow: [0.25, 0.75], r_wrist: [0.3, 0.45], l_shoulder: [0.6, 0.95], l_elbow: [0.75, 0.75], l_wrist: [0.7, 0.45] }, hands: { r: hand, l: hand }, parts: ["torso", "head", "r_arm", "l_arm", "r_hand", "l_hand"] }],
+    cover: [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.9], [0.2, 0.9]]],
+  };
+  seat("anatomy", "rvbig3");
+  const mine = await tool("sbr_pose", { ledger_id: didOf(1), ...pose });
+  if (!mine?.saved) report("the reviewer's pose is saved", { status: 200, text: "", ms: 0 }, JSON.stringify(mine?.problems));
+  const d = new DatabaseSync(file);
+  d.exec("PRAGMA busy_timeout=10000");
+  let ticket = null;
+  await withRunLock(d, id, () => {
+    const read = (k) => JSON.parse(d.prepare("SELECT data FROM plugin_data WHERE plugin_id='storyboarding' AND collection='fixdesk' AND key=?").get(k).data);
+    const write = (k, v) => d.prepare("UPDATE plugin_data SET data=? WHERE plugin_id='storyboarding' AND collection='fixdesk' AND key=?").run(JSON.stringify(v), k);
+    const head = read(`${id}:rvbig3`);
+    write(`${id}:rvbig3`, { ...head, session_id: sid });
+    ticket = head.current;
+    write(`${id}:rvbig3/${ticket}`, { ...read(`${id}:rvbig3/${ticket}`), whole: undefined, kind: "limb" });
+  });
+  d.close();
+  seat("fix_desk", "rvbig3");
+  const posed = await tool("sbr_pose", { ticket_id: ticket, ...pose });
+  const made = path.join(info.story, path.dirname(posed?.plate ?? "x"));
+  const files = fs.existsSync(made) ? fs.readdirSync(made).map((f) => `${f} ${fs.statSync(path.join(made, f)).size}`) : [];
+  console.log(`     ${files.join(", ")}`);
+  if (files.length !== 3) report("three guide files", { status: 200, text: "", ms: 0 }, `${files.length} files`);
+  unseat();
+}
+
 for (const round of ["first", "again"]) {
   console.log(`-- ${round}`);
   await tool("sbr_get", { id });
@@ -145,6 +178,7 @@ if (rounds) {
   d.close();
   console.log(`     ${n} tickets; run ${r?.run?.status}`);
   if (n !== 115) report("a ticket for every pane", { status: 200, text: "", ms: 0 }, `${n} tickets`);
+  await guides();
   console.log(failed ? `${failed} call(s) FAILED` : "all calls answered");
   process.exit(failed ? 1 : 0);
 }

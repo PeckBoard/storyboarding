@@ -19,6 +19,8 @@
 // `envScope` in flow.ts (scope persistence from the model) and `geoBrief`
 // below (the computed results a brief carries).
 
+import { findTicket } from "./fixdesk";
+import { guidePicture } from "./guides";
 import { geoBlock, geoForReview, rolesWithGeo } from "./geo";
 import { readFileBase64 } from "./host";
 import { contentId, imageSize, mimeOf } from "./image";
@@ -1272,10 +1274,10 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
 /// open for good. It only moves the page's live line, and only follows the
 /// reviewer onto a pane in its scope. It is not progress for the watchdog
 /// either: a turn that only looked is a silent turn.
-function noteLook(runId: string, sid: string, entry: SessionIndex, pane: number, at: { ticket: string; label: string; page: boolean }): void {
+function noteLook(runId: string, sid: string, entry: SessionIndex, pane: number, at: { looked: string; label: string; page: boolean }): void {
   // The arbiter may not decide what it has not looked at: that note counts.
   if (entry.role === "arbiter") {
-    runLocked(runId, LOCK_MS.call, () => noteLooked(runId, sid, at.ticket ? `fix:${at.ticket}` : `pane:${pane}`));
+    runLocked(runId, LOCK_MS.call, () => noteLooked(runId, sid, at.looked));
     return;
   }
   if (!entry.review_id) return;
@@ -1295,7 +1297,7 @@ function noteLook(runId: string, sid: string, entry: SessionIndex, pane: number,
 }
 
 export function toolPaneImage(args: any, context: any): unknown {
-  const a = argsOf(args, ["pane", "page", "fix"]);
+  const a = argsOf(args, ["pane", "page", "fix", "guide"]);
   const { sid, entry } = callerOf(context);
   if (!entry) {
     throw new Error(
@@ -1319,6 +1321,15 @@ export function toolPaneImage(args: any, context: any): unknown {
   const pane = paneArg(a, "pane", panes.length);
   const wantPage = optBool(a, "page") ?? false;
   const p = panes[pane];
+  const guide = optString(a, "guide", 80);
+  if (guide) {
+    if (entry.role !== "arbiter") throw new Error("guide is the arbiter's look at what a fix image was made from; leave it out");
+    const pic = guidePicture(fresh, findTicket(fresh.id, guide).ticket);
+    if (!pic) throw new Error(`ticket ${guide} has no guide picture`);
+    noteLook(fresh.id, sid, entry, pane, { looked: `guide:${guide}`, label: p.label, page: false });
+    const { base64, ...rest } = pic;
+    return { pane, label: p.label, kind: "expected", ...rest, _image_base64: base64, _image_mime: "image/png" };
+  }
   const ticket = optString(a, "fix", 80);
   if (ticket && entry.role !== "arbiter") throw new Error("fix is the arbiter's look at a proposed fix image; leave it out");
   const sha = ticket ? fixImageSha(fresh.id, ticket) : wantPage ? p.page_image : p.image;
@@ -1333,7 +1344,7 @@ export function toolPaneImage(args: any, context: any): unknown {
   }
   const img = readImage(sha);
   if (!img) throw new Error(`image ${sha} of pane ${pane} (${p.label}) is not stored`);
-  noteLook(fresh.id, sid, entry, pane, { ticket, label: p.label, page: wantPage });
+  noteLook(fresh.id, sid, entry, pane, { looked: ticket ? `fix:${ticket}` : `pane:${pane}`, label: p.label, page: wantPage });
   return {
     pane,
     label: p.label,
@@ -1558,6 +1569,7 @@ export const SESSION_TOOL_SCHEMAS = [
           description: "Answer with the whole page image the pane is drawn on (default false).",
         },
         fix: { type: "string", description: "Arbiter only: a fix ticket id, to see its proposed fix image of this pane." },
+        guide: { type: "string", description: "Arbiter only: a fix ticket id, to see what its image was expected to look like (the mannequin or the set mock)." },
       },
       required: ["pane"],
       additionalProperties: false,

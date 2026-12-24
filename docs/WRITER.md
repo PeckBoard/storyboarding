@@ -320,6 +320,43 @@ the set, the looks, or a recorded change that names the pane.
 The run closes when nothing is open, after the rounds given, or when a round
 left more than 90% of the findings open. An entry that regressed twice does not
 end it.
+**Fixes guided by pictures** (1.12.0; `guides.ts`, `setMock.ts`, `mannequin.ts`,
+`raster.ts`): in these rounds a fix is painted from a picture of what is
+expected, and judged against it.
+
+- `sbr_set_mock({ pane, camera?, positions? })` draws what the pane's camera
+  sees in the set plan: labelled blocks, characters as standing stand-ins, and
+  the visible things from left to right. `camera` and `positions` try a
+  correction out; nothing is saved, and it never makes a session part of a run
+  (nor does `sbr_env_get` once a model is committed, 1.11.4). The environment,
+  geospatial and framing reviewers look at it before they file, the arbiter
+  before it says `drawing` or `plan`, the builder of a plan job before it commits.
+- `sbr_pose` draws a body part as a mannequin from joints marked on the pane.
+  Limb lengths are fixed shares of the standing height, so an arm that is
+  marked longer than it can be is refused, with the numbers. The anatomy
+  reviewer calls it with its finding's `ledger_id`
+  (`guide/<run>:pose:<ledger>`), the fix desk with a body-part ticket.
+- **Tickets.** A whole-pane ticket with a set finding carries `mock`. A pane
+  whose only findings are body parts (at most 4, each with a small box) gets a
+  `limb` ticket: the plugin writes `guides/<ticket>-guide.ppm`, `-put.pgm`,
+  `-area.pgm` and, for a thing moved within reach, `-moved.pgm` (PNM with 7-bit
+  samples: a plugin can write only UTF-8 text). One command builds the plate
+  (the enlarged crop with the mannequin over the wrong part), the desk paints
+  one image from it, and `sbr_fix_proposed({ generated })` answers the command
+  that puts it back with a soft edge. All other pixels stay the pane's.
+- **At most two images a pane and round** (`followUp`, `PANE_IMAGES`): a body
+  part an accepted image left wrong (`keep`) or that waited for it (`rest`), or
+  a rejected image once more, told what was wrong with it.
+- **The arbiter** looks at `sbr_pane_image({ pane, guide: "<ticket>" })` besides
+  before and after, and an accept must answer every `checks` question of the
+  case with `{ ok, saw }`. One that is not ok makes the image a reject.
+- **Words** (`wordCases`): open dialogue and coverage findings of a write run
+  are one arbiter case per pane first. `words` replaces the row's action text
+  in a new shot plan revision and settles them without an image.
+- **A trial**: `sbr_resume({ more_rounds, trial_panes })` works at most 12 panes
+  and then waits for the owner (`needs-owner`). It counts as no round; the next
+  resume does the rest.
+
 **The clock**: core's `timer.tick` hook (about every 30 s, not under
 `PECKBOARD_NO_RESUME`) ticks every live autonomous run, so nothing waits for an
 open page.

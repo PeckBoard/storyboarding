@@ -1,0 +1,289 @@
+// The set mock (docs/WRITER.md, Fixes Guided by Pictures): what a pane's
+// camera sees in the set plan, as labelled blocks. Walls, doors, items and the
+// characters as standing stand-ins with a yellow block for where they face.
+// Pure: the same camera basis as the geometry checks (geometry/camera.ts), so
+// the picture and the computed findings can never disagree.
+
+import { type Basis, NEAR, cameraBasis, frameOf } from "./geometry/camera";
+import { type Vec3, dot, sub } from "./geometry/vec";
+import { Canvas, GUIDE_W, type RGB } from "./raster";
+import type { EnvCamera, EnvModel, EnvPosition } from "./types";
+
+export interface MockObject {
+  id: string;
+  name: string;
+  kind: "item" | "door" | "character";
+  /// Its middle and extent across the frame, 0 left to 1 right.
+  x: number;
+  from: number;
+  to: number;
+  /// Share of the frame it covers, and metres from the camera.
+  share: number;
+  distance_m: number;
+}
+
+export interface SetMock {
+  canvas: Canvas;
+  /// What is visible, from left to right.
+  objects: MockObject[];
+  notes: string[];
+}
+
+const WALL: RGB = [176, 182, 192];
+const FLOOR: RGB = [134, 140, 150];
+const GRID: RGB = [104, 110, 120];
+const DOOR: RGB = [226, 204, 120];
+const LINE: RGB = [26, 28, 32];
+const FACE: RGB = [255, 225, 80];
+const ITEMS: RGB[] = [[196, 152, 96], [90, 175, 150], [235, 110, 70], [170, 120, 190], [120, 160, 90], [205, 120, 140], [110, 140, 200], [190, 175, 80], [90, 170, 190], [175, 130, 110]];
+/// Something one sees through is drawn as an outline.
+const SEE_THROUGH = /transparent|see-through|glass|shimmer|open cent(re|er)|force ?field/i;
+
+/// Closer than this to a character's middle the camera is that character's
+/// own eyes (or as good as), and its stand-in would fill the frame.
+const OWN_EYES_M = 0.5;
+
+interface Shape {
+  name: string;
+  id: string;
+  kind: "wall" | MockObject["kind"];
+  colour: RGB;
+  corners: Vec3[];
+  outline: boolean;
+}
+
+/// The eight corners of a block on the plan, turned about its middle. World
+/// is (x, −y, z), as in the geometry checks.
+function block(x: number, y: number, w: number, d: number, z0: number, z1: number, deg = 0): Vec3[] {
+  const c = Math.cos((deg * Math.PI) / 180);
+  const s = Math.sin((deg * Math.PI) / 180);
+  const at = ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([i, j]) => {
+    const dx = (i * w) / 2;
+    const dy = (j * d) / 2;
+    return [x + dx * c - dy * s, y + dx * s + dy * c] as const;
+  });
+  return [z0, z1].flatMap((z) => at.map(([px, py]): Vec3 => [px, -py, z]));
+}
+
+/// Along a wall or door segment.
+function slab(x1: number, y1: number, x2: number, y2: number, thick: number, z0: number, z1: number): Vec3[] {
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  return block((x1 + x2) / 2, (y1 + y2) / 2, len + thick, thick, z0, z1, (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI);
+}
+
+/// The value a per-pane record has at a pane: the last one set up to it.
+function atPane<T>(byPane: Record<string, T> | null | undefined, pane: number): T | null {
+  let best = -1;
+  for (const k of Object.keys(byPane ?? {})) {
+    const n = Number(k);
+    if (n <= pane && n > best) best = n;
+  }
+  return best < 0 ? null : byPane![String(best)];
+}
+
+function shapesOf(env: EnvModel, pane: number, cam: EnvCamera, positions: Record<string, EnvPosition>, notes: string[]): Shape[] {
+  const out: Shape[] = [];
+  for (const w of env.walls) out.push({ name: "", id: w.id, kind: "wall", colour: WALL, corners: slab(w.x1, w.y1, w.x2, w.y2, 0.08, 0, w.height || 2.6), outline: false });
+  for (const d of env.doors) {
+    const state = String(atPane(d.statesByPane, pane) ?? "");
+    if (!/closed|sealed|shut/i.test(state)) continue;
+    out.push({ name: d.id, id: d.id, kind: "door", colour: DOOR, corners: slab(d.x1, d.y1, d.x2, d.y2, 0.05, 0, 2.2), outline: false });
+  }
+  env.items.forEach((it, i) => {
+    const moved = atPane(it.positionsByPane, pane);
+    // The model has no height above the floor; builders write it in the name
+    // ("Vent • z 2.6"), and it is the item's middle.
+    const z = /\bz\s*=?\s*(\d+(?:\.\d+)?)/i.exec(it.name);
+    const low = z ? Math.max(0, Number(z[1]) - it.h / 2) : 0;
+    out.push({
+      name: it.name,
+      id: it.id,
+      kind: "item",
+      colour: ITEMS[i % ITEMS.length],
+      corners: block(moved?.x ?? it.x, moved?.y ?? it.y, it.w, it.d, low, low + it.h, it.rotationDeg),
+      outline: SEE_THROUGH.test(it.name),
+    });
+  });
+  for (const c of env.characters) {
+    const p = positions[c.id];
+    if (!p) continue;
+    if (Math.hypot(p.x - cam.x, p.y - cam.y) < OWN_EYES_M && cam.z < c.heightM + 0.3) {
+      notes.push(`${c.name} stands at the camera (their own view, or right behind it), so their block is left out`);
+      continue;
+    }
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c.colour);
+    const colour: RGB = m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [97, 182, 228];
+    const H = c.heightM;
+    const a = (p.facingDeg * Math.PI) / 180;
+    const add = (corners: Vec3[], col: RGB) => out.push({ name: c.name, id: c.id, kind: "character", colour: col, corners, outline: false });
+    // Shoulders across the way they face.
+    add(block(p.x, p.y, 0.24, 0.42, 0, H * 0.845, p.facingDeg), colour);
+    add(block(p.x, p.y, 0.2, 0.17, H * 0.86, H, p.facingDeg), colour);
+    add(block(p.x + 0.17 * Math.cos(a), p.y + 0.17 * Math.sin(a), 0.14, 0.06, H * 0.9, H * 0.94, p.facingDeg), FACE);
+  }
+  return out;
+}
+
+/// Corner indices of the six faces, and how lit each is.
+const FACES: [number, number, number, number, number][] = [
+  [0, 1, 2, 3, 0.7],
+  [4, 5, 6, 7, 1.12],
+  [0, 1, 5, 4, 0.86],
+  [1, 2, 6, 5, 0.98],
+  [2, 3, 7, 6, 0.8],
+  [3, 0, 4, 7, 0.92],
+];
+
+/// Into the camera's own axes: right, up, forward.
+function view(b: Basis, p: Vec3): Vec3 {
+  const d = sub(p, b.e);
+  return [dot(d, b.r), dot(d, b.u), dot(d, b.f)];
+}
+
+/// The part of a polygon in front of the near plane.
+function clipNear(points: Vec3[]): Vec3[] {
+  const out: Vec3[] = [];
+  points.forEach((a, i) => {
+    const b = points[(i + 1) % points.length];
+    if (a[2] >= NEAR) out.push(a);
+    if (a[2] >= NEAR !== b[2] >= NEAR) {
+      const t = (NEAR - a[2]) / (b[2] - a[2]);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, NEAR]);
+    }
+  });
+  return out;
+}
+
+const shade = (c: RGB, k: number): RGB => c.map((v) => v * k) as RGB;
+
+/// A short label: the name up to its first remark, and of a long one the end,
+/// where the noun is ("Displaced dusty electric oven").
+export function mockLabel(name: string): string {
+  const s = name.split(/ [•·(]|[,.;(]| (?:exposing|with|above|along|across|on|at|over|under|near) /)[0].toUpperCase().replace(/[^A-Z0-9 -]/g, " ").replace(/\s+/g, " ").trim();
+  const words = s.split(" ");
+  while (words.length > 1 && words.join(" ").length > 20) words.shift();
+  return words.join(" ").slice(0, 20);
+}
+
+/// Draw what `camera` sees of the set at a pane.
+export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, positions: Record<string, EnvPosition>): SetMock {
+  const frame = frameOf(camera);
+  const W = GUIDE_W;
+  const H = Math.max(200, Math.min(1400, Math.round(W / frame.W)));
+  const canvas = new Canvas(W, H, [112, 118, 130]);
+  const basis = cameraBasis(camera);
+  const focal = W / 2 / Math.tan(frame.fov / 2);
+  const toPixel = (v: Vec3): [number, number, number] => [W / 2 + (focal * v[0]) / v[2], H / 2 - (focal * v[1]) / v[2], 1 / v[2]];
+  const notes: string[] = [];
+  const shapes = shapesOf(env, pane, camera, positions, notes);
+
+  const floor = canvas.colour(FLOOR);
+  for (const r of env.rooms) {
+    const c = clipNear([[r.x, -r.y, 0], [r.x + r.w, -r.y, 0], [r.x + r.w, -(r.y + r.h), 0], [r.x, -(r.y + r.h), 0]].map((p) => view(basis, p as Vec3)));
+    if (c.length > 2) canvas.fill(c.map(toPixel), floor, -2);
+  }
+  const line3 = (a: Vec3, b: Vec3, colour: number) => {
+    const c = clipNear([view(basis, a), view(basis, b)]);
+    if (c.length >= 2) canvas.line(toPixel(c[0]), toPixel(c[1]), colour);
+  };
+  shapes.forEach((s, i) => {
+    if (s.outline) return;
+    const pts = s.corners.map((p) => view(basis, p));
+    if (pts.every((p) => p[2] < NEAR)) return;
+    FACES.forEach(([a, b, c, d, k], f) => {
+      const poly = clipNear([pts[a], pts[b], pts[c], pts[d]]);
+      if (poly.length > 2) canvas.fill(poly.map(toPixel), canvas.colour(shade(s.colour, k)), i * 6 + f);
+    });
+  });
+  // One metre lines on the floor, where nothing stands on them.
+  const grid = canvas.colour(GRID);
+  for (const r of env.rooms) {
+    if (r.w > 30 || r.h > 30) continue;
+    for (let x = Math.ceil(r.x); x <= r.x + r.w; x++) line3([x, -r.y, 0], [x, -(r.y + r.h), 0], grid);
+    for (let y = Math.ceil(r.y); y <= r.y + r.h; y++) line3([r.x, -y, 0], [r.x + r.w, -y, 0], grid);
+  }
+
+  // Outlines, and where each thing is seen.
+  const ink = canvas.colour(LINE);
+  const seen = shapes.map(() => ({ n: 0, x: 0, y: 0, lo: W, hi: 0 }));
+  const edge: number[] = [];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      const o = canvas.owner[i];
+      if (o >= 0) {
+        const s = seen[(o / 6) | 0];
+        s.n++;
+        s.x += x;
+        s.y += y;
+        if (x < s.lo) s.lo = x;
+        if (x > s.hi) s.hi = x;
+      }
+      if ((x + 1 < W && canvas.owner[i + 1] !== o) || (y + 1 < H && canvas.owner[i + W] !== o)) edge.push(i);
+    }
+  }
+  for (const i of edge) canvas.px[i] = ink;
+  shapes.forEach((s, i) => {
+    if (!s.outline) return;
+    const colour = canvas.colour(shade(s.colour, 1.1));
+    const pts: [number, number, number][] = [];
+    for (const [a, b, c, d] of FACES) {
+      for (const [p, q] of [[a, b], [b, c], [c, d], [d, a]]) {
+        line3(s.corners[p], s.corners[q], colour);
+        for (const v of clipNear([view(basis, s.corners[p]), view(basis, s.corners[q])])) pts.push(toPixel(v));
+      }
+    }
+    if (!pts.length) return;
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    const lo = Math.max(0, Math.min(...xs));
+    const hi = Math.min(W - 1, Math.max(...xs));
+    const top = Math.max(0, Math.min(...ys));
+    const low = Math.min(H - 1, Math.max(...ys));
+    if (!(hi > lo) || !(low > top)) return;
+    const n = (hi - lo) * (low - top);
+    seen[i] = { n, x: ((lo + hi) / 2) * n, y: (top + (low - top) * 0.2) * n, lo, hi };
+  });
+
+  // One entry per thing: a character is three blocks.
+  const objects: (MockObject & { y: number; cx: number })[] = [];
+  const byId = new Map<string, { n: number; x: number; y: number; lo: number; hi: number; s: Shape }>();
+  shapes.forEach((s, i) => {
+    if (s.kind === "wall" || !seen[i].n) return;
+    const k = `${s.kind}:${s.id}`;
+    const e = byId.get(k);
+    if (!e) byId.set(k, { ...seen[i], s });
+    else Object.assign(e, { n: e.n + seen[i].n, x: e.x + seen[i].x, y: e.y + seen[i].y, lo: Math.min(e.lo, seen[i].lo), hi: Math.max(e.hi, seen[i].hi) });
+  });
+  for (const e of byId.values()) {
+    const share = e.n / (W * H);
+    if (share < 0.0006) continue;
+    const mid = e.s.corners.reduce((a, c) => [a[0] + c[0] / 8, a[1] + c[1] / 8, a[2] + c[2] / 8] as Vec3, [0, 0, 0] as Vec3);
+    const d = sub(mid, basis.e);
+    const r3 = (v: number) => Math.round(v * 1000) / 1000;
+    objects.push({ id: e.s.id, name: e.s.name, kind: e.s.kind as MockObject["kind"], x: r3(e.x / e.n / W), from: r3(e.lo / W), to: r3(e.hi / W), share: r3(share), distance_m: Math.round(Math.hypot(d[0], d[1], d[2]) * 10) / 10, y: e.y / e.n, cx: e.x / e.n });
+  }
+
+  // Labels, the largest things first, none on another.
+  const paper = canvas.colour([18, 20, 26]);
+  const white = canvas.colour([240, 242, 248]);
+  const used: [number, number, number, number][] = [];
+  for (const o of [...objects].sort((a, b) => b.share - a.share).slice(0, 14)) {
+    const text = mockLabel(o.name) || o.id.toUpperCase();
+    const w = text.length * 12 + 6;
+    let x = Math.max(2, Math.min(W - w - 2, Math.round(o.cx - w / 2)));
+    let y = Math.max(2, Math.min(H - 22, Math.round(o.y - 10)));
+    let free = false;
+    for (let k = 0; k < 8 && !free; k++) {
+      free = !used.some(([a, b, c, d]) => x < c && x + w > a && y < d && y + 20 > b);
+      if (!free) y += (k % 2 ? 1 : -1) * 22 * (k + 1);
+      if (y < 2 || y > H - 22) y = Math.max(2, Math.min(H - 22, y));
+    }
+    if (!free) continue;
+    used.push([x, y, x + w, y + 20]);
+    canvas.rect(x, y, x + w, y + 20, paper);
+    canvas.text(text, x + 4, y + 3, 2, white);
+  }
+  if (!objects.length) notes.push("nothing of the set but walls and floor is in this camera's view");
+  return { canvas, notes, objects: objects.map(({ y: _y, cx: _cx, ...o }) => o).sort((a, b) => a.x - b.x) };
+}

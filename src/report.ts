@@ -35,7 +35,7 @@ export const DECISION_ROWS = 50;
 export interface ArbiterDecision {
   n: number;
   case_id: string;
-  kind: "finding" | "thread" | "conflict" | "fix_image" | "plan";
+  kind: "finding" | "thread" | "conflict" | "fix_image" | "plan" | "words";
   /// What it was about: ledger ids, the thread or the ticket.
   ledger_ids: string[];
   ref: string;
