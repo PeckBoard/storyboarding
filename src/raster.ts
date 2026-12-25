@@ -1,6 +1,6 @@
 // A small picture buffer for the guide pictures (setMock.ts, mannequin.ts):
 // one palette index per pixel, a depth and an owner beside it, out as a PNG
-// for a tool answer or as PNM text for a file. Pure; no host call.
+// for a tool answer or as XPM text for a file. Pure; no host call.
 //
 // Kept cheap on purpose: the plugin runs in an interpreter, so pictures are
 // GUIDE_W wide and shapes are filled as spans, not ray traced.
@@ -156,30 +156,35 @@ export class Canvas {
     return base64([...out.map((c) => Uint8Array.from(c)), Uint8Array.from(be32(0)), ...deflated(raw), Uint8Array.from(chunk("IEND", new Uint8Array(0)))]);
   }
 
-  /// PNM text (P6) of 7-bit samples: every byte is one character of a UTF-8
-  /// text file, the only kind of file a plugin can write, and ffmpeg and
-  /// ImageMagick read it as an image.
-  ppm(): string {
-    const pal = this.palette.map((c) => String.fromCharCode(...c.map((v) => v >> 1)));
-    const rows: string[] = [`P6\n${this.w} ${this.h}\n127\n`];
-    for (let y = 0; y < this.h; y++) {
-      let row = "";
-      for (let i = y * this.w, e = i + this.w; i < e; i++) row += pal[this.px[i]];
-      rows.push(row);
-    }
-    return rows.join("");
+  /// The picture as an XPM text file: a text file is the only kind a plugin
+  /// can write, and ffmpeg and ImageMagick read this one as an image. Two
+  /// letters a pixel whatever the colours: the host call that writes it is JSON,
+  /// where a control character (a dark sample of a PNM file) takes six bytes.
+  xpm(): string {
+    return xpmOf(this.px, this.w, this.h, this.palette);
   }
 }
 
-/// A black and white picture of a mask, as PNM text (P5).
-export function pgm(mask: Uint8Array, w: number, h: number): string {
-  const rows: string[] = [`P5\n${w} ${h}\n127\n`];
+/// A black and white picture of a mask, as XPM text.
+export function maskXpm(mask: Uint8Array, w: number, h: number): string {
+  return xpmOf(mask, w, h, [
+    [0, 0, 0],
+    [255, 255, 255],
+  ]);
+}
+
+const XPM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-";
+
+function xpmOf(px: Uint8Array, w: number, h: number, palette: RGB[]): string {
+  const keys = palette.map((_, i) => XPM[i >> 6] + XPM[i & 63]);
+  const rows: string[] = [`/* XPM */\nstatic char *guide[] = {\n"${w} ${h} ${palette.length} 2"`];
+  palette.forEach((c, i) => rows.push(`"${keys[i]} c #${c.map((v) => v.toString(16).padStart(2, "0")).join("")}"`));
   for (let y = 0; y < h; y++) {
     let row = "";
-    for (let i = y * w, e = i + w; i < e; i++) row += mask[i] ? "\x7f" : "\x00";
-    rows.push(row);
+    for (let i = y * w, e = i + w; i < e; i++) row += keys[px[i]];
+    rows.push(`"${row}"`);
   }
-  return rows.join("");
+  return `${rows.join(",\n")}\n};\n`;
 }
 
 /// The mask grown by `r` pixels each way.

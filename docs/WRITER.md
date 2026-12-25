@@ -338,9 +338,11 @@ expected, and judged against it.
   (`guide/<run>:pose:<ledger>`), the fix desk with a body-part ticket.
 - **Tickets.** A whole-pane ticket with a set finding carries `mock`. A pane
   whose only findings are body parts (at most 4, each with a small box) gets a
-  `limb` ticket: the plugin writes `guides/<ticket>-guide.ppm`, `-put.pgm`,
-  `-area.pgm` and, for a thing moved within reach, `-moved.pgm` (PNM with 7-bit
-  samples: a plugin can write only UTF-8 text). One command builds the plate
+  `limb` ticket: the plugin writes `guides/<ticket>-guide.xpm`, `-put.xpm`,
+  `-area.xpm` and, for a thing moved within reach, `-moved.xpm` (XPM: a plugin
+  can write only text, and the host call takes at most 4 MiB of JSON; the PNM
+  files used before 1.13.2 broke that limit on dark panes, where each dark
+  sample is a six-byte escape). One command builds the plate
   (the enlarged crop with the mannequin over the wrong part), the desk paints
   one image from it, and `sbr_fix_proposed({ generated })` answers the command
   that puts it back with a soft edge. All other pixels stay the pane's.
@@ -350,7 +352,7 @@ expected, and judged against it.
   old layout: it is painted OVER the set plan. The desk poses every character in
   the shot with `sbr_pose`; the plugin puts them into the block picture as
   mannequins, at the size and depth the plan gives them (so a rail passes in
-  front of them), and writes it without labels (`guides/<ticket>-base.ppm`,
+  front of them), and writes it without labels (`guides/<ticket>-base.xpm`,
   openings as dark surfaces). A character left out, posed away from its place or
   with a limb that is too long is refused. The arbiter compares with that same
   picture. Measured on the live run: set objects 0.5 to 2.5% of the frame off,

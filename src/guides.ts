@@ -21,7 +21,7 @@ import { writeFile } from "./host";
 import { figureIn, limbShares, JOINTS, type HandPose, type Joint, PARTS, type Part, type Pose, type PoseGuide, REACH, type Drawn, drawPose } from "./mannequin";
 import { noteLooked } from "./arbiter";
 import { LOCK_MS, runLocked } from "./lock";
-import { GUIDE_W, pgm } from "./raster";
+import { GUIDE_W, maskXpm } from "./raster";
 import { getLedgerEntry } from "./records";
 import { workDir } from "./runs";
 import { callerOf } from "./sessionTools";
@@ -252,7 +252,7 @@ export function toolPose(args: any, context: any): unknown {
     };
     if (b.problems.length) return { ...answer, next: "Correct what `problems` names and call sbr_pose again; make no image yet." };
     const file = `${workDir(run.id)}/guides/${ticket.id}-base`;
-    writeFile(`${file}.ppm`, blockOut(run, ticket.pane, { ...guide, absent }, true).mock.canvas.ppm());
+    writeFile(`${file}.xpm`, blockOut(run, ticket.pane, { ...guide, absent }, true).mock.canvas.xpm());
     ticket.pose = guide;
     ticket.absent = absent;
     putRound(own);
@@ -270,10 +270,10 @@ export function toolPose(args: any, context: any): unknown {
   clearSessionIdle(sid);
   if (d.problems.length) return { ticket_id: ticket.id, ready: false, ...poseAnswer(d, ticket), next: "The pose cannot be drawn like this. Correct what `problems` names and call sbr_pose again; make no image yet." };
   const files = guideFiles(run.id, ticket.id);
-  writeFile(files.guide, d.canvas.ppm());
-  writeFile(files.put, pgm(d.put, d.canvas.w, d.canvas.h));
-  writeFile(files.area, pgm(d.area, d.canvas.w, d.canvas.h));
-  if (d.moved) writeFile(files.moved, pgm(d.moved, d.canvas.w, d.canvas.h));
+  writeFile(files.guide, d.canvas.xpm());
+  writeFile(files.put, maskXpm(d.put, d.canvas.w, d.canvas.h));
+  writeFile(files.area, maskXpm(d.area, d.canvas.w, d.canvas.h));
+  if (d.moved) writeFile(files.moved, maskXpm(d.moved, d.canvas.w, d.canvas.h));
   ticket.pose = guide;
   putRound(own);
   const [plate, ...others] = plateCommands(run, ticket, d);
@@ -329,7 +329,7 @@ const PLATE_W = 1600;
 
 function guideFiles(runId: string, ticketId: string): Record<"guide" | "put" | "area" | "moved" | "plate", string> {
   const at = `${workDir(runId)}/guides/${ticketId}`;
-  return { guide: `${at}-guide.ppm`, put: `${at}-put.pgm`, area: `${at}-area.pgm`, moved: `${at}-moved.pgm`, plate: `${at}-plate.png` };
+  return { guide: `${at}-guide.xpm`, put: `${at}-put.xpm`, area: `${at}-area.xpm`, moved: `${at}-moved.xpm`, plate: `${at}-plate.png` };
 }
 
 const ORDER = ["magick", "convert", "ffmpeg"] as const;
@@ -415,8 +415,8 @@ export function blockOut(run: Run, pane: number, g: PoseGuide & { absent?: strin
 }
 
 function baseCommands(run: Run, t: FixTicket, file: string): string[] {
-  const im = (bin: string) => `${bin} ${file}.ppm -filter point -resize ${t.width}x${t.height}! ${file}.png`;
-  return pick(run, { magick: im("magick"), convert: im("convert"), ffmpeg: `ffmpeg -y -loglevel error -i ${file}.ppm -vf scale=${t.width}:${t.height}:flags=neighbor -frames:v 1 ${file}.png` });
+  const im = (bin: string) => `${bin} ${file}.xpm -filter point -resize ${t.width}x${t.height}! ${file}.png`;
+  return pick(run, { magick: im("magick"), convert: im("convert"), ffmpeg: `ffmpeg -y -loglevel error -i ${file}.xpm -vf scale=${t.width}:${t.height}:flags=neighbor,format=rgb24 -frames:v 1 ${file}.png` });
 }
 
 /// How long each limb of each character is in this frame, by the plan.
@@ -473,7 +473,7 @@ export function limbCommands(run: Run, t: FixTicket, edit: string, out: string):
   const im = (bin: string) => `${bin} ${t.orig_path} ${sheet(`${edit} -resize ${w}x${h}!`)} ${sheet(`${f.area} -resize ${w}x${h}! -blur 0x${soft}`)} -composite -quality 92 ${out}`;
   const ff =
     `ffmpeg -y -loglevel error -i ${t.orig_path} -i ${edit} -i ${f.area} -filter_complex ` +
-    `"[0:v]format=gbrp,split[o][p];[p]crop=${w}:${h}:${x}:${y}[c];[1:v]scale=${w}:${h}:flags=lanczos,format=gbrp[e];[2:v]scale=${w}:${h},gblur=sigma=${soft},format=gbrp[m];` +
+    `"[0:v]format=gbrp,split[o][p];[p]crop=${w}:${h}:${x}:${y}[c];[1:v]scale=${w}:${h}:flags=lanczos,format=gbrp[e];[2:v]format=gbrp,scale=${w}:${h},gblur=sigma=${soft}[m];` +
     `[c][e][m]maskedmerge[r];[o][r]overlay=${x}:${y}:format=gbrp" -frames:v 1 -q:v 2 ${out}`;
   return pick(run, { magick: im("magick"), convert: im("convert"), ffmpeg: ff });
 }

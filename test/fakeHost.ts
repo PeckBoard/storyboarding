@@ -136,6 +136,9 @@ export function runHost(
         return { content, truncated: false, size: Buffer.byteLength(content, "utf8") };
       },
       peckboard_write_file: ({ path, content }: any) => {
+        // Core refuses more than this in one host call, counted as JSON.
+        const size = Buffer.byteLength(JSON.stringify({ path, content }), "utf8");
+        if (size > 4 * 1024 * 1024) throw new Error(`denied: input of ${size} bytes exceeds the 4194304-byte host-call limit`);
         texts[path] = content;
         return { ok: true };
       },

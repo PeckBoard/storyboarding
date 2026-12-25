@@ -2,12 +2,15 @@
 // docs/WRITER.md): the two pictures, the body-part ticket and what the arbiter
 // has to answer, the trial, and the words route.
 
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks } from "../src/autopilot";
 import { getRound } from "../src/fixdesk";
 import { type PoseGuide, REACH, drawPose, figureIn } from "../src/mannequin";
-import { Canvas, grow, pgm } from "../src/raster";
+import { Canvas, grow, maskXpm } from "../src/raster";
 import { getLedgerEntry, ledgerLite } from "../src/records";
 import { decideWords, wordCases } from "../src/rounds";
 import { drawSetMock, mockLabel, standingHeight } from "../src/setMock";
@@ -53,20 +56,20 @@ function galley(runId = "rn-1"): EnvModel {
 }
 
 describe("the picture buffer", () => {
-  it("writes a PNG any reader opens, and PNM files that are plain text", () => {
+  it("writes a PNG any reader opens, and XPM files that stay small whatever the colours", () => {
     const c = new Canvas(300, 20, [10, 20, 30]);
     c.rect(5, 5, 280, 9, c.colour([200, 100, 50]));
     for (let x = 0; x < 300; x++) c.px[15 * 300 + x] = c.colour([x % 7, x % 3, 0]);
     const p = decode(c.png());
     expect([p.w, p.h]).toEqual([300, 20]);
     expect([p.at(0, 0), p.at(5, 5), p.at(279, 8), p.at(280, 8), p.at(13, 15)]).toEqual([[10, 20, 30], [200, 100, 50], [200, 100, 50], [10, 20, 30], [6, 1, 0]]);
-    const text = c.ppm();
-    expect(text.startsWith("P6\n300 20\n127\n")).toBe(true);
-    // One byte a sample, also as UTF-8: that is how the file is written.
-    expect(Buffer.byteLength(text, "utf8")).toBe(14 + 300 * 20 * 3);
+    expect(c.xpm()).toMatch(/^\/\* XPM \*\/\nstatic char \*guide\[\] = \{\n"300 20 \d+ 2",\n"AA c #0a141e",\n/);
+    // The tallest and darkest picture there is, as the host call counts it:
+    // the live run's S9-37 took 4.9 MB of the 4 MiB as a PNM file.
+    expect(Buffer.byteLength(JSON.stringify(new Canvas(800, 1400, [0, 0, 0]).xpm()), "utf8")).toBeLessThan(2.4e6);
     const m = new Uint8Array(100);
     m[55] = 1;
-    expect(Buffer.byteLength(pgm(m, 10, 10), "utf8")).toBe(13 + 100);
+    expect(maskXpm(m, 10, 10).split("\n")[10]).toBe('"AAAAAAAAAAABAAAAAAAA",');
     expect([...grow(m, 10, 10, 1)].reduce((a, b) => a + b, 0)).toBe(9);
   });
 });
@@ -265,7 +268,7 @@ describe("a round of guided fixes", () => {
     expect(posed).toMatchObject({ ready: true, problems: [], plate: `.storyboards/${s.runId}/guides/${t.id}-plate.png` });
     expect(posed.next).toContain("maskedmerge");
     decode(posed._image_base64);
-    expect(s.host.texts[`.storyboards/${s.runId}/guides/${t.id}-guide.ppm`]).toMatch(/^P6\n/);
+    expect(s.host.texts[`.storyboards/${s.runId}/guides/${t.id}-guide.xpm`]).toMatch(/^\/\* XPM/);
     expect(err("sbr_fix_proposed", { ticket_id: t.id, generated: "../x.png" }, sid)).toContain("folder-relative");
     const back = ok("sbr_fix_proposed", { ticket_id: t.id, generated: ".peckboard/generated-images/a.png" }, sid);
     expect(back.command).toContain("-i .peckboard/generated-images/a.png");
@@ -290,7 +293,7 @@ describe("a round of guided fixes", () => {
     // Their size is the plan's: nobody has to guess it.
     expect(base).toMatchObject({ ready: true, heights: { ALEX: expect.closeTo(0.93, 1) }, base: `.storyboards/${s.runId}/guides/${block}-base.png` });
     expect(base.left_to_right.filter((o: any) => o.id === "ALEX")).toHaveLength(1);
-    expect(s.host.texts[`.storyboards/${s.runId}/guides/${block}-base.ppm`]).toMatch(/^P6\n800 450\n/);
+    expect(s.host.texts[`.storyboards/${s.runId}/guides/${block}-base.xpm`]).toContain('"800 450 ');
     const mock = ok("sbr_set_mock", { pane: 3 }, sid);
     expect(mock.left_to_right.map((o: any) => o.id)).toContain("OVEN");
     handIn(s);
@@ -333,6 +336,68 @@ describe("a round of guided fixes", () => {
     // Two images a pane and no more; what is left stays open.
     expect(getRound(s.runId, s.reviewId)!.tickets).toHaveLength(9);
     expect(ledgerLite(s.runId).filter((e) => e.status === "open").map((e) => e.message)).toEqual(["Thumb on the wrong side"]);
+  });
+
+  it("takes a pane with nobody in the shot, however dark its set is", () => {
+    const s = closed();
+    resume(s, { more_rounds: 2, trial_panes: [3] });
+    timer();
+    arbitrate(s, () => ({ decision: "drawing", must_change: "- Oven right." }));
+    const { sid, t } = desk(s);
+    expect(ok("sbr_pose", { ticket_id: t.id, figures: [], absent: ["ALEX"] }, sid)).toMatchObject({ ready: true, problems: [] });
+    // What was painted before the pose was on record can still be handed in.
+    const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
+    s.host.files[path] = png(100, 80, "painted before");
+    ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
+    expect(getRound(s.runId, s.reviewId)!.tickets.find((x) => x.id === t.id)!.status).toBe("proposed");
+  });
+
+  it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("writes files and commands that ffmpeg turns into the right pixels", () => {
+    const s = closed();
+    resume(s, { more_rounds: 2 });
+    timer();
+    arbitrate(s, () => ({ decision: "drawing", must_change: "- Oven right." }));
+    const dir = mkdtempSync(join(process.cwd(), "tmp-ffmpeg-"));
+    const rgb = (file: string) => execFileSync("ffmpeg", ["-loglevel", "error", "-i", file, "-vf", "format=rgb24", "-f", "rawvideo", "-"], { cwd: dir, maxBuffer: 1e8 });
+    const sh = (command: string) => execFileSync("sh", ["-c", command], { cwd: dir, stdio: "pipe" });
+    try {
+      const work = `.storyboards/${s.runId}`;
+      mkdirSync(join(dir, work, "guides"), { recursive: true });
+      mkdirSync(join(dir, work, "fixes"), { recursive: true });
+      const save = () => Object.entries(s.host.texts).forEach(([p, text]) => p.endsWith(".xpm") && writeFileSync(join(dir, p), text));
+      const { sid, t } = desk(s);
+      const posed = ok("sbr_pose", { ticket_id: t.id, ...HAND_POSE }, sid);
+      save();
+      mkdirSync(join(dir, t.orig_path, ".."), { recursive: true });
+      sh(`ffmpeg -loglevel error -f lavfi -i color=c=0x204060:s=${t.width}x${t.height} -frames:v 1 ${t.orig_path}`);
+      sh(posed.next.match(/`(ffmpeg [^`]*)`/)[1]);
+      const plate = rgb(posed.plate);
+      expect(new Set(Array.from({ length: plate.length / 3 }, (_, i) => plate.subarray(i * 3, i * 3 + 3).toString("hex"))).size).toBeGreaterThan(3);
+      // A white painting put back through the area: white there, the pane's own
+      // pixels everywhere else.
+      sh("ffmpeg -loglevel error -f lavfi -i color=c=white:s=1600x1280 -frames:v 1 painted.png");
+      const back = ok("sbr_fix_proposed", { ticket_id: t.id, generated: "painted.png" }, sid);
+      sh(back.command);
+      const out = rgb(back.command.split(" ").pop());
+      let lit = 0;
+      let same = 0;
+      for (let i = 0; i < out.length; i += 3) {
+        if (out[i] > 240 && out[i + 1] > 240 && out[i + 2] > 240) lit++;
+        else if (Math.abs(out[i] - 0x20) < 8 && Math.abs(out[i + 1] - 0x40) < 8 && Math.abs(out[i + 2] - 0x60) < 8) same++;
+      }
+      expect(lit).toBeGreaterThan(20);
+      expect(same).toBeGreaterThan((out.length / 3) * 0.4);
+      handIn(s);
+
+      const block = desk(s);
+      const base = ok("sbr_pose", { ticket_id: block.t.id, figures: [STANDS] }, block.sid);
+      save();
+      sh(base.next.match(/`(ffmpeg [^`]*)`/)[1]);
+      expect(readFileSync(join(dir, base.base)).readUInt32BE(16)).toBe(block.t.width);
+      expect(rgb(base.base).length).toBe(block.t.width * block.t.height * 3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("a trial works a few panes, waits for the owner, and the full round follows", () => {
