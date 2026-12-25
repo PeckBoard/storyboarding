@@ -168,6 +168,7 @@ export function arbitrate(s: Auto, rule: (c: any) => Record<string, unknown>, ma
     }
     look(n.case, sid);
     const said = rule(n.case);
+    if (n.case.kind === "plan" && said.decision === "drawing" && !said.must_change) said.must_change = "- The hatch is left of Mara.\n- One raised rail, in front of her.";
     const checks = said.decision === "accept" && n.case.fix_image?.checks ? { checks: Object.fromEntries(n.case.fix_image.checks.map((q: any) => [q.key, { ok: true, saw: "as the expected picture has it" }])) } : {};
     ok("sbr_arbiter_decide", { case_id: n.case.case_id, evidence: n.case.evidence, reason: "The pane shows it plainly, against the sheet.", ...checks, ...said }, sid);
     done.push(n.case.kind);

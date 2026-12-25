@@ -241,7 +241,9 @@ export function planCases(run: Run): { pane: number; ledger_ids: string[] }[] {
   if (doc.planned) return [];
   const byPane = new Map<number, string[]>();
   for (const e of openEntries(ledgerLite(run.id))) {
-    if (inTrial(run, e.pane) && isGeo(e) && !doc.rows[String(e.pane)]) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
+    // "The drawing" without its points was said before 1.13.1: asked again.
+    const said = doc.rows[String(e.pane)];
+    if (inTrial(run, e.pane) && (isGeo(e) || (SET_ROLES.includes(e.role) && !!paneCamera(run, e.pane))) && !(said && (said.decision === "plan" || said.must_change))) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
   }
   return [...byPane].sort((a, b) => a[0] - b[0]).map(([pane, ledger_ids]) => ({ pane, ledger_ids }));
 }
@@ -376,7 +378,7 @@ const SMALL_BOX = 0.12;
 /// Every open entry of the run as one ticket per pane.
 export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
   const severities = fixSeveritiesOf(run);
-  const sides = sidesOf(run.id, review.id).rows;
+  const sides = carrySides(run, review).rows;
   const panes = getPanes(run.id, run.sb_rev);
   const notes: string[] = [];
   const plan: string[] = [];
@@ -405,6 +407,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     all.sort((a, b) => Number(b.last_review === review.id) - Number(a.last_review === review.id) || RANK[a.severity] - RANK[b.severity]);
     const mine = all.slice(0, TICKET_ASKS);
     later.push(...all.slice(TICKET_ASKS).map((e) => e.id));
+    const points = sides[String(index)]?.decision === "drawing" ? sides[String(index)].must_change : "";
     const asks = mine.map((e): FixAsk => {
       const f = found.get(e.id);
       const ruling = e.ruling ? getLedgerEntry(run.id, e.id)?.ruling?.text : null;
@@ -433,6 +436,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       ...(whole ? { whole: true } : {}),
       ...(whole && others.some((e) => isGeo(e) || SET_ROLES.includes(e.role)) && paneCamera(run, index) ? { mock: true } : {}),
       ...(run.extension ? { ext: run.extension.at } : {}),
+      ...(whole && points ? { points } : {}),
       ...(whole || others.length ? {} : { kind: "limb" as const }),
       ...(rest.length ? { rest } : {}),
       status: "queued",

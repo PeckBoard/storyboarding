@@ -142,6 +142,8 @@ export interface FixTicket {
   kind?: "limb";
   pose?: PoseGuide;
   absent?: string[];
+  /// What the image has to get right, by the arbiter (rounds.ts `decideSide`).
+  points?: string;
   mock?: boolean;
   /// The extra rounds (`extension.at`) it was made in: images are counted per pane.
   ext?: string;
@@ -542,6 +544,30 @@ export function fixDeskPrompt(run: Run): string {
   ].join("\n");
 }
 
+/// Findings a block picture answers by itself: where things are, and the camera.
+const LAYOUT_ROLES: readonly string[] = ["geospatial", "framing", "shot_grammar", "environment", "inventory"];
+/// Other findings told in full on a block ticket.
+const BLOCK_ASKS = 6;
+
+/// A pane may hold dozens of findings that say one thing in many words, some
+/// against the set plan: an image made from all of them follows none. With the
+/// arbiter's points those are what counts; the ids are listed for the record.
+function blockAsks(t: FixTicket): string[] {
+  const line = (a: FixAsk) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`;
+  if (!t.points) {
+    return ["WHOLE PANE: a new image in which ALL of these are right. Several may be the same problem in other words; where two contradict, follow the set plan and the shot row:", ...t.asks.map(line)];
+  }
+  const rest = t.asks.filter((a) => !LAYOUT_ROLES.includes(a.role));
+  const told = rest.slice(0, BLOCK_ASKS);
+  const others = t.asks.filter((a) => !told.includes(a)).map((a) => a.ledger_id);
+  return [
+    "WHOLE PANE: a new image. What it has to get right, decided on all the findings, the shot row and the set plan (nothing else about the layout counts):",
+    t.points,
+    ...(told.length ? ["Besides the layout:", ...told.map(line)] : []),
+    ...(others.length ? [`Settled by the points above: ${others.join(", ")}. Do not look them up.`] : []),
+  ];
+}
+
 function mockLines(t: FixTicket): string[] {
   if (!t.mock) return [];
   return [
@@ -559,8 +585,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
     if (isBlockTicket(t)) {
       return [
         `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
-        "WHOLE PANE: a new image in which ALL of these are right. Several may be the same problem in other words; where two contradict, follow the set plan and the shot row:",
-        ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
+        ...blockAsks(t),
         ...paneFacts(run, t.label),
         ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
         "",
@@ -1221,6 +1246,7 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
     ...(again ? { again: clip(again, LIMITS.note) } : {}),
     ...(again && t.pose && !limb ? { pose: t.pose, ...(t.absent ? { absent: t.absent } : {}) } : {}),
     ...(t.ext ? { ext: t.ext } : {}),
+    ...(t.points && !limb ? { points: t.points } : {}),
     status: "queued",
     proposal: null,
     conflicts: [],

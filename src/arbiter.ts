@@ -275,12 +275,16 @@ export function arbiterPrompt(run: Run): string {
     "  fix_image: \"accept\" when it is better than the pane now and breaks nothing, naming in keep every ask",
     "    it does NOT fix (those stay open for the next fix), or \"reject\" saying what is off: it is painted once more;",
     "    BETTER IS NOT FIXED: an ask that is only closer goes in keep. When the case has `expected`, look at that",
-    "    picture too and answer every one of its `checks` with { ok, saw }: ok false means reject;",
+    "    picture too and answer every one of its `checks` with { ok, saw }: ok false means reject. A reject may not ask for",
+    "    anything the expected picture contradicts: the image is made from it. When the figure in it is posed wrong, start",
+    "    the reason with POSE: and say how it must be posed;",
     "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
     "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
     "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
     "    drawing first: it is what the plan's camera sees, and a redraw is made to match it. \"plan\" with must_change:",
-    "    what the set plan must say instead, with numbers (sbr_set_mock tries a camera or position out).",
+    "    what the set plan must say instead, with numbers (sbr_set_mock tries a camera or position out). \"drawing\" with",
+    "    must_change: at most five short points the new image has to get right. The artist gets them INSTEAD of the",
+    "    findings, so what the findings want against the plan must be settled by you, one way or the other;",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
     `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
     `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,
@@ -543,10 +547,16 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
       "A sound, a line, a cue or a note that a picture cannot show is words.";
   }
   if (c.kind === "plan") {
+    base.open_on_pane = ledgerLite(run.id)
+      .filter((e) => e.pane === Number(c.ref) && e.status === "open" && !c.ledger_ids.slice(0, 12).includes(e.id))
+      .slice(0, 30)
+      .map((e) => `${e.id} · ${roleName(e.role)}: ${e.message.slice(0, 160)}`);
     if (paneCamera(run, Number(c.ref))) base.expected = `sbr_set_mock({ pane: ${c.ref} })`;
     base.question =
       `These findings measure pane ${c.ref} (${panes[Number(c.ref)]?.label ?? ""}) against the set plan (environment.facts: camera, positions). ` +
-      "Which one is wrong? Judge by the manuscript, the shot row and the panes around it, not by which is easier to change.";
+      "Which one is wrong? Judge by the manuscript, the shot row and the panes around it, not by which is easier to change. " +
+      "Do the findings want something the plan does not have (a rail that ends earlier, another camera)? Then settle that here: when they are right the PLAN is wrong. " +
+      "When it is the drawing, must_change is the artist's whole brief on the layout: at most five short points, no finding ids, nothing the set plan contradicts, nothing said twice.";
   }
   if (c.kind === "thread") {
     const t = getThread(run.id, c.ref) as Thread;
@@ -592,7 +602,7 @@ const HOW: Record<CaseRef["kind"], string> = {
   thread: 'decision "choose" (with proposal_id) | "no-change"',
   conflict: 'decision "choose" (with keep: the ledger ids to do)',
   fix_image: 'decision "accept" (with keep: the asks it does NOT fix, if any; with checks when the case has them) | "reject", after looking at every image it names',
-  plan: 'decision "drawing" (it must be redrawn to match the set plan) | "plan" (the drawing tells the story right; with must_change: what the set plan must say instead)',
+  plan: 'decision "drawing" (it must be redrawn to match the set plan; with must_change: at most five short points for the artist) | "plan" (the drawing tells the story right; with must_change: what the set plan must say instead)',
 };
 
 export function toolArbiterNext(args: any, context: any): unknown {
@@ -762,6 +772,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     if (paneCamera(run, pane) && !looked.includes(`mock:${pane}`)) throw new Error(`LOOK at what the plan's camera sees first (sbr_set_mock({ pane: ${pane} })): you say which of the two is wrong`);
     const must = optString(a, "must_change", LIMITS.fix);
     if (decision === "plan" && !must) throw new Error("must_change is required with \"plan\": exactly what the set plan must say instead (camera, position, wall or item, with numbers)");
+    if (decision === "drawing" && !must) throw new Error("must_change is required with \"drawing\": at most five short points the new image has to get right, none against the set plan. The artist is given these instead of the findings");
     return decideSide(run, pane, c.ledger_ids, decision as "drawing" | "plan", must ?? "", sid);
   }
   if (c.kind === "words") {
@@ -884,7 +895,7 @@ export const ARBITER_TOOL_SCHEMAS = [
         decision: { type: "string", enum: [...ARBITER_DECISIONS], description: "The decision, of those its kind takes." },
         reason: { type: "string", description: `What the evidence shows that settles it (${ARBITER_LIMITS.reason} to ${LIMITS.note} characters).` },
         evidence: { type: "string", description: "The case's evidence id, exactly as given." },
-        must_change: { type: "string", description: `With open or plan: what exactly has to change (max ${LIMITS.fix} characters).` },
+        must_change: { type: "string", description: `With open, plan or drawing: what exactly has to change (max ${LIMITS.fix} characters).` },
         proposal_id: { type: "string", description: "With choose on a thread: the proposal (P1, …)." },
         keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open." },
         checks: CHECKS,

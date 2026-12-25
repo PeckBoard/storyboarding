@@ -243,6 +243,15 @@ describe("a round of guided fixes", () => {
     const s = closed();
     resume(s, { more_rounds: 2 });
     timer();
+    // The layout first: plan or drawing, and what the new one must get right.
+    const judge = arb(s);
+    const q = ok("sbr_arbiter_next", {}, judge).case;
+    expect(q).toMatchObject({ kind: "plan", case_id: "plan:3", open_on_pane: [expect.stringContaining("Six fingers")] });
+    ok("sbr_pane_image", { pane: 3 }, judge);
+    ok("sbr_set_mock", { pane: 3 }, judge);
+    expect(err("sbr_arbiter_decide", { case_id: q.case_id, evidence: q.evidence, decision: "drawing", reason: "The plan matches the manuscript here." }, judge)).toContain("at most five short points");
+    const points = "- Oven right of Alex, in front of the counter.\n- One table behind her.";
+    arbitrate(s, () => ({ decision: "drawing", must_change: points }));
     const { round, sid, t } = desk(s);
     const live = round.tickets.filter((x) => x.status !== "rejected");
     expect(live.map((x) => [x.pane, x.kind ?? (x.whole ? "whole" : "area"), !!x.mock, x.asks.length, x.rest?.length ?? 0])).toEqual([[1, "limb", false, 1, 0], [3, "whole", true, 2, 0], [5, "area", false, 1, 1]]);
@@ -264,7 +273,12 @@ describe("a round of guided fixes", () => {
 
     // Pane 3 is painted over the set plan, with Alex posed in it.
     const first = handIn(s);
-    expect(s.host.sent[s.host.sent.length - 1].text).toContain("PAINT OVER THE SET PLAN");
+    const told = s.host.sent[s.host.sent.length - 1].text;
+    expect(told).toContain("PAINT OVER THE SET PLAN");
+    expect(told).toContain(points);
+    expect(told).toContain("Six fingers");
+    expect(told).not.toContain("Oven is on the wrong side");
+    expect(told).toContain(`Settled by the points above: ${byMsg(s, "Oven is on").id}`);
     expect(s.host.sent[s.host.sent.length - 1].text).toContain("sbr_set_mock({ pane: 3 })");
     expect(s.host.sent[s.host.sent.length - 1].text).toMatch(/ALEX is 0\.9\d of the frame's HEIGHT tall here.*shoulder to elbow 0\.1[56]/);
     const block = desk(s).t.id;
@@ -339,6 +353,7 @@ describe("a round of guided fixes", () => {
 
     resume(s, { more_rounds: 2 });
     timer();
+    arbitrate(s, () => ({ decision: "drawing" }));
     const round = getRound(s.runId, s.reviewId)!;
     expect(round.status).toBe("working");
     expect(round.tickets.filter((t) => t.status === "queued" || t.status === "briefed").map((t) => t.pane)).toEqual([3, 5]);

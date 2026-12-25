@@ -355,6 +355,15 @@ expected, and judged against it.
   with a limb that is too long is refused. The arbiter compares with that same
   picture. Measured on the live run: set objects 0.5 to 2.5% of the frame off,
   against 4 to 11% for edits of the old drawing.
+- **Few points, not many findings** (1.13.1): a pane can hold two dozen findings
+  that say one thing in many words, some of them against the set plan. The
+  `plan` case therefore also covers set findings on a pane with a camera, and a
+  `drawing` answer needs `must_change`: at most five short points that agree
+  with the plan. The ticket (`points`) gives the artist those, the findings that
+  are not about the layout (at most six), and only the ids of the rest. A
+  finding that wants something the plan does not have makes the plan wrong, or
+  is dropped, before anything is drawn. A reject may not ask for what the
+  expected picture contradicts.
 - **At most two images a pane and round** (`followUp`, `PANE_IMAGES`): a body
   part an accepted image left wrong (`keep`) or that waited for it (`rest`), or
   a rejected image once more, told what was wrong with it.

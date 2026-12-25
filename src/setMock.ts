@@ -47,7 +47,7 @@ const SEE_THROUGH = /transparent|see-through|glass|shimmer|open cent(re|er)|forc
 /// A rail is modelled as long as it runs and as high as it is mounted; drawn
 /// as that block it would be a wall hiding whoever holds it.
 const RAIL = /\b(hand)?rails?\b|\bhandholds?\b|\bgrab ?bars?\b|\brailings?\b/i;
-const BAR = 0.07;
+const BAR = 0.045;
 const OVERHEAD = /\bceiling\b|\boverhead\b/i;
 const FLOATING = /\bfloating\b|\bhovering\b/i;
 
