@@ -93,6 +93,22 @@ function atPane<T>(byPane: Record<string, T> | null | undefined, pane: number): 
   return best < 0 ? null : byPane![String(best)];
 }
 
+/// What carries a character: the height given, else the top of the solid item
+/// they are placed on, else the floor.
+export function restingOf(env: EnvModel, pane: number, p: EnvPosition): { z: number; on: string | null; long: { deg: number; x: number; y: number } | null } {
+  let best: { z: number; on: string; long: { deg: number; x: number; y: number } } | null = null;
+  for (const it of env.items) {
+    if (!(it.h >= 0.15 && it.h <= 1.6) || [SEE_THROUGH, RAIL, OVERHEAD, FLOATING].some((r) => r.test(it.name)) || RAIL.test(it.id) || /\bz\s*=?\s*\d/i.test(it.name)) continue;
+    const at = atPane(it.positionsByPane, pane) ?? it;
+    const r = (-it.rotationDeg * Math.PI) / 180;
+    const dx = p.x - at.x;
+    const dy = p.y - at.y;
+    if (Math.abs(dx * Math.cos(r) - dy * Math.sin(r)) > it.w / 2 || Math.abs(dx * Math.sin(r) + dy * Math.cos(r)) > it.d / 2) continue;
+    if (!best || it.h > best.z) best = { z: it.h, on: it.id, long: { deg: it.rotationDeg + (it.d > it.w ? 90 : 0), x: at.x, y: at.y } };
+  }
+  return { z: p.z ?? best?.z ?? 0, on: best && (p.z === undefined || Math.abs(p.z - best.z) < 0.15) ? best.on : null, long: best?.long ?? null };
+}
+
 function shapesOf(env: EnvModel, pane: number, cam: EnvCamera, positions: Record<string, EnvPosition>, notes: string[]): Shape[] {
   const out: Shape[] = [];
   for (const w of env.walls) out.push({ name: "", id: w.id, kind: "wall", colour: WALL, corners: slab(w.x1, w.y1, w.x2, w.y2, 0.08, 0, w.height || 2.6), outline: false });
@@ -138,10 +154,30 @@ function shapesOf(env: EnvModel, pane: number, cam: EnvCamera, positions: Record
     const H = c.heightM;
     const a = (p.facingDeg * Math.PI) / 180;
     const add = (corners: Vec3[], col: RGB) => out.push({ name: c.name, id: c.id, kind: "character", colour: col, corners, outline: false });
+    const { z, on, long } = restingOf(env, pane, p);
+    if (on) notes.push(`${c.name} is ON ${on} (its top is at ${Math.round(z * 100) / 100} m), never in it`);
+    if (p.posture === "lying") {
+      // Along the thing they lie on, the head toward the way given.
+      const deg = long ? (Math.cos(((long.deg - p.facingDeg) * Math.PI) / 180) >= 0 ? long.deg : long.deg + 180) : p.facingDeg;
+      const ux = Math.cos((deg * Math.PI) / 180);
+      const uy = Math.sin((deg * Math.PI) / 180);
+      const mx = long ? long.x : p.x;
+      const my = long ? long.y : p.y;
+      add(block(mx - ux * H * 0.075, my - uy * H * 0.075, H * 0.845, 0.42, z, z + 0.24, deg), colour);
+      add(block(mx + ux * H * 0.43, my + uy * H * 0.43, H * 0.14, 0.17, z + 0.02, z + 0.22, deg), colour);
+      add(block(mx + ux * H * 0.43, my + uy * H * 0.43, 0.06, 0.08, z + 0.22, z + 0.28, deg), FACE);
+      continue;
+    }
+    // Sitting: the seat at z, the thighs forward and the shins down.
+    const low = p.posture === "sitting" ? z - H * 0.47 : z;
+    if (p.posture === "sitting") {
+      add(block(p.x + 0.24 * Math.cos(a), p.y + 0.24 * Math.sin(a), 0.44, 0.36, z, z + 0.15, p.facingDeg), colour);
+      add(block(p.x + 0.42 * Math.cos(a), p.y + 0.42 * Math.sin(a), 0.12, 0.32, Math.max(0, z - 0.45), z, p.facingDeg), colour);
+    }
     // Shoulders across the way they face.
-    add(block(p.x, p.y, 0.24, 0.42, 0, H * 0.845, p.facingDeg), colour);
-    add(block(p.x, p.y, 0.2, 0.17, H * 0.86, H, p.facingDeg), colour);
-    add(block(p.x + 0.17 * Math.cos(a), p.y + 0.17 * Math.sin(a), 0.14, 0.06, H * 0.9, H * 0.94, p.facingDeg), FACE);
+    add(block(p.x, p.y, 0.24, 0.42, z, low + H * 0.845, p.facingDeg), colour);
+    add(block(p.x, p.y, 0.2, 0.17, low + H * 0.86, low + H, p.facingDeg), colour);
+    add(block(p.x + 0.17 * Math.cos(a), p.y + 0.17 * Math.sin(a), 0.14, 0.06, low + H * 0.9, low + H * 0.94, p.facingDeg), FACE);
   }
   return out;
 }
@@ -192,6 +228,9 @@ export interface MockFigure {
   id: string;
   name: string;
   distance: number;
+  /// The item that carries them, and how high its top is.
+  on?: string;
+  top?: number;
   paint: (canvas: Canvas, owner: number) => void;
 }
 
@@ -207,7 +246,7 @@ export interface MockOptions {
 /// (standing), as the plan has them; null when they are behind it.
 export function standingHeight(camera: EnvCamera, p: EnvPosition, heightM: number): { distance: number; height: number } | null {
   const frame = frameOf(camera);
-  const mid = view(cameraBasis(camera), [p.x, -p.y, heightM / 2]);
+  const mid = view(cameraBasis(camera), [p.x, -p.y, (p.z ?? 0) + (p.posture === "lying" ? 0.12 : heightM / 2)]);
   if (mid[2] < 0.3) return null;
   return { distance: mid[2], height: (heightM * (frame.W / 2 / Math.tan(frame.fov / 2))) / mid[2] };
 }
@@ -247,7 +286,12 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, give
       if (poly.length > 2) canvas.fill(poly.map(toPixel), canvas.colour(open ? SPACE : shade(s.colour, k)), i * 6 + f);
     });
   });
-  figures.forEach((f, j) => f.paint(canvas, (shapes.length + j) * 6));
+  figures.forEach((f, j) => {
+    // A body lies on its bed: seen from above, the bed hides none of it.
+    const bed = f.on && camera.z > (f.top ?? 0) ? shapes.findIndex((s) => s.kind === "item" && s.id === f.on) : -1;
+    if (bed >= 0) for (let i = 0; i < canvas.owner.length; i++) if (canvas.owner[i] >= bed * 6 && canvas.owner[i] < bed * 6 + 6) canvas.near[i] = 0;
+    f.paint(canvas, (shapes.length + j) * 6);
+  });
   // One metre lines on the floor, where nothing stands on them.
   const grid = canvas.colour(GRID);
   for (const r of env.rooms) {

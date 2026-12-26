@@ -654,8 +654,9 @@ export const ENV_TOOL_SCHEMAS = [
         positions: {
           type: "object",
           description:
-            `${PANE_KEYED} Each value is character id → { x, y, facingDeg }: where each character ` +
-            "stands in that pane. The 180° line, the routes and the sightlines are computed from " +
+            `${PANE_KEYED} Each value is character id → { x, y, facingDeg, z, posture }: where each character ` +
+            "is in that pane. posture: standing (default), sitting, lying (facingDeg is then where the HEAD points) or floating; " +
+            "z: height in metres of what carries them, needed when it is not the floor or the item they are placed on. The 180° line, the routes and the sightlines are computed from " +
             "these.",
         },
         cameras: {

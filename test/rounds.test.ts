@@ -250,6 +250,29 @@ describe("more fix rounds", () => {
     expect(unchangedSince({ ...r, settings: { ...r.settings, autonomous: false } }, later)(e)).toBe(false);
   });
 
+  it("a resume leaves the unpainted tickets of an older round alone: a newer review has looked since", () => {
+    const s = closed();
+    reopen(s, 1);
+    timer();
+    arbitrate(s, () => ({ decision: "drawing" }));
+    const old = getRound(s.runId, s.reviewId)!;
+    const waiting = old.tickets.filter((t) => t.status === "queued" || t.status === "briefed").length;
+    expect(waiting).toBeGreaterThan(1);
+    // The live run: 42 tickets of 25 December would have been painted first.
+    const first = getReview(s.runId, s.reviewId)!;
+    putReview({ ...first, id: "rvnewer", kind: "change", label: "Final review", status: "done" });
+    const r = run(s.runId);
+    putRun({ ...r, status: "closed", open_findings: 5, review_ids: [...r.review_ids, "rvnewer"], active_review_id: "rvnewer" });
+    const dry = ok("sbr_resume", { run_id: s.runId, more_rounds: 1 }, USER);
+    expect(dry.would_change.sessions.map((x: any) => x.role)).not.toContain("fix_desk");
+    const before = s.host.sent.length;
+    ok("sbr_resume", { run_id: s.runId, more_rounds: 1, dry_run: false, confirm: dry.confirm }, USER);
+    expect(s.host.sent.slice(before).filter((m) => m.session_id === old.session_id)).toEqual([]);
+    const now = getRound(s.runId, s.reviewId)!;
+    expect(now.status).toBe("done");
+    expect(now.tickets.filter((t) => t.status === "rejected" && t.decided?.note.startsWith("never painted"))).toHaveLength(waiting);
+  });
+
   it("what was said not to be fixed on a drawing is not asked again until that drawing changes", () => {
     const s = closed();
     putRun({ ...run(s.runId), status: "reviewing", env_rev: 1 });

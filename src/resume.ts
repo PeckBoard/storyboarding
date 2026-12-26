@@ -285,6 +285,12 @@ function isFinished(role: RoleState): boolean {
   return role.status === "clear" || role.status === "findings";
 }
 
+/// Is a round older than the newest finished review? That review looked at the
+/// drawings since, and the next round is made from what it found.
+function overtaken(round: FixRound, newest: string | null): boolean {
+  return !!newest && round.review_id !== newest;
+}
+
 function openTickets(round: FixRound): FixTicket[] {
   return round.tickets.filter((t) => t.status === "queued" || t.status === "briefed");
 }
@@ -327,8 +333,9 @@ export function takeStock(run: Run): Stock {
     if (panes.length) artist = { panes, redraw: !!doc?.redraw };
   }
 
+  const newest = [...reviews].reverse().find((r) => r.status === "done")?.id ?? null;
   const fix_desk = listRounds(run.id)
-    .filter((r) => (r.status === "working" || r.status === "stalled") && openTickets(r).length)
+    .filter((r) => (r.status === "working" || r.status === "stalled") && !overtaken(r, newest) && openTickets(r).length)
     .map((r) => ({ review_id: r.review_id, review_label: r.review_label, tickets: openTickets(r).map((t) => t.id) }));
 
   let triage: Stock["triage"] = null;
@@ -729,10 +736,22 @@ function resumeArtist(run: Run, actions: SessionAction[]): void {
 }
 
 function resumeFixDesk(run: Run, actions: SessionAction[]): void {
+  const newest = [...listReviews(run)].reverse().find((r) => r.status === "done")?.id ?? null;
   for (const round of listRounds(run.id)) {
     if (round.status !== "working" && round.status !== "stalled") continue;
     const open = openTickets(round);
     if (!open.length) continue;
+    if (overtaken(round, newest)) {
+      for (const t of open) {
+        t.status = "rejected";
+        t.decided = { by: "the plugin", at: nowIso(), note: "never painted: a newer review has looked at the drawings since" };
+      }
+      round.current = null;
+      round.status = "done";
+      putRound(round);
+      appendActivity(run.id, `${open.length} fix ticket${open.length === 1 ? "" : "s"} of ${round.review_label} never painted; the newest review's findings count instead`, "info");
+      continue;
+    }
     const current = round.tickets.find((t) => t.id === round.current && (t.status === "queued" || t.status === "briefed")) ?? open[0];
     const text = current.status === "briefed" ? fixDeskNudge(run, current) : ticketBrief(run, current);
     if (trySend(round.session_id, `Storyboarding run ${run.id}: ${resumerOf(run)} resumed this run.\n\n${text}`)) {

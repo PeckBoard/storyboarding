@@ -357,6 +357,15 @@ expected, and judged against it.
   with a limb that is too long is refused. The arbiter compares with that same
   picture. Measured on the live run: set objects 0.5 to 2.5% of the frame off,
   against 4 to 11% for edits of the old drawing.
+- **What carries a body** (1.13.5; `restingOf`, `postureIn`): a position may say
+  `posture` (standing, sitting, lying, floating) and `z`, the height of what
+  carries the character. Without `z` they are ON the item they are placed on;
+  without `posture` the shot row of a pane with one character decides. Before,
+  a stand-in stood on the floor through a bed, and the live run's S1-01 was
+  painted that way. The anatomy reviewer names what carries each body, and the
+  arbiter answers the check `rests`.
+- **A resume starts from the newest review** (1.13.5): unpainted tickets of an
+  older fix round are dropped; the next round is made from newer findings.
 - **Tries that learn** (1.13.4; `learned`, fixdesk.ts): one pane of the live run
   had nine images rejected, each for something else, because every image was made
   from nothing and a round knew nothing of the one before. As long as a pane's

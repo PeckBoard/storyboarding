@@ -25,9 +25,9 @@ import { GUIDE_W, maskXpm } from "./raster";
 import { getLedgerEntry } from "./records";
 import { workDir } from "./runs";
 import { callerOf } from "./sessionTools";
-import { type MockFigure, type MockObject, type MockOptions, type SetMock, drawSetMock, standingHeight } from "./setMock";
-import { clearSessionIdle, getDoc, getEnv, getImageMeta, getPanes, nowIso, putDoc, requireRun } from "./store";
-import { type EnvCamera, type EnvPosition, type Run } from "./types";
+import { type MockFigure, type MockObject, type MockOptions, type SetMock, drawSetMock, restingOf, standingHeight } from "./setMock";
+import { clearSessionIdle, getDoc, getEnv, getImageMeta, getPanes, getShotPlan, nowIso, putDoc, requireRun } from "./store";
+import { type EnvCamera, type EnvPosition, POSTURES, type Posture, type Run } from "./types";
 import { argsOf, intArg, isObj, numArg, onlyKeys, optString, paneArg, reqNum, reqString, str } from "./validate";
 
 export const GUIDE = "guide";
@@ -42,6 +42,22 @@ export function paneCamera(run: Run, pane: number): EnvCamera | null {
 
 const CAMERA_FIELDS = ["x", "y", "z", "yawDeg", "pitchDeg", "fovDeg", "aspect"] as const;
 
+/// What the shot row says of the only character in a pane: lying or sitting. The
+/// set plans made before 1.14.0 have no posture, and a standing stand-in in a
+/// bed was painted as somebody sunk into it.
+function rowPosture(run: Run, pane: number, cast: number): Posture | null {
+  if (cast !== 1 || !(Number(run.shot_plan_rev) > 0)) return null;
+  const label = getPanes(run.id, run.sb_rev)[pane]?.label;
+  return postureIn(getShotPlan(run.id, Number(run.shot_plan_rev))?.find((p) => p.id === label)?.action ?? "");
+}
+
+export function postureIn(action: string): Posture | null {
+  const up = /\b(stands?|standing|rises?|rising|gets? up|walks?|climbs?)\b/i.test(action);
+  const sits = /\b(sits?|sitting|seated)\b/i.test(action);
+  if (/\b(lies|lying|laid out|asleep|sleeps?|sleeping|sleeper|supine|prone|unconscious)\b/i.test(action) && !up && !sits) return "lying";
+  return sits && !up ? "sitting" : null;
+}
+
 export function setMockOf(run: Run, pane: number, rev: number, camera?: Partial<EnvCamera>, positions?: Record<string, Partial<EnvPosition>>, opts?: MockOptions): SetMock & { camera: EnvCamera } {
   const env = rev > 0 ? getEnv(run.id, rev) : null;
   if (!env) throw new Error(`run ${run.id} has no environment revision ${rev}`);
@@ -49,6 +65,8 @@ export function setMockOf(run: Run, pane: number, rev: number, camera?: Partial<
   const cam = { ...(own ?? { z: 1.5, pitchDeg: 0, fovDeg: 55, aspect: 1.778 }), ...(camera ?? {}) } as EnvCamera;
   if (![cam.x, cam.y, cam.z, cam.yawDeg].every(Number.isFinite)) throw new Error(`pane ${pane} has no camera in environment r${rev}; give camera: { x, y, z, yawDeg, pitchDeg, fovDeg } to try one`);
   const at: Record<string, EnvPosition> = { ...(env.positions[String(pane)] ?? {}) };
+  const hint = rowPosture(run, pane, Object.keys(at).length);
+  if (hint) for (const id of Object.keys(at)) if (!at[id].posture) at[id] = { ...at[id], posture: hint };
   for (const [id, p] of Object.entries(positions ?? {})) {
     if (!env.characters.some((c) => c.id === id)) throw new Error(`positions.${id} is not a character of the model: ${env.characters.map((c) => c.id).join(", ") || "it has none"}`);
     at[id] = { ...(at[id] ?? { x: 0, y: 0, facingDeg: 0 }), ...p };
@@ -57,7 +75,7 @@ export function setMockOf(run: Run, pane: number, rev: number, camera?: Partial<
 }
 
 const MOCK_NOTE =
-  "Blocks from the set plan as this camera sees them: position, size, order and what hides what. A character is a STANDING stand-in " +
+  "Blocks from the set plan as this camera sees them: position, size, order and what hides what. A character is a simple stand-in, standing unless the plan or the shot row says otherwise, ON the thing they are placed on " +
   "(the yellow block is where they face); their pose, light, texture and small details come from the shot row, not from here. " +
   "Outlines are things one sees through or past; what is inside a block (a suit in a locker) is not shown.";
 
@@ -89,9 +107,13 @@ export function toolSetMock(args: any, context: any): unknown {
     if (!isObj(a.positions)) throw new Error("positions must be an object: character id → { x, y, facingDeg }");
     for (const [id, p] of Object.entries(a.positions)) {
       if (!isObj(p)) throw new Error(`positions.${id} must be an object`);
-      onlyKeys(p, ["x", "y", "facingDeg"], `positions.${id}`);
+      onlyKeys(p, ["x", "y", "facingDeg", "z", "posture"], `positions.${id}`);
       positions[id] = {};
-      for (const f of ["x", "y", "facingDeg"] as const) {
+      if (p.posture !== undefined && p.posture !== null) {
+        if (!(POSTURES as readonly unknown[]).includes(p.posture)) throw new Error(`positions.${id}.posture must be one of ${POSTURES.join(", ")}`);
+        positions[id].posture = p.posture as Posture;
+      }
+      for (const f of ["x", "y", "facingDeg", "z"] as const) {
         const v = numArg(p, f, -10000, 10000, `positions.${id}`);
         if (v !== null) positions[id][f] = v;
       }
@@ -390,7 +412,8 @@ export function blockOut(run: Run, pane: number, g: PoseGuide & { absent?: strin
       continue;
     }
     const at = env.positions[String(pane)]?.[c.id];
-    const plan = at ? standingHeight(cam, at, c.heightM) : null;
+    const rest = at ? restingOf(env, pane, at) : null;
+    const plan = at ? standingHeight(cam, { ...at, z: rest!.z }, c.heightM) : null;
     if (!plan && !(f.height > 0)) {
       problems.push(`${c.id} has no place in front of this pane's camera in the set plan: give their standing height, as a share of the pane's height`);
       continue;
@@ -406,7 +429,7 @@ export function blockOut(run: Run, pane: number, g: PoseGuide & { absent?: strin
     if (stand && (d.to < stand.from - 0.02 || d.from > stand.to + 0.02)) {
       problems.push(`${c.id} is posed at ${d.from.toFixed(2)} to ${d.to.toFixed(2)} of the width, but the set plan has them at ${stand.from} to ${stand.to}: part of the body must be there`);
     }
-    figures.push({ id: c.id, name: c.name, distance, paint: d.paint });
+    figures.push({ id: c.id, name: c.name, distance, paint: d.paint, ...(rest?.on ? { on: rest.on, top: rest.z } : {}) });
   }
   for (const o of plain.objects) {
     if (o.kind === "character" && o.share > 0.01 && !figures.some((f) => f.id === o.id)) problems.push(`${o.id} is in this picture (${o.from} to ${o.to} of the width): pose them in figures, or name them in absent when the shot row leaves them out`);
@@ -543,7 +566,7 @@ export function checksOf(t: FixTicket): Check[] {
     return [{ key: "boxes", ask: "inside the repainted boxes: is every object of the mock on the same side, in the same order, as large as there, and in front of the same things?" }];
   }
   return [
-    ...(t.pose?.figures.length ? [{ key: "figure", ask: "does every character follow the mannequin: same place, same head height and size, limbs the same way, each hand on the same thing, red strip side = red side?" }] : []),
+    ...(t.pose?.figures.length ? [{ key: "figure", ask: "does every character follow the mannequin: same place, same head height and size, limbs the same way, each hand on the same thing, red strip side = red side?" }, { key: "rests", ask: "what carries each body: does it rest ON the bed, seat, floor or rail, with no part of it sunk into or passing through something solid?" }] : []),
     { key: "sides", ask: "is every named object of the mock that the drawing shows on the same side of the frame and in the same left-to-right order?" },
     { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock?" },
     { key: "set", ask: "does the drawing add no large object or opening that the mock does not have?" },
@@ -606,8 +629,8 @@ export const GUIDE_TOOL_SCHEMAS = [
         camera: { type: "object", properties: Object.fromEntries(CAMERA_FIELDS.map((f) => [f, { type: "number" }])), additionalProperties: false, description: "Try this camera; what you leave out keeps the plan's value." },
         positions: {
           type: "object",
-          description: "Try these positions: character id → { x, y, facingDeg }.",
-          additionalProperties: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, facingDeg: { type: "number" } }, additionalProperties: false },
+          description: "Try these positions: character id → { x, y, facingDeg, z, posture }. lying: facingDeg is where the head points; z: height of what carries them, by itself the top of the item they are on.",
+          additionalProperties: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, facingDeg: { type: "number" }, z: { type: "number" }, posture: { type: "string", enum: [...POSTURES] } }, additionalProperties: false },
         },
       },
       required: ["pane"],

@@ -713,6 +713,8 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
   anatomy: [
     "Check hands, joints, posture and suit seals in each pane: finger counts, joint directions,",
     "limb lengths, a seal drawn open that should be closed.",
+    "WHAT CARRIES THE BODY, first of all, in every pane: name what each figure stands, sits or lies ON or holds. A body",
+    "sunk into a bed, a seat, a floor or a wall, or hanging over it with nothing to carry it, is a MAJOR finding.",
     "Report the joints you read per figure and the close-up boxes you want shown on the page.",
     "SHOW how a wrong hand, arm, leg or head should look: after sbr_finding, call sbr_pose({ ledger_id, figures,",
     "cover }) with the joints where they SHOULD be and an outline around the part as it is now. It answers with a",
@@ -742,6 +744,8 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "where somebody stands: it is what the set plan's camera sees, and a fix is drawn to match it. Say in the",
     "message which of the two is wrong. When it is the plan, try the right camera or position out in",
     "sbr_set_mock and give those numbers as the fix; when it is the drawing, name the object and its place.",
+    "Compare every pane with its shot row too: somebody lying ON a slab and drawn IN it is wrong, whatever the mock shows;",
+    "the plan then needs posture (lying, sitting, floating) or z, the height of what carries them.",
   ],
   shot_grammar: [
     "Check the 180° line, the 30° rule, eyelines and the shot-size progression across consecutive",
@@ -774,6 +778,8 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "where somebody stands: it is what the set plan's camera sees, and a fix is drawn to match it. Say in the",
     "message which of the two is wrong. When it is the plan, try the right camera or position out in",
     "sbr_set_mock and give those numbers as the fix; when it is the drawing, name the object and its place.",
+    "Compare every pane with its shot row too: somebody lying ON a slab and drawn IN it is wrong, whatever the mock shows;",
+    "the plan then needs posture (lying, sitting, floating) or z, the height of what carries them.",
   ],
   framing: [
     "Compare the DRAWN pane with the pane camera in the 3D model. Say what the drawing shows (shot",
@@ -783,6 +789,8 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "where somebody stands: it is what the set plan's camera sees, and a fix is drawn to match it. Say in the",
     "message which of the two is wrong. When it is the plan, try the right camera or position out in",
     "sbr_set_mock and give those numbers as the fix; when it is the drawing, name the object and its place.",
+    "Compare every pane with its shot row too: somebody lying ON a slab and drawn IN it is wrong, whatever the mock shows;",
+    "the plan then needs posture (lying, sitting, floating) or z, the height of what carries them.",
     ...SEQUENCE_CHECKLIST,
   ],
   inventory: [

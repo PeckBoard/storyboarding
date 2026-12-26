@@ -25,6 +25,8 @@ import {
   type ShotPane,
   DOOR_KINDS,
   LIMITS,
+  POSTURES,
+  type Posture,
 } from "./types";
 import {
   idList,
@@ -270,9 +272,14 @@ function readRequired(prev: EnvRequired | undefined, e: Record<string, any>, whe
 }
 
 function readPosition(prev: EnvPosition | undefined, v: unknown, where: string): EnvPosition {
-  if (!isObj(v)) throw new Error(`${where} must be an object { x, y, facingDeg }`);
-  onlyKeys(v, ["x", "y", "facingDeg"], where);
+  if (!isObj(v)) throw new Error(`${where} must be an object { x, y, facingDeg, z, posture }`);
+  onlyKeys(v, ["x", "y", "facingDeg", "z", "posture"], where);
+  const z = has(v, "z") ? (v.z === null ? undefined : reqNum(v, "z", 0, 100, where)) : prev?.z;
+  if (has(v, "posture") && v.posture !== null && !(POSTURES as readonly unknown[]).includes(v.posture)) throw new Error(`${where}.posture must be one of ${POSTURES.join(", ")}`);
+  const posture = has(v, "posture") ? ((v.posture ?? undefined) as Posture | undefined) : prev?.posture;
   return {
+    ...(z !== undefined ? { z } : {}),
+    ...(posture ? { posture } : {}),
     x: need(v, "x", prev?.x, where, () => reqNum(v, "x", -M, M, where)),
     y: need(v, "y", prev?.y, where, () => reqNum(v, "y", -M, M, where)),
     facingDeg: need(

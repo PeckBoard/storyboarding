@@ -539,13 +539,13 @@ export function parseProposal(run: Run, raw: unknown, ledgerIds: string[]): Omit
     return { kind, ...envProposal(run, raw.patch, "proposal.patch") };
   }
   if (kind === "placement") {
-    onlyKeys(raw, ["kind", "pane", "character", "x", "y", "facingDeg"], "proposal");
+    onlyKeys(raw, ["kind", "pane", "character", "x", "y", "facingDeg", "z", "posture"], "proposal");
     const pane = intArg(raw, "pane", 0, paneMax, "proposal");
     if (pane === null) throw new Error("proposal.pane is required");
     const character = reqString(raw, "character", LIMITS.envId, "proposal");
     const pos: Record<string, unknown> = {};
-    for (const k of ["x", "y", "facingDeg"]) if (raw[k] !== undefined) pos[k] = raw[k];
-    if (!Object.keys(pos).length) throw new Error("proposal needs at least one of x, y, facingDeg");
+    for (const k of ["x", "y", "facingDeg", "z", "posture"]) if (raw[k] !== undefined) pos[k] = raw[k];
+    if (!Object.keys(pos).length) throw new Error("proposal needs at least one of x, y, facingDeg, z, posture");
     const out = envProposal(run, { positions: { [String(pane)]: { [character]: pos } } }, "proposal");
     return { kind, ...out };
   }
@@ -1341,7 +1341,7 @@ export const THREAD_TOOL_SCHEMAS = [
       "Post in an issue thread you take part in (never the orchestrator): propose a concrete change, or agree " +
       "with / object to a proposal by proposal_id — always with evidence (what a pane, the manuscript, a reference " +
       "or the model shows). Proposals: { kind: \"env\", patch } (sbr_env_upsert fields, existing ids only), " +
-      "{ kind: \"placement\", pane, character, x, y, facingDeg }, { kind: \"object\", item, …item fields }, " +
+      "{ kind: \"placement\", pane, character, x, y, facingDeg, z, posture }, { kind: \"object\", item, …item fields }, " +
       "{ kind: \"camera\", pane, x, y, z, yawDeg, pitchDeg, fovDeg, aspect }, { kind: \"look\", character, state } " +
       "(state.cite required), { kind: \"art\", ledger_ids, text }.",
     input_schema: {

@@ -13,7 +13,8 @@ import { type PoseGuide, REACH, drawPose, figureIn } from "../src/mannequin";
 import { Canvas, grow, maskXpm } from "../src/raster";
 import { getLedgerEntry, ledgerLite } from "../src/records";
 import { decideWords, wordCases } from "../src/rounds";
-import { drawSetMock, mockLabel, standingHeight } from "../src/setMock";
+import { postureIn } from "../src/guides";
+import { drawSetMock, mockLabel, restingOf, standingHeight } from "../src/setMock";
 import { getPanes, getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
 import { type EnvModel, emptyEnv } from "../src/types";
 import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, ok, png, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
@@ -126,6 +127,37 @@ describe("the set mock", () => {
     expect(rails.from).toBeLessThan(0.17);
     expect(posed.objects.filter((o) => o.id === "ALEX")).toHaveLength(1);
     expect(x.PIPES).toBeDefined();
+  });
+
+  it("lays somebody ON a bed, not in it", () => {
+    // The live run's S1-01: a standing stand-in in a slab was painted as Alex sunk into it to the chest.
+    const env = {
+      ...galley(),
+      items: [{ id: "SLAB", name: "Opaque matte white metal slab. Solid apron to floor", room: "GALLEY", x: 4.6, y: 0.9, w: 2.2, d: 1, h: 0.95, rotationDeg: 0, source: "S1", provisional: false, positionsByPane: null }],
+      walls: [],
+      rooms: [{ id: "GALLEY", name: "Waking", x: 0, y: 0, w: 8, h: 8, level: 0 }],
+      positions: { "0": { ALEX: { x: 4.6, y: 0.9, facingDeg: 0 } } },
+    } as EnvModel;
+    const cam = { x: 4.8, y: 5.8, z: 1.95, yawDeg: 267, pitchDeg: -20, fovDeg: 60, aspect: 1.778 };
+    const at = env.positions["0"].ALEX;
+    expect(restingOf(env, 0, at)).toMatchObject({ z: 0.95, on: "SLAB" });
+    expect(restingOf(env, 0, { ...at, x: 7 })).toMatchObject({ z: 0, on: null });
+    expect(restingOf(env, 0, { ...at, z: 1.8 })).toMatchObject({ z: 1.8, on: null });
+    const seen = (p: object) => Object.fromEntries(drawSetMock(env, 0, cam, { ALEX: { ...at, ...p } }).objects.map((o) => [o.id, o]));
+    const lying = seen({ posture: "lying" });
+    const standing = seen({});
+    // Along the slab, inside its length, all of the body to be seen.
+    expect(lying.ALEX.from).toBeGreaterThan(lying.SLAB.from - 0.01);
+    expect(lying.ALEX.to).toBeLessThan(lying.SLAB.to + 0.01);
+    expect(lying.ALEX.to - lying.ALEX.from).toBeGreaterThan((standing.ALEX.to - standing.ALEX.from) * 2);
+    expect(drawSetMock(env, 0, cam, env.positions["0"]).notes.join()).toContain("ON SLAB");
+    // A posed figure too: the slab hides none of it.
+    const joints = { head: [0.35, 0.42], neck: [0.4, 0.43], pelvis: [0.52, 0.44] };
+    const s = standingHeight(cam, { ...at, z: 0.95 }, 1.68)!;
+    const f = figureIn({ name: "", height: s.height, joints, depth: { neck: "flat", pelvis: "flat", head: "flat" }, hands: {}, face: null, parts: ["torso"] } as any, 1.68, s.distance + 0.6, 800, 450);
+    const share = (on?: string) => drawSetMock(env, 0, cam, env.positions["0"], { figures: [{ id: "ALEX", name: "Alex", distance: s.distance, paint: f.paint, ...(on ? { on, top: 0.95 } : {}) }], bare: true }).objects.find((o) => o.id === "ALEX")?.share ?? 0;
+    expect(share("SLAB")).toBeGreaterThan(share());
+    expect(["Alex lies asleep on the slab.", "Alex sits up on the slab, hibernation over.", "She sits in the pilot seat.", "Alex stands by the slab where she was lying.", "Alex reaches for the locker."].map(postureIn)).toEqual(["lying", "sitting", "sitting", null, null]);
   });
 
   it("leaves out whoever's own eyes the camera is, and stays quick with a long list", () => {
@@ -346,7 +378,7 @@ describe("a round of guided fixes", () => {
     const points = "- One raised rail in front of Alex, past the chair.";
     arbitrate(s, () => ({ decision: "drawing", must_change: points }));
     const brief = () => s.host.sent[s.host.sent.length - 1].text;
-    const checks = (off: string[] = []) => Object.fromEntries(["figure", "sides", "depth", "set"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
+    const checks = (off: string[] = []) => Object.fromEntries(["figure", "rests", "sides", "depth", "set"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
     const judge = (extra: { reason: string } & Record<string, unknown>) => {
       const me = arb(s);
       const c = ok("sbr_arbiter_next", {}, me).case;
@@ -365,7 +397,7 @@ describe("a round of guided fixes", () => {
     const two = handIn(s);
     const b = judge({ reason: "The red strip is on the left arm; it belongs on the right.", nearly_right: true });
     // Nearly right is a claim about the layout, and has to be shown.
-    expect(err("sbr_arbiter_decide", b.say, b.me)).toContain("checks.sides must be ok");
+    expect(err("sbr_arbiter_decide", b.say, b.me)).toContain("checks.rests must be ok");
     expect(err("sbr_arbiter_decide", { ...b.say, checks: checks(["depth"]) }, b.me)).toContain("checks.depth must be ok");
     ok("sbr_arbiter_decide", { ...b.say, checks: checks(["figure"]) }, b.me);
     timer();

@@ -1091,7 +1091,15 @@ export interface EnvPosition {
   x: number;
   y: number;
   facingDeg: number;
+  /// Height in metres of what carries them (a bed, a step); without it the top
+  /// of the item they are placed on, else the floor (setMock.ts `restingOf`).
+  z?: number;
+  /// How they hold themselves; lying: facingDeg is where the head points.
+  posture?: Posture;
 }
+
+export const POSTURES = ["standing", "sitting", "lying", "floating"] as const;
+export type Posture = (typeof POSTURES)[number];
 
 /// The pane camera: eye position, where it looks (yaw east-to-south, pitch up)
 /// and its lens.
