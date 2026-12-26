@@ -357,6 +357,12 @@ expected, and judged against it.
   with a limb that is too long is refused. The arbiter compares with that same
   picture. Measured on the live run: set objects 0.5 to 2.5% of the frame off,
   against 4 to 11% for edits of the old drawing.
+- **Which file is current** (1.13.3; `sbr_files`): an accepted fix stays in
+  `fixes/` beside the rejected ones and `panes/` keeps the first drawing, so the
+  folders do not tell. The tool answers pane label → file for a storyboard
+  revision, on a closed run too, and for the run's own sessions writes
+  `final-r<rev>.sh`, which copies them into a new folder `final-r<rev>/` and
+  leaves out, by name, a file whose size is not that of the image the run holds.
 - **Few points, not many findings** (1.13.1): a pane can hold two dozen findings
   that say one thing in many words, some of them against the set plan. The
   `plan` case therefore also covers set findings on a pane with a camera, and a

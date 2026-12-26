@@ -39,6 +39,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "sbr_thread_get",
   "sbr_geo_checks",
   "sbr_set_mock",
+  "sbr_files",
   "sbr_migrate_dry_run",
   "sbr_audit",
   ...Object.keys(REPAIR_TOOLS),
@@ -54,7 +55,7 @@ export const NO_WRITE_TOOLS: ReadonlySet<string> = new Set(["sbr_migrate_dry_run
 /// only read, start a run nobody knows yet (sbr_start), or lock for the one
 /// line they write (sbr_pane_image). A repair tool's dry run is one too. What
 /// such a call finds due (`tick`) takes the lock for that alone.
-const UNLOCKED_TOOLS: ReadonlySet<string> = new Set(["sbr_start", "sbr_list", "sbr_get", "sbr_pane_image", "sbr_set_mock", "sbr_migrate_dry_run", "sbr_audit", "sbr_repair_check"]);
+const UNLOCKED_TOOLS: ReadonlySet<string> = new Set(["sbr_start", "sbr_list", "sbr_get", "sbr_pane_image", "sbr_files", "sbr_set_mock", "sbr_migrate_dry_run", "sbr_audit", "sbr_repair_check"]);
 
 function takesLock(tool: string, args: any): boolean {
   if (UNLOCKED_TOOLS.has(tool)) return false;

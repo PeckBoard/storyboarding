@@ -120,7 +120,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.13.2");
+    expect(manifest.version).toBe("1.13.3");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -235,6 +235,7 @@ describe("manifest.json", () => {
       "sbr_look_upsert",
       "sbr_look_commit",
       "sbr_export",
+      "sbr_files",
       "sbr_thread_open",
       "sbr_thread_post",
       "sbr_thread_rule",

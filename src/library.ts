@@ -14,15 +14,19 @@
 
 import { hostCall } from "peckboard-plugin-sdk";
 import { applyEnvPatch } from "./env";
-import { storeList } from "./host";
+import { storeList, writeFile } from "./host";
+import { isFrozen } from "./legacy";
+import { LOCK_MS, runLocked } from "./lock";
 import { type LookState, type LookTimeline, LOOK_FIELDS, emptyLooks, getLooks, parseLookState, putLooks } from "./looks";
-import { runOfSession } from "./sessionTools";
+import { workDir } from "./runs";
+import { callerOf, runOfSession } from "./sessionTools";
 import {
   appendActivity,
   assertFits,
   getDoc,
   getDrawing,
   getEnv,
+  getImageMeta,
   getLedger,
   getPanes,
   getShotPlan,
@@ -31,8 +35,8 @@ import {
   putEnv,
   requireRun,
 } from "./store";
-import { type EnvModel, type Run, LIMITS, emptyEnv, runMode } from "./types";
-import { argsOf, assertRelPath, isObj, onlyKeys, optString, reqNum, reqString, str } from "./validate";
+import { type EnvModel, type Pane, type Run, LIMITS, emptyEnv, runMode } from "./types";
+import { argsOf, assertRelPath, intArg, isObj, onlyKeys, optString, reqNum, reqString, str } from "./validate";
 import { errMsg } from "./verdict";
 
 export const LIBRARY = "library";
@@ -254,6 +258,80 @@ export function toolExport(args: any, context: any): unknown {
     next:
       `Write \`json\` to ${out.path} with write_file exactly as given (the plugin cannot write files). ` +
       `A later run inherits it with sbr_start({ …, inherit: "${out.name}" }).`,
+  };
+}
+
+// ── The current drawings as files ───────────────────────────────────────────
+
+const quoted = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
+
+/// A pane's label as a file name of its own.
+function fileNames(panes: Pane[]): string[] {
+  const used = new Set<string>();
+  return panes.map((p) => {
+    const ext = /\.[A-Za-z0-9]{1,5}$/.exec(p.image_path ?? "")?.[0].toLowerCase() ?? "";
+    const base = p.label.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[.-]+/, "") || `pane-${p.index}`;
+    const name = used.has(`${base}${ext}`.toLowerCase()) ? `${base}-${p.index}${ext}` : `${base}${ext}`;
+    used.add(name.toLowerCase());
+    return name;
+  });
+}
+
+/// A script that copies each pane's own file into a new folder. It touches no
+/// source, never writes into a folder that exists, and leaves out a file whose
+/// size is not that of the image the run holds.
+function copyScript(panes: Pane[], names: string[], dir: string): string {
+  return [
+    "#!/bin/sh",
+    "# Copies the current drawing of every pane; the sources stay as they are.",
+    `d=${quoted(dir)}`,
+    'if [ -e "$d" ]; then echo "$d exists already; nothing was copied"; exit 1; fi',
+    'mkdir -p "$d" || exit 1',
+    "n=0; bad=0",
+    "c() {",
+    '  if [ -f "$1" ] && s=$(wc -c < "$1") && [ $(( (s + 2) / 3 * 4 )) -eq "$3" ] && cp -p "$1" "$d/$2"; then n=$((n + 1))',
+    '  else bad=$((bad + 1)); echo "NOT COPIED $2: $1 is missing or is not the image the run holds"; fi',
+    "}",
+    ...panes.map((p, i) => `c ${quoted(p.image_path!)} ${quoted(names[i])} ${getImageMeta(p.image!)?.base64_len ?? 0}`),
+    `echo "$n of ${panes.length} copied to $d"`,
+    '[ "$bad" -eq 0 ]',
+    "",
+  ].join("\n");
+}
+
+/// `sbr_files`: which file is each pane's drawing in a storyboard revision.
+/// Read-only for the run, whatever its status.
+export function toolFiles(args: any, context: any): unknown {
+  const a = argsOf(args, ["run_id", "sb_rev"]);
+  const { sid, entry } = callerOf(context);
+  const run = requireRun(reqString(a, "run_id", 80));
+  if (entry && entry.run_id !== run.id) throw new Error(`this session belongs to run ${entry.run_id}, not to ${run.id}`);
+  const now = Number(run.sb_rev) || 0;
+  if (now < 1) throw new Error(`run ${run.id} has no storyboard yet`);
+  const rev = intArg(a, "sb_rev", 1, now) ?? now;
+  const all = getPanes(run.id, rev);
+  if (!all.length) throw new Error(`run ${run.id} has no storyboard r${rev}`);
+  const own = all.filter((p) => p.image && p.image_path);
+  const names = fileNames(own);
+  const without = all.filter((p) => !p.image || !p.image_path).map((p) => p.label);
+  const dir = `${workDir(run.id)}/final-r${rev}`;
+  const out = {
+    run_id: run.id,
+    sb_rev: rev,
+    ...(rev === now ? {} : { note: `not the newest storyboard: that is r${now}` }),
+    panes: all.length,
+    files: Object.fromEntries(own.map((p) => [p.label, p.image_path])),
+    ...(without.length ? { no_file_of_their_own: without } : {}),
+  };
+  // A file goes into the folder of the session that calls: only the run's own
+  // sessions are in the run's folder for certain.
+  if (!own.length || !(entry || sid === run.session_id) || isFrozen(run.id)) return out;
+  const script = `${dir}.sh`;
+  runLocked(run.id, LOCK_MS.call, () => writeFile(script, copyScript(own, names, dir)));
+  return {
+    ...out,
+    script,
+    next: `To have them in one new folder, ${dir}/, one file per pane label: run_command \`sh ${script}\`. It only copies; it stops when that folder exists, and it names every file it left out.`,
   };
 }
 
@@ -484,6 +562,7 @@ export function folderLibraries(folderId: string, listed: string[] = []): { name
 
 export const LIBRARY_TOOLS: Record<string, (args: any, context: any) => unknown> = {
   sbr_export: toolExport,
+  sbr_files: toolFiles,
 };
 
 export const LIBRARY_TOOL_SCHEMAS = [
@@ -503,6 +582,24 @@ export const LIBRARY_TOOL_SCHEMAS = [
         name: { type: "string", description: "Library name: letters, digits, '-', '_' (max 64), e.g. \"book-1\"." },
       },
       required: ["run_id", "name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sbr_files",
+    description:
+      "Which file is the CURRENT drawing of each pane: pane label → folder-relative path, for the newest storyboard " +
+      "revision or an older one. An accepted fix lives in fixes/ beside the rejected ones, and panes/ keeps the first " +
+      "drawing, so the folders alone do not tell. Called from a session of the run it also writes a script that copies " +
+      "them into a new folder, one file per pane label, and leaves every source as it is. Works on a closed run and " +
+      "changes nothing in it.",
+    input_schema: {
+      type: "object",
+      properties: {
+        run_id: { type: "string", description: "The run id." },
+        sb_rev: { type: "integer", minimum: 1, description: "Storyboard revision (default: the newest)." },
+      },
+      required: ["run_id"],
       additionalProperties: false,
     },
   },

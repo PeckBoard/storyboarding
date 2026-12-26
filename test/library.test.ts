@@ -5,11 +5,14 @@
 // an unknown name are refused; the page's export route and the New run
 // form's library options.
 
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { getLooks } from "../src/looks";
 import { parseLibrary } from "../src/library";
-import { getEnv, getRun, putEnv, putRun } from "../src/store";
+import { getEnv, getPanes, getRun, putEnv, putPanes, putRun } from "../src/store";
 import { emptyEnv } from "../src/types";
 import { runHost, setHandlers } from "./fakeHost";
 import { USER, err, ok, paneFiles, setPanes } from "./seed";
@@ -207,5 +210,55 @@ describe("the page", () => {
     );
     const listed = JSON.parse(files.payload.body);
     expect(listed.library_options).toEqual([{ name: "page-lib", path: ".storyboards/library/page-lib/library.json", kept: true }]);
+  });
+});
+
+describe("the current drawings as files (sbr_files)", () => {
+  it("names each pane's file on a closed run, and its script copies exactly those into a new folder", () => {
+    const { host, runId } = chapterOne();
+    // Pane 1 got an accepted fix; the first drawing and a rejected try stay on disk.
+    const first = getPanes(runId, 1);
+    const fix = `.storyboards/${runId}/fixes/it's-1.png`;
+    host.files[fix] = host.files[first[3].image_path!];
+    putPanes(runId, 2, first.map((p, i) => (i === 1 ? { ...p, image: first[3].image, image_path: fix } : p)));
+    putRun({ ...getRun(runId)!, sb_rev: 2, status: "closed", session_id: "orch-1" });
+    const before = JSON.stringify(host.docs);
+
+    // Anybody may read the list; only the run's own sessions get a script.
+    const seen = ok("sbr_files", { run_id: runId }, { sessionId: "some-chat" });
+    expect(seen).toMatchObject({ sb_rev: 2, panes: 5, files: { "S4-01": first[0].image_path, "S4-02": fix } });
+    expect(seen.script).toBeUndefined();
+    expect(ok("sbr_files", { run_id: runId, sb_rev: 1 }, { sessionId: "some-chat" })).toMatchObject({ files: { "S4-02": first[1].image_path }, note: expect.stringContaining("r2") });
+    expect(err("sbr_files", { run_id: runId, sb_rev: 3 }, { sessionId: "some-chat" })).toContain("sb_rev");
+    const got = ok("sbr_files", { run_id: runId }, { sessionId: "orch-1" });
+    expect(got.script).toBe(`.storyboards/${runId}/final-r2.sh`);
+    expect(JSON.stringify(host.docs)).toBe(before);
+
+    const dir = mkdtempSync(join(process.cwd(), "tmp-files-"));
+    try {
+      for (const p of Object.values(got.files) as string[]) {
+        mkdirSync(dirname(join(dir, p)), { recursive: true });
+        writeFileSync(join(dir, p), Buffer.from(host.files[p], "base64"));
+      }
+      writeFileSync(join(dir, "rejected.png"), "x");
+      mkdirSync(join(dir, `.storyboards/${runId}`), { recursive: true });
+      writeFileSync(join(dir, got.script), host.texts[got.script]);
+      const run = () => spawnSync("sh", [got.script], { cwd: dir, encoding: "utf8" });
+      const out = join(dir, `.storyboards/${runId}/final-r2`);
+      expect(run()).toMatchObject({ status: 0, stdout: expect.stringContaining("5 of 5 copied") });
+      expect(readdirSync(out).sort()).toEqual(["S4-01.png", "S4-02.png", "S4-03.png", "S4-04.png", "S4-05.png"]);
+      expect(readFileSync(join(out, "S4-02.png")).equals(Buffer.from(host.files[fix], "base64"))).toBe(true);
+      expect(existsSync(join(dir, fix))).toBe(true);
+      // A folder that exists is never written into.
+      expect(run()).toMatchObject({ status: 1, stdout: expect.stringContaining("exists already") });
+      // A file that is not what the run holds is named, not copied.
+      rmSync(out, { recursive: true });
+      writeFileSync(join(dir, first[0].image_path!), "something else altogether, of another size than the image had".repeat(9));
+      const bad = run();
+      expect(bad).toMatchObject({ status: 1, stdout: expect.stringContaining("NOT COPIED S4-01.png") });
+      expect(bad.stdout).toContain("4 of 5 copied");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
