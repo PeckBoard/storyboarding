@@ -238,6 +238,12 @@ describe("lens_contact, frontal_run and camera_inside", () => {
     expect(problems(out, "lens_contact")).toEqual([]);
   });
 
+  it("a shot through a character's eyes has its camera inside them, and that is right", () => {
+    const env = model([camAt(15, 0), camAt(15, 0), camAt(15, 0)]);
+    const out = runGeometry({ env, panes: gpanes(["POV", ["MS", "pov"], "MS"]) });
+    expect(problems(out, "camera_inside").map((f) => f.pane)).toEqual([2]);
+  });
+
   it("stays quiet on valid staging", () => {
     const env = model([camAt(60, 1.2), camAt(10, 1.2), camAt(0, 1.0), camAt(5, 1.2)]);
     const out = runGeometry({

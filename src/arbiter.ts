@@ -277,7 +277,9 @@ export function arbiterPrompt(run: Run): string {
     "    BETTER IS NOT FIXED: an ask that is only closer goes in keep. When the case has `expected`, look at that",
     "    picture too and answer every one of its `checks` with { ok, saw }: ok false means reject. A reject may not ask for",
     "    anything the expected picture contradicts: the image is made from it. When the figure in it is posed wrong, start",
-    "    the reason with POSE: and say how it must be posed;",
+    "    the reason with POSE: and say how it must be posed. When the layout of a rejected whole-pane image is right and only a",
+    "    few things in it are wrong, add nearly_right: true (with the layout checks): the next try EDITS that image and changes only",
+    "    what your reason names, so name every wrong thing and nothing else;",
     "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
     "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
     "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
@@ -584,6 +586,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
         before: `sbr_pane_image({ pane: ${now?.index ?? t.pane} })`,
         after: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, fix: "${t.id}" })`,
         ...(hasGuide(run, t) ? { expected: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, guide: "${t.id}" })`, checks: checksOf(t) } : {}),
+        ...(t.start ? { edit_of: `an edit of the nearly right image ${t.start.ticket}, to change only this: ${t.start.why}` } : {}),
         ...(now?.image !== t.orig_sha ? { stale: "the pane was redrawn since this image was made: reject it" } : {}),
       };
     }
@@ -601,7 +604,7 @@ const HOW: Record<CaseRef["kind"], string> = {
   finding: 'decision "fixed" | "resolved-by-evidence" | "open" (with must_change)',
   thread: 'decision "choose" (with proposal_id) | "no-change"',
   conflict: 'decision "choose" (with keep: the ledger ids to do)',
-  fix_image: 'decision "accept" (with keep: the asks it does NOT fix, if any; with checks when the case has them) | "reject", after looking at every image it names',
+  fix_image: 'decision "accept" (with keep: the asks it does NOT fix, if any; with checks when the case has them) | "reject" (with nearly_right: true when the layout is right and the next try should edit this image), after looking at every image it names',
   plan: 'decision "drawing" (it must be redrawn to match the set plan; with must_change: at most five short points for the artist) | "plan" (the drawing tells the story right; with must_change: what the set plan must say instead)',
 };
 
@@ -684,7 +687,7 @@ export function toolArbiterDecide(args: any, context: any): unknown {
   return { decided: results.filter((r) => !("refused" in r)).length, results, ...after(run.id) };
 }
 
-const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep", "checks"];
+const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep", "checks", "nearly_right"];
 
 /// What waits after a call, and what to do next.
 function after(runId: string): { waiting: number; next: string } {
@@ -809,7 +812,18 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
   if (missing.length) {
     throw new Error(`LOOK at both images first: sbr_pane_image({ pane: ${pane?.index ?? t.pane} }) is the pane now, sbr_pane_image({ pane: ${pane?.index ?? t.pane}, fix: "${t.id}" }) the proposed fix`);
   }
-  if (decision === "reject") return rejectTicket(run.id, t.id, by, reason);
+  if (decision === "reject") {
+    if (a.nearly_right !== undefined && a.nearly_right !== null && typeof a.nearly_right !== "boolean") throw new Error("nearly_right must be true or false");
+    const near = a.nearly_right === true;
+    if (near && !t.whole) throw new Error("nearly_right is for an image of the whole pane; this one repaints a part. Reject it without nearly_right");
+    // The next image is an edit of this one: a wrong layout would stay.
+    if (near && guided) {
+      const given = a.checks && typeof a.checks === "object" ? (a.checks as Record<string, any>) : {};
+      const off = checksOf(t).filter((q) => q.key !== "figure").find((q) => given[q.key]?.ok !== true || str(given[q.key]?.saw).length < 8);
+      if (off) throw new Error(`nearly_right means the layout is right, so checks.${off.key} must be ok: true with what you saw. ${off.ask} If it is not, reject without nearly_right`);
+    }
+    return rejectTicket(run.id, t.id, by, reason, near);
+  }
   if (guided) {
     const given = a.checks && typeof a.checks === "object" ? (a.checks as Record<string, any>) : {};
     for (const q of checksOf(t)) {
@@ -864,6 +878,8 @@ const CHECKS = {
   },
 };
 
+const NEARLY = { type: "boolean", description: "With reject on an image of the whole pane: its layout is right and only what the reason names is wrong. The next try edits this image instead of starting over." };
+
 export const ARBITER_TOOL_SCHEMAS = [
   {
     name: "sbr_arbiter_next",
@@ -899,6 +915,7 @@ export const ARBITER_TOOL_SCHEMAS = [
         proposal_id: { type: "string", description: "With choose on a thread: the proposal (P1, …)." },
         keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open." },
         checks: CHECKS,
+        nearly_right: NEARLY,
         decisions: {
           type: "array",
           description: `Instead of the fields above: up to ${ARBITER_LIMITS.group} decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.`,
@@ -913,6 +930,7 @@ export const ARBITER_TOOL_SCHEMAS = [
               proposal_id: { type: "string" },
               keep: { type: "array", items: { type: "string" } },
               checks: CHECKS,
+              nearly_right: NEARLY,
             },
             required: ["case_id", "decision", "reason", "evidence"],
             additionalProperties: false,

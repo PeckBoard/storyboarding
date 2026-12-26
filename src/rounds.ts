@@ -18,7 +18,7 @@
 //   arbiter/<run>:sides:<review>   { rows: { [pane]: Side }, planned }
 
 import { startClosing, triagePending } from "./autopilot";
-import { type FixAsk, type FixTicket, fixSeveritiesOf, getRound, isRestage, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
+import { type FixAsk, type FixTicket, fixSeveritiesOf, getRound, isRestage, learned, listRounds, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
 import { submitChange } from "./flow";
 import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
@@ -160,7 +160,24 @@ export function unchangedSince(run: Run, review: Review): (e: LedgerLite) => boo
   const state = paneStates(run);
   const touched = new Set(review.change_ids.flatMap((id) => getChange(run.id, id)?.panes ?? []).flatMap((p) => [p - 1, p, p + 1]));
   const looks = Number(review.looks_rev ?? run.looks_rev) || 0;
+  const images = getPanes(run.id, review.sb_rev);
+  const planned = new Set(review.change_ids.map((id) => getChange(run.id, id)).flatMap((c) => (c?.env_touched ? c.panes : [])));
+  const view = (envRev: number, pane: number): string => {
+    const env = envRev > 0 ? getEnv(run.id, envRev) : null;
+    return canonical([env?.cameras[String(pane)] ?? null, env?.positions[String(pane)] ?? null]);
+  };
+  // "Not fixed", said by the one who filed it or by the arbiter, holds for that
+  // very drawing: asking again brings the same answer. A finding about the set
+  // is asked again when the plan changed for its pane, one that compares with
+  // another pane when a pane next to it changed (below).
+  const refused = (e: LedgerLite): boolean => {
+    const fp = e.refused ?? (e.ruling ? e.arbitrated?.fp : null);
+    if (!fp?.pane_sha || fp.pane_sha !== images[e.pane]?.image || (Number(fp.looks_rev) || 0) !== looks) return false;
+    if (isGeo(e) || SET_ROLES.includes(e.role)) return !planned.has(e.pane) && view(fp.env_rev, e.pane) === view(review.env_rev, e.pane);
+    return !comparesPanes(e.message, images[e.pane]?.label ?? "");
+  };
   return (e) => {
+    if (refused(e)) return true;
     if (touched.has(e.pane)) return false;
     const r = reviews.get(e.last_review);
     const fp = e.arbitrated?.fp;
@@ -168,6 +185,12 @@ export function unchangedSince(run: Run, review: Review): (e: LedgerLite) => boo
     if (!seen || !(seen.sb_rev > 0) || (Number(seen.looks_rev) || 0) !== looks) return false;
     return state(seen.sb_rev, seen.env_rev, e.pane, true) === state(review.sb_rev, review.env_rev, e.pane, true);
   };
+}
+
+/// Does a finding compare its pane with another one?
+export function comparesPanes(message: string, own: string): boolean {
+  if (/\b(previous|next|neighbou?r(ing)?|adjacent|earlier|later|other|surrounding|preceding|following)\s+(panes?|shots?|frames?|panels?)\b|\bcontinuity\b/i.test(message)) return true;
+  return (message.match(/\bS\d+-\d+\b|\bpanes?\s+\d+/gi) ?? []).some((m) => m.toLowerCase() !== own.toLowerCase());
 }
 
 /// Findings that measure the drawing against the set plan.
@@ -394,6 +417,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
   const byPane = new Map<number, LedgerLite[]>();
   for (const e of entries) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e]);
   const tickets: FixTicket[] = [];
+  const rounds = listRounds(run.id);
   const later: string[] = [];
   const unsized: string[] = [];
   for (const [index, all] of [...byPane].sort((a, b) => a[0] - b[0])) {
@@ -439,6 +463,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       ...(whole && points ? { points } : {}),
       ...(whole || others.length ? {} : { kind: "limb" as const }),
       ...(rest.length ? { rest } : {}),
+      ...learned(run, rounds, pane.label, index, pane.image, !whole && !others.length),
       status: "queued",
       proposal: null,
       conflicts: [],

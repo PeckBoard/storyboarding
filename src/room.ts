@@ -677,6 +677,7 @@ export function arbiterApply(run: Run, id: string, status: "fixed" | "resolved-b
   const e = saveEntry(run.id, entry.id, (x) => {
     x.pending_resolution = null;
     if (counted) x.arbitrated = { n: x.arbitrated && sameEvidence(x.arbitrated.fp, fp) ? x.arbitrated.n + 1 : 1, fp };
+    x.refused = status === "open" ? fp : null;
     if (status === "open") x.ruling = ruling ? { text: clip(ruling, LIMITS.fix), at: nowIso(), routed: false } : (x.ruling ?? null);
     else {
       x.ruling = null;
@@ -1209,6 +1210,7 @@ export function toolRoomPost(args: any, context: any): unknown {
         saveEntry(run.id, e.id, (x) => {
           if (!x.pending_resolution) return;
           x.pending_resolution.disputed = true;
+          if (p.status === "fixed") x.refused = fp;
           x.pending_resolution.counter = counter;
           x.pending_resolution.dispute_ends = x.pending_resolution.dispute_ends ?? 0;
           // The turn this disagree is posted in is not a silent one.

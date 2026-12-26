@@ -51,6 +51,7 @@ import {
   getChange,
   getDoc,
   getDrawing,
+  getEnv,
   getImageMeta,
   getPanes,
   getReview,
@@ -71,7 +72,7 @@ import { arbiterApply, requestLedgerStatus } from "./room";
 import { AUTONOMOUS_LINE } from "./prompt";
 import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, decider, isAutonomous, isLedgerSettled, isLive, runMode } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
-import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById, findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap, readShards, rget, saveLedgerEntry } from "./records";
+import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById, findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap, readShards, rget, saveLedgerEntry, shortHash } from "./records";
 import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { buildPaneTickets, extended, paneFacts } from "./rounds";
@@ -134,7 +135,9 @@ export interface FixTicket {
   status: TicketStatus;
   proposal: FixProposal | null;
   conflicts: { ledger_ids: string[]; note: string; at: string; decided?: { by: string; keep: string[]; note: string; at: string } }[];
-  decided: { by: string; at: string; note: string } | null;
+  /// `near`: rejected, but its layout is right (the arbiter); the camera and
+  /// places it was made for (`viewKey`).
+  decided: { by: string; at: string; note: string; near?: string } | null;
   /// More fix rounds (rounds.ts): the whole pane is redrawn, not its boxes.
   whole?: boolean;
   /// Fixes guided by pictures (guides.ts). `limb`: only a body part is painted
@@ -151,6 +154,12 @@ export interface FixTicket {
   /// this one was rejected.
   rest?: FixAsk[];
   again?: string;
+  /// Why the images before that one were rejected, newest first.
+  before?: string[];
+  /// A rejected image that was nearly right: this ticket edits it.
+  start?: { ticket: string; path: string; sha: string; why: string };
+  /// The pose of the last try, to start from.
+  hint?: PoseGuide;
 }
 
 export type RoundStatus = "working" | "done" | "stalled" | "skipped";
@@ -568,6 +577,74 @@ function blockAsks(t: FixTicket): string[] {
   ];
 }
 
+/// The camera of a pane and who stands where, as one key.
+function viewKey(run: Run, pane: number): string {
+  const env = Number(run.env_rev) > 0 ? getEnv(run.id, Number(run.env_rev)) : null;
+  return `v_${shortHash(JSON.stringify([env?.cameras[String(pane)] ?? null, env?.positions[String(pane)] ?? null]))}`;
+}
+
+/// Earlier reasons a brief carries, and how long each may be.
+const PAST_REASONS = 4;
+const PAST_REASON = 260;
+/// Edits of one nearly right image before a try starts from nothing again.
+const START_TRIES = 2;
+
+/// What the rejected images of a pane teach the next one, over all rounds, as
+/// long as the pane's drawing is still the one they were made for: why each was
+/// rejected, the last pose, and a nearly right image to go on from. The same
+/// pane is otherwise painted from nothing every time, with another thing wrong.
+export function learned(run: Run, rounds: FixRound[], label: string, pane: number, sha: string, limb: boolean): Pick<FixTicket, "again" | "before" | "start" | "hint" | "pose" | "absent"> {
+  const tries = rounds
+    .flatMap((r) => r.tickets)
+    .filter((t) => t.label === label && t.orig_sha === sha && t.status === "rejected" && !!t.proposal && !!t.decided && (t.kind === "limb") === limb)
+    .reverse()
+    .sort((a, b) => (a.decided!.at === b.decided!.at ? 0 : a.decided!.at < b.decided!.at ? 1 : -1));
+  if (!tries.length) return {};
+  const said = [...new Set(tries.map((t) => t.decided!.note.trim()).filter(Boolean))];
+  const near = limb ? undefined : tries.find((t) => t.whole && t.decided!.near === viewKey(run, pane));
+  const go = !!near && tries.filter((t) => t.start?.ticket === near.id).length < START_TRIES;
+  const posed = tries.find((t) => t.pose)?.pose;
+  return {
+    ...(said.length ? { again: clip(said[0], LIMITS.note) } : {}),
+    ...(said.length > 1 ? { before: said.slice(1, 1 + PAST_REASONS).map((s) => clip(s, PAST_REASON)) } : {}),
+    ...(go ? { start: { ticket: near!.id, path: near!.proposal!.path, sha: near!.proposal!.sha, why: near!.decided!.note }, ...(near!.pose ? { pose: near!.pose, ...(near!.absent ? { absent: near!.absent } : {}) } : {}) } : posed ? { hint: posed } : {}),
+  };
+}
+
+/// Why the images before were rejected.
+export function pastLines(t: FixTicket): string[] {
+  return [
+    ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+    ...(t.before?.length ? ["Images before that one were rejected for this; none of it may come back:", ...t.before.map((s) => `- ${s}`)] : []),
+  ];
+}
+
+/// A ticket that goes on from a nearly right image.
+function startBrief(run: Run, t: FixTicket, cmd: string, others: string[], out: string): string {
+  const s = t.start!;
+  const past = [t.again, ...(t.before ?? [])].filter((x): x is string => !!x && x !== s.why);
+  return [
+    `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · start from ${s.path}`,
+    "NEARLY RIGHT ALREADY: the image made before has the right layout. EDIT THAT IMAGE; do not start over.",
+    `Change ONLY what was wrong with it: ${s.why}`,
+    ...(past.length ? ["Other images of this pane were rejected for this; none of it may come back:", ...past.map((x) => `- ${x}`)] : []),
+    "",
+    "What the finished image has to show (most of it is there already: keep it):",
+    ...blockAsks(t),
+    ...paneFacts(run, t.label),
+    "",
+    `1. LOOK at ${s.path} with your image viewer${t.mock ? `, at sbr_set_mock({ pane: ${t.pane} }) for where everything belongs,` : ""} and at the character sheets named above.`,
+    `2. Generate ONE image with ${s.path} as the picture to edit (open it last) and the sheets as references only:`,
+    "   \"Change only this: <what was wrong, in one or two sentences>. Everything else stays exactly as it is: every object, edge, size and",
+    "   place, the camera, the characters' pose, faces and costume where they are right, the light and the style.\" Then end your turn.",
+    `3. Next turn: convert it with run_command, <generated> = the file name your image tool reported:`,
+    `   \`${cmd}\``,
+    ...(others.length ? [`   If that converter is missing, in order: ${others.map((c) => `\`${c}\``).join(" , then ")}`] : []),
+    `   LOOK at it next to ${s.path}: is what was wrong right now, and nothing else moved? The result must stay ${t.width}×${t.height} px and at most 1 MiB.`,
+    `4. sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
+  ].join("\n");
+}
+
 function mockLines(t: FixTicket): string[] {
   if (!t.mock) return [];
   return [
@@ -582,12 +659,13 @@ export function ticketBrief(run: Run, t: FixTicket): string {
   if (t.kind === "limb") return limbBrief(run, t);
   if (t.whole) {
     const [cmd, ...others] = compositeCommands(run, t, "<generated>", out);
+    if (t.start) return startBrief(run, t, cmd, others, out);
     if (isBlockTicket(t)) {
       return [
         `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
         ...blockAsks(t),
         ...paneFacts(run, t.label),
-        ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+        ...pastLines(t),
         "",
         ...blockSteps(run, t, [cmd, ...others]),
       ].join("\n");
@@ -598,7 +676,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
       "where two contradict, follow the shot row below. Keep the characters on model and the set as the panes around it show it:",
       ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
       ...paneFacts(run, t.label),
-      ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+      ...pastLines(t),
       ...mockLines(t),
       "",
       `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) and the panes next to it (${[t.pane - 1, t.pane + 1].filter((p) => p >= 0 && p < run.pane_count).join(" and ")}), and at the references named above.`,
@@ -624,7 +702,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
     `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
     "Fix ONLY these asks (one image for all of them):",
     ...asks,
-    ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+    ...pastLines(t),
     ...mockLines(t),
     "",
     `1. sbr_pane_image({ pane: ${t.pane} }) and look at it.`,
@@ -653,6 +731,9 @@ export function fixDeskNudge(run: Run, t: FixTicket): string {
   }
   if (isBlockTicket(t) && !t.pose) {
     return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. Pose its characters in the set with sbr_pose({ ticket_id: "${t.id}", … }), make the base, paint ONE image over it and end your turn.`;
+  }
+  if (t.start) {
+    return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. If you already generated its image, convert it with the command from the ticket and call sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }); otherwise edit ${t.start.path} as the ticket says, ONE image, and end your turn.`;
   }
   return (
     `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still ` +
@@ -996,6 +1077,7 @@ export function checkProposal(run: Run, t: FixTicket, rawPath: unknown): FixProp
   }
   const sha = contentId(bytes.base64);
   if (sha === t.orig_sha) throw new Error("this file is the original pane, unchanged; composite the edited image onto it");
+  if (t.start && sha === t.start.sha) throw new Error(`this file is ${t.start.path}, the image that was rejected, unchanged; change what was wrong with it: ${t.start.why}`);
   if (!getImageMeta(sha)) {
     putImage(sha, { mime: ext === "png" ? "image/png" : "image/jpeg", width: size.width, height: size.height }, bytes.base64);
   }
@@ -1243,8 +1325,9 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
     asks: open,
     rects: open.map((a) => (t.whole && !limb ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
     ...(limb ? { kind: "limb" as const } : { ...(t.whole ? { whole: true } : {}), ...(t.mock ? { mock: true } : {}) }),
-    ...(again ? { again: clip(again, LIMITS.note) } : {}),
     ...(again && t.pose && !limb ? { pose: t.pose, ...(t.absent ? { absent: t.absent } : {}) } : {}),
+    ...learned(run, listRounds(run.id), t.label, pane.index, pane.image, limb),
+    ...(again ? { again: clip(again, LIMITS.note) } : {}),
     ...(t.ext ? { ext: t.ext } : {}),
     ...(t.points && !limb ? { points: t.points } : {}),
     status: "queued",
@@ -1280,14 +1363,15 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
   return id;
 }
 
-export function rejectTicket(runId: string, ticketId: string, by: string, note: string): Record<string, unknown> {
+/// `near`: the arbiter says its layout is right; the next try edits it.
+export function rejectTicket(runId: string, ticketId: string, by: string, note: string, near = false): Record<string, unknown> {
   const run = requireRun(runId);
   const { round, ticket } = findTicket(run.id, ticketId);
   if (ticket.status !== "proposed") {
     throw new Error(`ticket ${ticket.id} is ${ticket.status}${decidedBy(ticket)}; only a proposed fix can be rejected`);
   }
   ticket.status = "rejected";
-  ticket.decided = { by, at: nowIso(), note: clip(note, LIMITS.note) };
+  ticket.decided = { by, at: nowIso(), note: clip(note, LIMITS.note), ...(near && ticket.whole ? { near: viewKey(run, ticket.pane) } : {}) };
   putRound(round);
   appendActivity(run.id, `Fix ${ticket.id} (${ticket.label}) rejected by ${by}${note ? `: ${note}` : ""}; its findings stay open`, "info");
   // The body part that waited for this image is painted on the pane as it is;

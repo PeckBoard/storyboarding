@@ -900,7 +900,8 @@ export function checkFraming(input: GeoInput, out: GeoFact[]): void {
   // Camera inside a character.
   for (const p of panes) {
     const cam = cameraOf(env, p.index);
-    if (!cam) continue;
+    // A shot through somebody's eyes has its camera where they are.
+    if (!cam || p.motivation === "pov" || p.shot === "POV") continue;
     for (const c of castOf(env, p.index)) {
       const pos = posOf(env, p.index, c.id)!;
       const metres = dist2([cam.x, cam.y], pos);

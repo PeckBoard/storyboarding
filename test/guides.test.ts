@@ -8,13 +8,13 @@ import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks } from "../src/autopilot";
-import { getRound } from "../src/fixdesk";
+import { getRound, learned, listRounds } from "../src/fixdesk";
 import { type PoseGuide, REACH, drawPose, figureIn } from "../src/mannequin";
 import { Canvas, grow, maskXpm } from "../src/raster";
 import { getLedgerEntry, ledgerLite } from "../src/records";
 import { decideWords, wordCases } from "../src/rounds";
 import { drawSetMock, mockLabel, standingHeight } from "../src/setMock";
-import { getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
+import { getPanes, getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
 import { type EnvModel, emptyEnv } from "../src/types";
 import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, ok, png, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 
@@ -336,6 +336,101 @@ describe("a round of guided fixes", () => {
     // Two images a pane and no more; what is left stays open.
     expect(getRound(s.runId, s.reviewId)!.tickets).toHaveLength(9);
     expect(ledgerLite(s.runId).filter((e) => e.status === "open").map((e) => e.message)).toEqual(["Thumb on the wrong side"]);
+  });
+
+  it("a pane that keeps being rejected learns from every try, over all rounds, and goes on from a nearly right image", () => {
+    // The live run's S9-13: nine images, each rejected for something else.
+    const s = closed();
+    resume(s, { more_rounds: 3, trial_panes: [3] });
+    timer();
+    const points = "- One raised rail in front of Alex, past the chair.";
+    arbitrate(s, () => ({ decision: "drawing", must_change: points }));
+    const brief = () => s.host.sent[s.host.sent.length - 1].text;
+    const checks = (off: string[] = []) => Object.fromEntries(["figure", "sides", "depth", "set"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
+    const judge = (extra: { reason: string } & Record<string, unknown>) => {
+      const me = arb(s);
+      const c = ok("sbr_arbiter_next", {}, me).case;
+      expect(c.kind).toBe("fix_image");
+      for (const x of [{ pane: 3 }, { pane: 3, fix: c.fix_image.ticket }, { pane: 3, guide: c.fix_image.ticket }]) ok("sbr_pane_image", x, me);
+      return { c, me, say: { case_id: c.case_id, evidence: c.evidence, decision: "reject", ...extra } };
+    };
+
+    const one = handIn(s);
+    const a = judge({ reason: "The rail is far too low in this image." });
+    ok("sbr_arbiter_decide", a.say, a.me);
+    // Second try of the round: told why, from the block picture again.
+    expect(desk(s).t).toMatchObject({ again: "The rail is far too low in this image." });
+    expect(desk(s).t.start).toBeUndefined();
+    expect(brief()).toContain("PAINT OVER THE SET PLAN");
+    const two = handIn(s);
+    const b = judge({ reason: "The red strip is on the left arm; it belongs on the right.", nearly_right: true });
+    // Nearly right is a claim about the layout, and has to be shown.
+    expect(err("sbr_arbiter_decide", b.say, b.me)).toContain("checks.sides must be ok");
+    expect(err("sbr_arbiter_decide", { ...b.say, checks: checks(["depth"]) }, b.me)).toContain("checks.depth must be ok");
+    ok("sbr_arbiter_decide", { ...b.say, checks: checks(["figure"]) }, b.me);
+    timer();
+    expect(run(s.runId)).toMatchObject({ status: "needs-owner", trial: null });
+    // Rejected images never become the pane's drawing.
+    const first = getRound(s.runId, s.reviewId)!.tickets.find((t) => t.id === one)!;
+    expect(getPanes(s.runId, run(s.runId).sb_rev)[3].image).toBe(first.orig_sha);
+
+    // The next round, another day: it goes on from the second image.
+    vi.setSystemTime(Date.now() + 3_600_000);
+    resume(s, { more_rounds: 3, trial_panes: [3] });
+    timer();
+    arbitrate(s, () => ({ decision: "drawing", must_change: points }));
+    const third = desk(s);
+    expect(third.t).toMatchObject({ start: { ticket: two, why: b.say.reason }, before: ["The rail is far too low in this image."] });
+    expect(brief()).toContain("EDIT THAT IMAGE");
+    expect(brief()).toContain(`/fixes/${two}.png`);
+    expect(brief()).toContain("- The rail is far too low in this image.");
+    expect(brief()).toContain(points);
+    expect(brief()).not.toContain("PAINT OVER THE SET PLAN");
+    // The rejected image itself is no answer; the edit needs no new pose.
+    const again = `.storyboards/${s.runId}/fixes/${third.t.id}.png`;
+    s.host.files[again] = s.host.files[`.storyboards/${s.runId}/fixes/${two}.png`];
+    expect(err("sbr_fix_proposed", { ticket_id: third.t.id, path: again }, third.sid)).toContain("the image that was rejected, unchanged");
+    const edit = (salt: string) => {
+      const { sid, t } = desk(s);
+      const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
+      s.host.files[path] = png(100, 80, salt);
+      ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
+      ended(sid);
+      return t.id;
+    };
+    edit("edit 1");
+    // The arbiter knows what it was made from, and still compares with the plan.
+    const c = judge({ reason: "The chair has moved to the left edge." });
+    expect(c.c.fix_image).toMatchObject({ edit_of: expect.stringContaining(two), expected: expect.any(String) });
+    ok("sbr_arbiter_decide", c.say, c.me);
+    expect(desk(s).t).toMatchObject({ start: { ticket: two }, again: "The chair has moved to the left edge." });
+    expect(brief()).toContain("- The chair has moved to the left edge.");
+    edit("edit 2");
+    const d = judge({ reason: "The chair is still at the left edge." });
+    ok("sbr_arbiter_decide", d.say, d.me);
+    timer();
+
+    // Two edits of it failed: the next try starts from nothing, and still
+    // knows all that went wrong. It never stops trying.
+    vi.setSystemTime(Date.now() + 3_600_000);
+    resume(s, { more_rounds: 3, trial_panes: [3] });
+    timer();
+    arbitrate(s, () => ({ decision: "drawing", must_change: points }));
+    const fifth = desk(s).t;
+    expect(fifth.start).toBeUndefined();
+    expect(fifth.hint).toBeDefined();
+    expect(fifth).toMatchObject({ again: "The chair is still at the left edge.", before: ["The chair has moved to the left edge.", b.say.reason, "The rail is far too low in this image."] });
+    expect(brief()).toContain("PAINT OVER THE SET PLAN");
+    expect(brief()).toContain("none of it may come back");
+    // Once the drawing changes, the old tries say nothing about it any more.
+    handIn(s);
+    const e = judge({ decision: "accept", reason: "All of it is where the plan has it.", checks: checks() });
+    ok("sbr_arbiter_decide", e.say, e.me);
+    const now = getPanes(s.runId, run(s.runId).sb_rev)[3].image!;
+    expect(now).not.toBe(first.orig_sha);
+    const past = (sha: string) => learned(run(s.runId), listRounds(s.runId), first.label, 3, sha, false);
+    expect(past(first.orig_sha).again).toBe("The chair is still at the left edge.");
+    expect(past(now)).toEqual({});
   });
 
   it("takes a pane with nobody in the shot, however dark its set is", () => {

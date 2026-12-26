@@ -5,8 +5,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks, reviewBound } from "../src/autopilot";
 import { getRound } from "../src/fixdesk";
-import { ledgerLite } from "../src/records";
-import { planCases, unchangedSince } from "../src/rounds";
+import { getLedgerEntry, ledgerLite } from "../src/records";
+import { arbiterApply } from "../src/room";
+import { comparesPanes, planCases, unchangedSince } from "../src/rounds";
 import { getEnv, getReview, listReviews, putEnv, putReview, putRun } from "../src/store";
 import { emptyEnv } from "../src/types";
 import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, everySaid, expireWindow, ok, personWords, png, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
@@ -247,6 +248,37 @@ describe("more fix rounds", () => {
     // The owner's own flow asks as before.
     const r = here();
     expect(unchangedSince({ ...r, settings: { ...r.settings, autonomous: false } }, later)(e)).toBe(false);
+  });
+
+  it("what was said not to be fixed on a drawing is not asked again until that drawing changes", () => {
+    const s = closed();
+    putRun({ ...run(s.runId), status: "reviewing", env_rev: 1 });
+    const at = getReview(s.runId, s.reviewId)!;
+    putReview({ ...at, env_rev: 1 });
+    const geo = byMsg(s, "Alex stands outside").id;
+    const thumb = byMsg(s, "Thumb").id;
+    for (const id of [geo, thumb]) arbiterApply(run(s.runId), id, "open", "arb-1", "It still shows in this very drawing.", "Change it");
+    // Everything around them changed: the panes beside them, and the set.
+    const doc = s.host.docs[`panes/${s.runId}:1`] as any;
+    const redraw = (rev: number, panes: number[]) => void (s.host.docs[`panes/${s.runId}:${rev}`] = { ...doc, sb_rev: rev, items: doc.items.map((p: any) => (panes.includes(p.index) ? { ...p, image: `new-${rev}` } : p)) });
+    redraw(2, [0, 2, 4]);
+    const env = getEnv(s.runId, 1)!;
+    putEnv({ ...env, env_rev: 2, items: [...env.items, { ...env.items[0], id: "NEW" }] });
+    const later = { ...at, id: "rvlater", kind: "change" as const, sb_rev: 2, env_rev: 2, change_ids: [] };
+    const same = (review: any, id: string) => unchangedSince(run(s.runId), review)(ledgerLite(s.runId).find((e) => e.id === id)!);
+    expect([same(later, geo), same(later, thumb)]).toEqual([true, true]);
+    // Its own drawing changed: asked.
+    redraw(3, [1, 3]);
+    expect([same({ ...later, sb_rev: 3 }, geo), same({ ...later, sb_rev: 3 }, thumb)]).toEqual([false, false]);
+    // Its camera moved: a finding measured against the plan is asked, a thumb is not.
+    putEnv({ ...env, env_rev: 3, cameras: { "3": { ...env.cameras["3"], yawDeg: 90 }, "1": { ...env.cameras["3"] } } });
+    expect([same({ ...later, env_rev: 3 }, geo), same({ ...later, env_rev: 3 }, thumb)]).toEqual([false, true]);
+    // Said to be fixed after all: nothing is held against it any more.
+    arbiterApply(run(s.runId), thumb, "fixed", "arb-1", "The thumb is right now.", null);
+    expect(getLedgerEntry(s.runId, thumb)!.refused).toBeNull();
+    // A finding that compares panes is asked when the other one changed.
+    expect(["Jacket is shorter than in the previous pane", "Rail height differs from S9-12", "Continuity: hair is loose"].map((m) => comparesPanes(m, "S9-13"))).toEqual([true, true, true]);
+    expect(["The rail in S9-13 is too low", "Six fingers on the left hand"].map((m) => comparesPanes(m, "S9-13"))).toEqual([false, false]);
   });
 
   it("a reviewer asked about a finding after its review sees the pane as it is now, and which file that is", () => {

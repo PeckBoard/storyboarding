@@ -357,6 +357,21 @@ expected, and judged against it.
   with a limb that is too long is refused. The arbiter compares with that same
   picture. Measured on the live run: set objects 0.5 to 2.5% of the frame off,
   against 4 to 11% for edits of the old drawing.
+- **Tries that learn** (1.13.4; `learned`, fixdesk.ts): one pane of the live run
+  had nine images rejected, each for something else, because every image was made
+  from nothing and a round knew nothing of the one before. As long as a pane's
+  drawing is unchanged, a new ticket carries why its images were rejected over
+  all rounds (`again`, `before`) and the last pose (`hint`). The arbiter may
+  reject a whole-pane image as `nearly_right`, with the layout checks answered:
+  the next ticket then has `start` and EDITS that image. After two failed edits
+  of it, or when the pane's camera or places change, a try starts from the block
+  picture again. Nothing stops the tries but the rounds and `PANE_IMAGES`.
+- **Not asked twice** (1.13.4; `refused`): when the originator or the arbiter said
+  that a finding is not fixed, it is not proposed as fixed again on that very
+  image. Exceptions: a finding about the set when the pane's camera, places or
+  plan changed, and one that compares panes (`comparesPanes`).
+- A shot through a character's eyes (`POV`, motivation `pov`) has no
+  `camera_inside` finding (1.13.4).
 - **Which file is current** (1.13.3; `sbr_files`): an accepted fix stays in
   `fixes/` beside the rejected ones and `panes/` keeps the first drawing, so the
   folders do not tell. The tool answers pane label → file for a storyboard

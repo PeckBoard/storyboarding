@@ -16,7 +16,7 @@
 //
 //   guide/<run>:pose:<ledger>  { pane, sha, guide, by_session, at }
 
-import { type FixAsk, type FixTicket, findTicket, fixPath, fixesDir, getRound, putRound } from "./fixdesk";
+import { type FixAsk, type FixTicket, findTicket, fixPath, fixesDir, getRound, pastLines, putRound } from "./fixdesk";
 import { writeFile } from "./host";
 import { figureIn, limbShares, JOINTS, type HandPose, type Joint, PARTS, type Part, type Pose, type PoseGuide, REACH, type Drawn, drawPose } from "./mannequin";
 import { noteLooked } from "./arbiter";
@@ -449,7 +449,7 @@ export function blockSteps(run: Run, t: FixTicket, convert: string[]): string[] 
     ...planSizes(run, t.pane),
     "   - Keep the body where the plan's block stands. A hand that holds or touches something ends ON that thing in the picture.",
     "   - depth.<joint> says \"front\" or \"back\" for a limb pointing toward or away from the viewer; hands as { r: { dir, palm, curl }, l: … }.",
-    ...(t.pose ? [`   Your last pose, to start from: ${JSON.stringify(t.pose.figures)}`] : []),
+    ...(t.pose ?? t.hint ? [`   Your last pose, to start from: ${JSON.stringify((t.pose ?? t.hint)!.figures)}`] : []),
     "3. Make the base with the command it answers and look at it.",
     "4. Generate ONE image with the BASE as the picture to edit (open it last) and the old drawing and the character sheets as references only:",
     "   \"Turn this block-out into the finished storyboard frame. Every block becomes the real object it stands for, at exactly this place and size,",
@@ -497,7 +497,7 @@ export function limbBrief(run: Run, t: FixTicket): string {
     `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
     "BODY PART: only the wrong part is painted again, over a mannequin; all else keeps its own pixels:",
     ...t.asks.map((x) => `- ${x.ledger_id} · ${x.severity} · box [${x.box.map((v) => Math.round(v * 1000) / 1000).join(", ")}]: ${x.message}${x.fix ? ` FIX: ${x.fix}` : ""}`),
-    ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
+    ...pastLines(t),
     "",
     `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) and at the character's reference sheet.`,
     ...(saved.length ? [`   The anatomy reviewer posed it; start from this: ${saved.map((x) => `${x.id}: ${JSON.stringify(x.p!.guide)}`).join(" · ")}`] : []),

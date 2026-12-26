@@ -862,6 +862,9 @@ export interface LedgerEntry {
   settled?: SettledRationale | null;
   /// How often the arbiter decided it on the evidence `fp`: at most twice.
   arbitrated?: { n: number; fp: EvidenceFingerprint } | null;
+  /// What its pane showed when its originator, or the arbiter, last said that
+  /// it is NOT fixed: the same drawing is not proposed as fixed again.
+  refused?: EvidenceFingerprint | null;
   /// Kept open: what must change, and whether it went to a fix yet.
   ruling?: { text: string; at: string; routed: boolean } | null;
 }
@@ -886,6 +889,7 @@ export type LedgerLite = Pick<
   | "updated_at"
   | "originator"
   | "arbitrated"
+  | "refused"
   | "ruling"
 > & {
   pending_resolution?: Omit<PendingResolution, "rationale" | "evidence" | "counter"> | null;

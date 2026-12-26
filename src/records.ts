@@ -809,6 +809,7 @@ function ledgerLiteOf(e: LedgerEntry): LedgerLite {
       : null,
     settled: s ? { status: s.status, kind: s.kind, at: s.at } : null,
     ...(e.arbitrated ? { arbitrated: e.arbitrated } : {}),
+    ...(e.refused ? { refused: e.refused } : {}),
     ...(e.ruling ? { ruling: { ...e.ruling, text: e.ruling.text.slice(0, 160) } } : {}),
   };
 }
