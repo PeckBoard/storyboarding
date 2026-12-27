@@ -4,7 +4,7 @@ A Peckboard plugin that reviews a storyboard against its manuscript with one
 Peckboard session per reviewer role, and shows the review live on a page.
 It replaces the Blender-based `storyboard-review` skill workflow.
 
-Eleven reviewers check every pane — dialogue, anatomy, character, environment,
+Twelve reviewers check every pane — dialogue, anatomy, character, environment,
 shot grammar, story coverage, cold read, timing & sound, geospatial (2D),
 framing (3D) and inventory — while an environment model, drawn as a 2D plan and
 a 3D view, feeds **computed** geometry checks (180° line, routes through walls,

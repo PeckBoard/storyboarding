@@ -27,6 +27,8 @@ export interface SetMock {
   /// What is visible, from left to right.
   objects: MockObject[];
   notes: string[];
+  /// What one sees of each thing, as a box: id → [x0, y0, x1, y1], 0–1 of the frame.
+  extents: Record<string, [number, number, number, number]>;
 }
 
 const WALL: RGB = [176, 182, 192];
@@ -302,7 +304,7 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, give
 
   // Outlines, and where each thing is seen.
   const ink = canvas.colour(LINE);
-  const seen = [...shapes, ...figures].map(() => ({ n: 0, x: 0, y: 0, lo: W, hi: 0 }));
+  const seen = [...shapes, ...figures].map(() => ({ n: 0, x: 0, y: 0, lo: W, hi: 0, top: H, low: 0 }));
   const edge: number[] = [];
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
@@ -315,6 +317,8 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, give
         s.y += y;
         if (x < s.lo) s.lo = x;
         if (x > s.hi) s.hi = x;
+        if (y < s.top) s.top = y;
+        if (y > s.low) s.low = y;
       }
       if ((x + 1 < W && canvas.owner[i + 1] !== o) || (y + 1 < H && canvas.owner[i + W] !== o)) edge.push(i);
     }
@@ -338,26 +342,31 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, give
     for (const [a, b, c, d] of FACES) for (const [p, q] of [[a, b], [b, c], [c, d], [d, a]]) line3(s.corners[p], s.corners[q], colour, mark);
     if (hi - lo < 4 && low - top < 4) return;
     const n = Math.max(1, hi - lo) * Math.max(1, low - top);
-    seen[i] = { n, x: ((lo + hi) / 2) * n, y: (top + (low - top) * 0.2) * n, lo, hi };
+    seen[i] = { n, x: ((lo + hi) / 2) * n, y: (top + (low - top) * 0.2) * n, lo, hi, top, low };
   });
 
   // One entry per thing: a character is three blocks.
   const objects: (MockObject & { y: number; cx: number })[] = [];
-  const byId = new Map<string, { n: number; x: number; y: number; lo: number; hi: number; s: Shape }>();
+  const byId = new Map<string, { n: number; x: number; y: number; lo: number; hi: number; top: number; low: number; s: Shape }>();
+  const extents: SetMock["extents"] = {};
+  const r4 = (v: number) => Math.round(v * 10000) / 10000;
+  const box = (e: { lo: number; hi: number; top: number; low: number }): [number, number, number, number] => [r4(e.lo / W), r4(e.top / H), r4((e.hi + 1) / W), r4((e.low + 1) / H)];
   shapes.forEach((s, i) => {
     if (s.kind === "wall" || !seen[i].n) return;
     const k = `${s.kind}:${s.id}`;
     const e = byId.get(k);
     if (!e) byId.set(k, { ...seen[i], s });
-    else Object.assign(e, { n: e.n + seen[i].n, x: e.x + seen[i].x, y: e.y + seen[i].y, lo: Math.min(e.lo, seen[i].lo), hi: Math.max(e.hi, seen[i].hi) });
+    else Object.assign(e, { n: e.n + seen[i].n, x: e.x + seen[i].x, y: e.y + seen[i].y, lo: Math.min(e.lo, seen[i].lo), hi: Math.max(e.hi, seen[i].hi), top: Math.min(e.top, seen[i].top), low: Math.max(e.low, seen[i].low) });
   });
   figures.forEach((f, j) => {
     const e = seen[shapes.length + j];
+    if (e.n) extents[f.id] = box(e);
     if (e.n) objects.push({ id: f.id, name: f.name, kind: "character", x: Math.round((e.x / e.n / W) * 1000) / 1000, from: Math.round((e.lo / W) * 1000) / 1000, to: Math.round((e.hi / W) * 1000) / 1000, share: Math.round((e.n / (W * H)) * 1000) / 1000, distance_m: Math.round(f.distance * 10) / 10, y: e.y / e.n, cx: e.x / e.n });
   });
   for (const e of byId.values()) {
     const share = e.n / (W * H);
     if (share < 0.0006) continue;
+    extents[e.s.id] = box(e);
     const mid = e.s.corners.reduce((a, c) => [a[0] + c[0] / 8, a[1] + c[1] / 8, a[2] + c[2] / 8] as Vec3, [0, 0, 0] as Vec3);
     const d = sub(mid, basis.e);
     const r3 = (v: number) => Math.round(v * 1000) / 1000;
@@ -385,5 +394,5 @@ export function drawSetMock(env: EnvModel, pane: number, camera: EnvCamera, give
     canvas.text(text, x + 4, y + 3, 2, white);
   }
   if (!objects.length) notes.push("nothing of the set but walls and floor is in this camera's view");
-  return { canvas, notes, objects: objects.map(({ y: _y, cx: _cx, ...o }) => o).sort((a, b) => a.x - b.x) };
+  return { canvas, notes, extents, objects: objects.map(({ y: _y, cx: _cx, ...o }) => o).sort((a, b) => a.x - b.x) };
 }

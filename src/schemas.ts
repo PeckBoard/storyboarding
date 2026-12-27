@@ -378,6 +378,19 @@ export const ROLE_SCHEMAS: Record<ReviewerRole, RoleSchema> = {
       },
     },
   },
+  /// What it measured with sbr_measure: one row per thing that is off.
+  scale: {
+    measures: {
+      kind: "rows",
+      of: {
+        pane: { kind: "pane", req: true },
+        id: { kind: "string", max: 80, req: true },
+        against: { kind: "string", max: 80 },
+        off_pct: { kind: "number", min: -1000, max: 1000 },
+        note: { kind: "string", max: TEXT },
+      },
+    },
+  },
 };
 
 /// The one report key every role may send: a short headline for its view.

@@ -110,7 +110,7 @@ const ROUTES: Record<string, Handler> = {
   // (history.ts); and a guide picture drawn now: what a fix image was compared
   // with (`ticket=`) or a finding's example (`ledger=`).
   [`GET ${API}/history`]: (_body, query) => historyRoute(queryParam(query, "id") ?? "", queryParam(query, "pane")),
-  [`GET ${API}/guide`]: (_body, query) => guideRoute(queryParam(query, "id") ?? "", queryParam(query, "ticket"), queryParam(query, "ledger")),
+  [`GET ${API}/guide`]: (_body, query) => guideRoute(queryParam(query, "id") ?? "", queryParam(query, "ticket"), queryParam(query, "ledger"), queryParam(query, "target"), queryParam(query, "v")),
   // The owner's chat about the run (ask.ts): opens it, or asks in it.
   [`POST ${API}/ask`]: (body, _q, payload) => askRoute(body ?? {}, userOf(payload)),
   // The owner makes a version of a pane its drawing (userActions.ts).

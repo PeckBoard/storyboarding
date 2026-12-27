@@ -815,6 +815,20 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "then audit it against the environment model and the panes: missing items, wrong room, wrong",
     "size. Report your required list and the audit result per item.",
   ],
+  scale: [
+    "Check that everything is drawn at the SIZE it has: a bed, a door, a locker, a rail and a console against the",
+    "people beside them, against the set plan, and against the same thing in the panes before and after.",
+    "MEASURE, do not judge by eye. In every pane with somebody and a large thing, or two large things:",
+    "sbr_set_mock({ pane }) shows what the plan's camera sees. Then mark each of them AS DRAWN with",
+    "sbr_measure({ pane, marks: [{ id, box }] }): id as the set plan names it (an item or a character), box the outline",
+    "of what one sees of it, [x, y, w, h] in 0–1 of the pane. It answers how far each is off the plan, and how",
+    "far each PAIR is off against each other (a slab 38% too tall beside whoever lies on it).",
+    "More than 15% off against each other is a finding (MAJOR over 30%), with those numbers in the evidence,",
+    "a box around the thing of the wrong size, and the set plan as its example ({ kind: \"set\", note }).",
+    "A thing that keeps its size in the plan and changes it between two panes of one scene is a finding too:",
+    "measure it in both. Do not report a pair when one of them is cut by the frame in the drawing or in the mock.",
+    "Report every pair that was off with sbr_report: measures[{ pane, id, against, off_pct, note }].",
+  ],
 };
 
 /// The issue sweep (docs/WRITER.md, Issue Sweep): every reviewer but the cold

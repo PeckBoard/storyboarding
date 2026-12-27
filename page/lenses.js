@@ -959,6 +959,28 @@ function lensInventory(ctx) {
   return out;
 }
 
+// ── 12 Scale ─────────────────────────────────────────────────────────────────
+
+function lensScale(ctx) {
+  const ms = rows(rep(ctx, "scale").measures);
+  const doneN = ctx.scope.filter((i) => reached(ctx, "scale", i)).length;
+  const off = (m) => (m.off_pct === undefined || m.off_pct === null ? "—" : `${m.off_pct > 0 ? "+" : ""}${m.off_pct}%`);
+  return [
+    lensHead(ctx, "scale", "Everything at the size it has: against the people, the set plan and the panes around it"),
+    h(
+      "div",
+      { class: "kv" },
+      h("div", {}, h("b", { class: ms.length ? "red" : "", text: String(ms.length) }), h("span", { text: "Pairs off" })),
+      h("div", {}, h("b", { text: ctx.scope.length ? Math.round((doneN / ctx.scope.length) * 100) + "%" : "—" }), h("span", { text: "Panes checked" })),
+    ),
+    lc(
+      "Measured",
+      "more than 15% off against each other",
+      ms.length ? table(["Pane", "Thing", "Against", "Off", "Note"], ms.map((m) => tr([ctx.label(m.pane), h("code", { text: m.id }), m.against || "—", off(m), m.note || ""]))) : muted("Nothing measured off yet."),
+    ),
+  ];
+}
+
 // ── environment builder (not a reviewer: a summary of the model) ────────────
 
 function lensBuilder(ctx) {
@@ -1061,6 +1083,7 @@ const LENSES = {
   geospatial: lensGeospatial,
   framing: lensFraming,
   inventory: lensInventory,
+  scale: lensScale,
   environment_builder: lensBuilder,
 };
 

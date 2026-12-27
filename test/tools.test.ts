@@ -77,7 +77,7 @@ describe("sbr_start", () => {
     const acts: any = host.docs[`activity/${r.run.id}`];
     expect(acts.items.map((a: any) => a.text)).toEqual([
       "Orchestrator session started",
-      expect.stringContaining("Run started: Chapter 4 — Airlock · 11 reviewer roles"),
+      expect.stringContaining("Run started: Chapter 4 — Airlock · 12 reviewer roles"),
     ]);
   });
 
@@ -255,7 +255,7 @@ describe("sbr_get", () => {
     const run = call("sbr_start", GOOD).run;
     const r = call("sbr_get", { id: run.id });
     expect(r.run.id).toBe(run.id);
-    expect(r.run.settings.roles.length).toBe(11);
+    expect(r.run.settings.roles.length).toBe(12);
     expect(r.activity.map((a: any) => a.status)).toEqual(["info", "info"]);
     expect(r.activity_cut).toBe(false);
   });
@@ -320,7 +320,7 @@ describe("the page routes share the tool code", () => {
     const got = authed("GET", `${API}/run`, `id=${id}`);
     expect(got.status).toBe(200);
     expect(got.json.run.id).toBe(id);
-    expect(got.json.roles.length).toBe(17);
+    expect(got.json.roles.length).toBe(18);
     expect(got.json.phases[0]).toEqual({ id: "ingest", label: "Ingest" });
     expect(got.json.phases[2]).toEqual({ id: "intake", label: "Intake" });
     expect(got.json.phases[4]).toEqual({ id: "drawing", label: "Draw" });

@@ -39,7 +39,7 @@ export function whyOf(v, versions) {
   return v.edit_of ? `An edit of version ${v.edit_of}. No reason was kept.` : versions.length ? "No reason was kept." : "";
 }
 
-/// o: { images, load(pane), guide({ ticket } | { ledger }), ask(pane | null, question), use(pane, version), openSession(id), onPane(index) }
+/// o: { images, load(pane), guide({ ticket } | { ledger } | { target: pane, v }), ask(pane | null, question), use(pane, version), openSession(id), onPane(index) }
 export function createHistoryView(o) {
   const el = h("div", { class: "hv", testid: "sb-history" });
   let pane = null;
@@ -49,6 +49,7 @@ export function createHistoryView(o) {
   let error = "";
   let sel = null; // the version compared
   let example = null; // the finding whose example is shown instead
+  let tver = null; // the version of the target picture shown
   let at = 0;
   let loading = false;
   let shown = "";
@@ -180,6 +181,41 @@ export function createHistoryView(o) {
     return [cur ? figure("Now", `version ${cur.n}`, stored(cur.sha, `Version ${cur.n}`, `Version ${cur.n}`)) : null, figure("Example", g.note || "", p)].filter(Boolean);
   }
 
+  // ── the target picture the reviewers agree on ──────────────────────────────
+  function targetCard() {
+    const t = data.target;
+    if (!t || !t.versions.length) return null;
+    const last = t.versions[t.versions.length - 1];
+    const v = t.versions.find((x) => x.v === tver) || (t.settled && t.versions.find((x) => x.v === t.settled.v)) || last;
+    const g = guide(`g:${pane}:${t.review_id}:${v.v}`, { target: pane, v: v.v });
+    const state = t.settled
+      ? t.settled.by === "all"
+        ? ["ok", `Agreed · version ${t.settled.v}`]
+        : t.settled.by === "arbiter"
+          ? ["warn", `Settled by the arbiter · version ${t.settled.v}`]
+          : ["pend", `Nobody answered · version ${t.settled.v}`]
+      : t.pass
+        ? ["warn", t.pass < 3 ? `Being agreed on · pass ${t.pass} of 2` : "Split · with the arbiter"]
+        : ["pend", "Not settled"];
+    const who = (a) => (a.agreed === last.v ? ["ok", "Agrees"] : a.agreed ? ["warn", `Agreed to version ${a.agreed}`] : t.waiting.includes(a.role) ? ["pend", "Asked"] : ["pend", "No answer"]);
+    return h("section", { class: "hvc", testid: "sb-target" },
+      h("h4", {}, "Target picture ", h("span", { class: `k ${state[0]}`, text: state[1] })),
+      h("p", { class: "hvn", text: t.current ? "What the reviewers agree the next image of this pane must show. Drawn from the set plan, to scale; no image is generated for it." : "Agreed for an earlier drawing of this pane." }),
+      h("div", { class: "hvtg" },
+        figure(`Version ${v.v}`, v.by, pic(g.url, `Target picture, version ${v.v}`, null, null, g.error)),
+        h("div", {},
+          v.points.length ? h("ol", { class: "hvpts" }, v.points.map((p) => h("li", { text: p }))) : h("p", { class: "hvn", text: "No points yet: the picture alone." }),
+          t.asked.length ? h("ul", { class: "hvwho" }, t.asked.map((a) => h("li", {}, h("span", { class: `k ${who(a)[0]}`, text: who(a)[1] }), " ", a.role))) : null,
+          t.settled ? h("p", { class: "hvn", text: t.settled.why }) : t.waiting.length ? h("p", { class: "hvn", text: `Waiting for: ${t.waiting.join(", ")}.` }) : null)),
+      h("ol", { class: "hvtv" }, t.versions.map((x) => h("li", { class: x === v ? "sel" : "" },
+        h("button", { type: "button", testid: "sb-target-version", "aria-pressed": x === v ? "true" : "false", onclick: () => {
+          tver = x.v;
+          draw();
+        } }, `Version ${x.v} · ${x.by}`),
+        h("p", { text: x.why }),
+        h("p", { class: "dim", text: [day(x.at), x.figures ? `${x.figures} figure${x.figures === 1 ? "" : "s"} posed` : ""].filter(Boolean).join(" · ") })))));
+  }
+
   function draw() {
     const nav = (d, label, text) => h("button", { class: "btn ghost", type: "button", "aria-label": label, testid: d < 0 ? "sb-history-prev" : "sb-history-next", disabled: pane === null || pane + d < 0 || pane + d >= count, onclick: () => o.onPane(pane + d) }, text);
     const head = h("div", { class: "hvtop" }, h("h3", {}, data ? data.label : "", " ", h("span", { class: "dim", text: pane === null ? "" : `Pane ${pane + 1} of ${count}` })), nav(-1, "Previous pane", "‹"), nav(1, "Next pane", "›"), h("span", { class: "sp" }), askAll);
@@ -239,6 +275,7 @@ export function createHistoryView(o) {
             ex ? null : choose(v),
             strip,
             data.tries.waiting ? h("p", { class: "hvn", text: "A new image of this pane is on the fix desk's list." }) : null),
+          targetCard(),
           h("section", { class: "hvc" }, h("h4", { text: "Findings on this pane" }), findings.length ? h("ul", { class: "hvf" }, findings) : h("p", { class: "hvn", text: "None." }), data.findings_cut ? h("p", { class: "hvn", text: `${data.findings_cut} older ones are not listed.` }) : null)),
         h("section", { class: "hvc hvwhy" }, h("h4", { text: "Why it looks like this" }), data.row ? h("p", { class: "hvn", text: `The shot: “${data.row.action}”` }) : null, h("ol", {}, why), form, msg)),
     );
@@ -259,6 +296,7 @@ export function createHistoryView(o) {
         error = "";
         sel = null;
         example = null;
+        tver = null;
         used = "";
         shown = "";
         msg.textContent = NOTE;
@@ -295,6 +333,18 @@ export const HISTORY_CSS = `
 .hvt { position: absolute; left: 8px; top: 8px; background: rgba(10, 11, 15, 0.8); color: #eceef4; padding: 2px 7px; border-radius: 6px; font-size: 10.5px; }
 .hvbox { position: absolute; border: 2px solid var(--amb); border-radius: 4px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
 .hvwords { padding: 16px; border: 1px solid var(--bd2); border-radius: 10px; font-size: 14px; }
+.hvtg { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 1fr); gap: 14px; margin-top: 10px; align-items: start; }
+.hvtg figure { margin: 0; min-width: 0; }
+.hvtg figcaption { color: var(--t2); font-size: 12px; margin-top: 6px; }
+.hvtg figcaption b { color: var(--tx); }
+.hvc h4 .k { margin-left: 6px; font-weight: 500; }
+.hvpts { margin: 0 0 12px; padding-left: 18px; display: grid; gap: 5px; }
+.hvwho { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; color: var(--t2); }
+.hvtv { list-style: none; margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--bd); display: grid; gap: 9px; }
+.hvtv li button { font-weight: 600; font-size: 12.5px; color: var(--tx); padding: 0; text-align: left; }
+.hvtv li.sel button { color: var(--ac); }
+.hvtv li p { margin: 2px 0 0; color: var(--t2); overflow-wrap: anywhere; }
+.hvtv li p.dim { color: var(--t3); font-size: 11.5px; }
 .hvstrip { display: flex; gap: 10px; margin-top: 14px; overflow-x: auto; padding: 2px 2px 8px; }
 .hvv { width: 150px; flex: none; text-align: left; display: grid; gap: 5px; justify-items: start; color: var(--t2); }
 .hvv .hvp { width: 100%; border-width: 2px; }
@@ -329,6 +379,7 @@ export const HISTORY_CSS = `
 .hverr { color: var(--red); margin: 0 0 10px; }
 @media (max-width: 900px) {
   .hvmain { grid-template-columns: minmax(0, 1fr); }
+  .hvtg { grid-template-columns: minmax(0, 1fr); }
   .hvf li { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .hvf li > .btn { justify-self: start; }
   .hvuse { flex-direction: column; align-items: flex-start; }

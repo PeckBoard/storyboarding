@@ -483,7 +483,7 @@ export function blockSteps(run: Run, t: FixTicket, convert: string[]): string[] 
     ...planSizes(run, t.pane),
     "   - Keep the body where the plan's block stands. A hand that holds or touches something ends ON that thing in the picture.",
     "   - depth.<joint> says \"front\" or \"back\" for a limb pointing toward or away from the viewer; hands as { r: { dir, palm, curl }, l: … }.",
-    ...(t.pose ?? t.hint ? [`   Your last pose, to start from: ${JSON.stringify((t.pose ?? t.hint)!.figures)}`] : []),
+    ...(t.pose ?? t.hint ? [`   ${t.target && !t.pose ? "The pose the reviewers AGREED on. Use it as it is; change a joint only where sbr_pose names a problem" : "Your last pose, to start from"}: ${JSON.stringify((t.pose ?? t.hint)!.figures)}`] : []),
     "3. Make the base with the command it answers and look at it.",
     "4. Generate ONE image with the BASE as the picture to edit (open it last) and the old drawing and the character sheets as references only:",
     "   \"Turn this block-out into the finished storyboard frame. Every block becomes the real object it stands for, at exactly this place and size,",
@@ -581,6 +581,7 @@ export function checksOf(t: FixTicket): Check[] {
     { key: "sides", ask: "is every named object of the mock that the drawing shows on the same side of the frame and in the same left-to-right order?" },
     { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock?" },
     { key: "set", ask: "does the drawing add no large object or opening that the mock does not have?" },
+    ...(t.target ? [{ key: "target", ask: `is every point of the agreed target picture right in the image (sbr_target({ pane: ${t.pane} }) lists them), each thing at the size it has there against the people?` }] : []),
   ];
 }
 

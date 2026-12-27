@@ -1731,3 +1731,43 @@ name "Artist", initials "AR").
   press never blurs the search box.
 - The New run form does not prefer an un-limited model: core's
   `peckboard_list_models` exposes no usage-limit state.
+
+## Target Pictures
+
+**1.16.0** (`src/target.ts`). `sbr_resume({ more_rounds, targets: true })`: before a
+fix round paints a pane, the reviewers agree on ONE picture of what its next image
+must show. The run needs a set plan, and gets a `scale` reviewer from then on.
+
+- **The picture is drawn by the plugin**, from the set plan, to scale: the set as
+  blocks (`setMock.ts`), the characters posed in it as mannequins (`blockOut`), and
+  at most eight short points for what a block cannot show. No image is generated
+  for it, so it has no anatomy or sizes of its own to get wrong.
+- **Who is asked**: every reviewer role with an open finding on the pane that
+  judges drawings, the scale reviewer, and the anatomy reviewer when somebody
+  is placed in the shot. Each in a FRESH session (one from
+  before an update does not know the tools), one message per role for all its
+  panes.
+- **`sbr_target({ pane })`** shows the newest version with its points, every
+  version (who, why), who agreed and the pane's open findings. `agree: true` is
+  refused before the session was shown that version. `change: { why, points?,
+  figures?, absent? }` makes a new version; a pose the body cannot take, or out
+  of the place the plan has, is refused. The set itself is not changed here:
+  that is the arbiter's plan-or-drawing case before it.
+- **Two passes.** Pass 1 ends when everybody asked has answered, when a
+  session's turn ended twice without it (reminded once), or after 25 minutes.
+  Everybody agreed to the newest version: settled. Else pass 2 asks those who
+  have not agreed to the newest one, once. Still split: an arbiter case of kind
+  `target` (`choose` with `version`, after looking; `must_change` adds points).
+  Nobody answered: the first version is used. Nothing waits for ever.
+- **Painting**: the pane's ticket is a whole-pane block ticket with `target`,
+  the target's points and its pose as the pose to use; the arbiter's checks of
+  the image gain `target`. A target holds while the pane has the same drawing
+  and the same set plan; the next round starts from the one agreed before.
+- **`sbr_measure({ pane, marks: [{ id, box }] })`** is the scale reviewer's rule:
+  the outline of things as DRAWN against what the plan's camera sees
+  (`SetMock.extents`), each alone and pair by pair. More than 15% off against
+  each other is a finding; a thing cut by the frame proves nothing.
+- **Seeing it**: the Pane history tab has a Target picture card (the picture of
+  any version, the points, who agrees, who is waited for), `GET history`
+  carries `target`, and `GET guide?target=<pane>&v=<n>` the picture. The activity
+  log names every new version with its reason.

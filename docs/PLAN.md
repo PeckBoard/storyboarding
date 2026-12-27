@@ -17,7 +17,7 @@ A Peckboard plugin that reviews a storyboard against its manuscript with one Pec
 
 ## Roles
 
-Eleven reviewer roles plus the orchestrator. Role ids are fixed and used everywhere (store, tools, page):
+Twelve reviewer roles plus the orchestrator (`scale` came with 1.16.0). Role ids are fixed and used everywhere (store, tools, page):
 
 | Role id | Name | Checks |
 | --- | --- | --- |
@@ -33,6 +33,7 @@ Eleven reviewer roles plus the orchestrator. Role ids are fixed and used everywh
 | `geospatial` | Geospatial · 2D | Routes, positions, sightlines on the 2D plan |
 | `framing` | Framing · 3D | Drawn pane vs the pane camera in the 3D model |
 | `inventory` | Inventory | Every required item present, in the right room, at the right size |
+| `scale` | Scale | Everything at the size it has: measured against the set plan, the people beside it and the panes around it |
 
 The environment model is built and edited by an `environment_builder` session (the old Geospatial Scene Preserver). It is not one of the eleven reviewers. The inventory reviewer must never be the session that built or edited the environment revision it audits.
 

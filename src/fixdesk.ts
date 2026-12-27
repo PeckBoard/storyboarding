@@ -163,6 +163,9 @@ export interface FixTicket {
   start?: { ticket: string; path: string; sha: string; why: string };
   /// The pose of the last try, to start from.
   hint?: PoseGuide;
+  /// The version of the pane's target picture the reviewers agreed on
+  /// (target.ts): `points` and `hint` are its.
+  target?: number;
 }
 
 export type RoundStatus = "working" | "done" | "stalled" | "skipped";
@@ -556,7 +559,7 @@ export function fixDeskPrompt(run: Run): string {
 }
 
 /// Findings a block picture answers by itself: where things are, and the camera.
-const LAYOUT_ROLES: readonly string[] = ["geospatial", "framing", "shot_grammar", "environment", "inventory"];
+const LAYOUT_ROLES: readonly string[] = ["geospatial", "framing", "shot_grammar", "environment", "inventory", "scale"];
 /// Other findings told in full on a block ticket.
 const BLOCK_ASKS = 6;
 
@@ -572,7 +575,9 @@ function blockAsks(t: FixTicket): string[] {
   const told = rest.slice(0, BLOCK_ASKS);
   const others = t.asks.filter((a) => !told.includes(a)).map((a) => a.ledger_id);
   return [
-    "WHOLE PANE: a new image. What it has to get right, decided on all the findings, the shot row and the set plan (nothing else about the layout counts):",
+    t.target
+      ? `WHOLE PANE: a new image, painted from the TARGET PICTURE the reviewers agreed on (version ${t.target}; sbr_target({ pane: ${t.pane} }) shows it). What it has to get right, and nothing else about the layout counts:`
+      : "WHOLE PANE: a new image. What it has to get right, decided on all the findings, the shot row and the set plan (nothing else about the layout counts):",
     t.points,
     ...(told.length ? ["Besides the layout:", ...told.map(line)] : []),
     ...(others.length ? [`Settled by the points above: ${others.join(", ")}. Do not look them up.`] : []),

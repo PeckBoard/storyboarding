@@ -28,6 +28,7 @@ export function askPrompt(run: Run): string {
     `- sbr_history({ run_id: "${run.id}", pane }) lists every version of a pane (pane is 0-based; the label is in the answer): who accepted or rejected it, why, what was asked,`,
     "  and all findings on it. With version: n it shows that image; picture: \"expected\" what it was compared with; picture: \"given\" the file the artist painted over.",
     "- LOOK at the images you talk about. Say what you see yourself, also when it contradicts what the arbiter or a reviewer wrote.",
+    "- sbr_target({ pane }) is the target picture of a pane: what the reviewers agreed its next image must show, every version of it, who changed what and why, and who agreed.",
     "- sbr_example({ ledger_id }) is the example picture of a finding; sbr_room_read({ channel: \"SB-F…\" }) its discussion; sbr_thread_get the threads;",
     "  sbr_set_mock({ pane }) what the set plan has now; sbr_look_get the costumes; sbr_get the state of the run; sbr_pane_image({ pane }) the current drawing.",
     "- What a reviewer or the artist was thinking may be in its own chat: find_session for the run's title, then read_session. Read only what you need.",

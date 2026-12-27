@@ -14,6 +14,7 @@ import { isLegacyRound } from "./legacy";
 import { getLedgerEntry, ledgerLite, readShards, rget } from "./records";
 import { workDir } from "./runs";
 import { getDoc, getDrawing, getImageMeta, getPanes, getReview, getShotPlan, putDoc, readImage, requireRun } from "./store";
+import { type TargetView, targetPicture, targetView } from "./target";
 import { type Run, isLive, roleName } from "./types";
 import { argsOf, optString, paneArg } from "./validate";
 
@@ -56,6 +57,8 @@ export interface PaneHistory {
   can_choose: boolean;
   findings: { ledger_id: string; role: string; severity: string; status: string; message: string; note: string; example: string | null; asked_in: number[] }[];
   findings_cut: number;
+  /// What the reviewers agreed (or are agreeing) the next image must show.
+  target: TargetView | null;
 }
 
 /// The owner's choices of a pane's version, oldest first: guide/<run>:chosen:<pane>.
@@ -175,6 +178,7 @@ export function paneHistory(run: Run, pane: number): PaneHistory {
       asked_in: versions.filter((v) => v.asks.some((a) => a.ledger_id === e.id)).map((v) => v.n),
     })),
     findings_cut: Math.max(0, list.length - MAX_FINDINGS),
+    target: targetView(run, pane, current),
   };
 }
 
@@ -196,8 +200,13 @@ export function historyRoute(id: string, pane: string | undefined): PaneHistory 
 }
 
 /// The expected picture of a ticket, or the example of a finding.
-export function guideRoute(id: string, ticket: string | undefined, ledger: string | undefined): Record<string, unknown> {
+export function guideRoute(id: string, ticket: string | undefined, ledger: string | undefined, target?: string, version?: string): Record<string, unknown> {
   const run = requireRun(id);
+  if (target !== undefined && target !== "") {
+    const pane = Number(target);
+    if (!Number.isInteger(pane) || pane < 0) throw new Error("target must be a pane index");
+    return { ...targetPicture(run, pane, version ? Number(version) : null), mime: "image/png" };
+  }
   if (ticket) {
     const pic = expectedOf(run, ticket);
     if (!pic) throw new Error(`ticket ${ticket} has no expected picture`);

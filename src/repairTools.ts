@@ -368,7 +368,7 @@ export function toolRepairFindings(args: any, context: any): unknown {
 
 export function toolResume(args: any, context: any): unknown {
   const by = repairCaller(context, "resume a run");
-  const a = argsOf(args, ["run_id", "dry_run", "note", "model", "more_rounds", "trial_panes", "confirm"]);
+  const a = argsOf(args, ["run_id", "dry_run", "note", "model", "more_rounds", "trial_panes", "targets", "confirm"]);
   const run = runOf(reqString(a, "run_id", 80));
   const { dry, confirm } = applyArgs(a);
   const half = finishHalfDone("sbr_resume", run, dry, confirm, by);
@@ -377,8 +377,8 @@ export function toolResume(args: any, context: any): unknown {
   const text = optString(a, "note", RESUME_NOTE_MAX);
   const model = optString(a, "model", 200);
   const rounds = a.more_rounds;
-  const body = { id: run.id, note: text, model, ...(rounds !== undefined ? { more_rounds: rounds } : {}), ...(a.trial_panes !== undefined ? { trial_panes: a.trial_panes } : {}) };
-  const token = (state: string) => tokenOf("sbr_resume", run.id, [text, model, rounds ?? null, a.trial_panes ?? null], state);
+  const body = { id: run.id, note: text, model, ...(rounds !== undefined ? { more_rounds: rounds } : {}), ...(a.trial_panes !== undefined ? { trial_panes: a.trial_panes } : {}), ...(a.targets !== undefined ? { targets: a.targets } : {}) };
+  const token = (state: string) => tokenOf("sbr_resume", run.id, [text, model, rounds ?? null, a.trial_panes ?? null, ...(a.targets === true ? [true] : [])], state);
   if (dry) {
     const { state, ...p } = previewResume(body);
     return {
@@ -390,7 +390,8 @@ export function toolResume(args: any, context: any): unknown {
           ? `TRIAL: fixes are made on panes ${p.trial_panes.join(", ")} only, then the run pauses for the owner.`
           : p.more_rounds
             ? `Up to ${p.more_rounds} more fix rounds on every pane with open findings.`
-            : "The round cap stays as it is; an autonomous run past its cap goes to its arbiter, one last review and its close."),
+            : "The round cap stays as it is; an autonomous run past its cap goes to its arbiter, one last review and its close.") +
+        (p.targets ? " TARGET PICTURES: before a pane is painted its reviewers agree on one picture of what it must show, and a scale reviewer joins the reviews." : ""),
       confirm: token(state),
       next: APPLY_NEXT,
     };
@@ -747,6 +748,7 @@ export const REPAIR_TOOL_SCHEMAS = [
         note: { type: "string", description: `Optional: a note for the orchestrator, sent word for word as this session's, not the owner's (max ${RESUME_NOTE_MAX} characters).` },
         more_rounds: { type: "integer", minimum: 1, maximum: MORE_ROUNDS_MAX, description: `Optional: allow this many more fix rounds (1 to ${MORE_ROUNDS_MAX}). Also reopens a run that closed with open findings.` },
         trial_panes: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 1, maxItems: TRIAL_MAX, description: `Optional, with more_rounds: work only these pane indexes (at most ${TRIAL_MAX}), then pause for the owner to look.` },
+        targets: { type: "boolean", description: "Optional, with more_rounds: before a pane is painted, the reviewers with findings on it and a scale reviewer agree on ONE target picture of what it must show, drawn by the plugin from the set plan. The run needs a set plan." },
         model: { type: "string", description: "Optional: start a fresh orchestrator on this model id." },
         confirm: CONFIRM,
       },

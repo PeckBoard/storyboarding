@@ -8,6 +8,7 @@
 // repair tool `sbr_resume` (repairTools.ts): a session of a run can never
 // resume one.
 
+import { retireArbiter } from "./arbiter";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, requireFolder } from "./host";
 import { AUTONOMOUS_LINE, capsOf, artistPrompt, briefPrompt, systemPrompt } from "./prompt";
 import { threadsAwaitingCommit } from "./threads";
@@ -40,6 +41,7 @@ import {
   type Run,
   type RunStatus,
   drawingModel,
+  REVIEWER_ROLES,
   LIMITS,
   isAutonomous,
   isLedgerSettled,
@@ -840,10 +842,13 @@ export interface ResumeInput {
   more_rounds?: unknown;
   /// Try the next fix round on these panes only, then pause (rounds.ts).
   trial_panes?: unknown;
+  /// With more_rounds: the reviewers agree on a target picture per pane before
+  /// it is painted, and a scale reviewer joins the run (target.ts).
+  targets?: unknown;
 }
 
 export const MORE_ROUNDS_MAX = 10;
-const RESUME_FIELDS = ["id", "note", "model", "more_rounds", "trial_panes"];
+const RESUME_FIELDS = ["id", "note", "model", "more_rounds", "trial_panes", "targets"];
 /// Panes a trial may have.
 export const TRIAL_MAX = 12;
 
@@ -857,6 +862,7 @@ interface PreparedResume {
   stock: Stock;
   rounds: number | null;
   trial: number[] | null;
+  targets: boolean;
 }
 
 /// Every check of a resume and what it starts from. With no half-done write
@@ -887,6 +893,10 @@ function prepare(body: ResumeInput): PreparedResume {
     if (!rounds && !run.extension) throw new Error("trial_panes needs more_rounds: it tries the next fix round on a few panes");
     trial = [...new Set(list as number[])].sort((a, b) => a - b);
   }
+  if (body.targets !== undefined && body.targets !== null && typeof body.targets !== "boolean") throw new Error("targets must be true or false");
+  const targets = body.targets === true;
+  if (targets && !rounds) throw new Error("targets needs more_rounds: the target pictures are agreed on before a fix round paints");
+  if (targets && !(Number(run.env_rev) > 0)) throw new Error(`run ${run.id} has no set plan; a target picture is drawn from one`);
   assertResumable(run, !!rounds);
   // Taken stock of as it will be: its last review is worked now.
   if (rounds) run.phase = "findings";
@@ -910,7 +920,7 @@ function prepare(body: ResumeInput): PreparedResume {
           ? `failed role(s): ${failedRoles(run).join(", ")}`
           : run.now,
   );
-  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run), rounds, trial };
+  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run), rounds, trial, targets };
 }
 
 /// What a confirm token of the resume is bound to (repairTools.ts): the run,
@@ -929,6 +939,7 @@ export interface ResumePreview {
   /// would work before the run waits for its owner.
   more_rounds: number | null;
   trial_panes: number[] | null;
+  targets?: boolean;
   /// The sessions that would be sent what they still owe.
   sessions: { role: string; session_id: string | null; owes: string }[];
   stock: Stock;
@@ -969,6 +980,7 @@ function preview(body: ResumeInput): ResumePreview {
     model: p.model,
     more_rounds: p.rounds,
     trial_panes: p.trial,
+    ...(p.targets ? { targets: true } : {}),
     sessions,
     stock,
     state: resumeState(p),
@@ -981,7 +993,7 @@ function preview(body: ResumeInput): ResumePreview {
 export function resumeRun(body: ResumeInput, by: string, guard?: (state: string) => void): { run: Run; stock: Stock; sessions: SessionAction[] } {
   const prepared = prepareResume(body);
   guard?.(resumeState(prepared));
-  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore, rounds, trial } = prepared;
+  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore, rounds, trial, targets } = prepared;
 
   // Status back by the phase; the reason moves into the history.
   const reopened = reopenReview(run, from, by);
@@ -1024,7 +1036,15 @@ export function resumeRun(body: ResumeInput, by: string, guard?: (state: string)
     run.phase = "findings";
     run.closing = null;
     run.plan_job = null;
-    run.extension = { rounds, changes: reviews.filter((r) => r.kind === "change" && r.status === "done").length, reviews: reviews.length, counts: [], routed: [], by, at: nowIso() };
+    run.target_job = null;
+    run.extension = { rounds, changes: reviews.filter((r) => r.kind === "change" && r.status === "done").length, reviews: reviews.length, counts: [], routed: [], by, at: nowIso(), ...(targets ? { targets: true } : {}) };
+    if (targets) retireArbiter(run.id);
+    // Its reviews from here on have a scale reviewer.
+    if (targets && !run.settings.roles.includes("scale")) {
+      const on = new Set<string>([...run.settings.roles, "scale"]);
+      run.settings.roles = REVIEWER_ROLES.filter((r) => on.has(r));
+      run.settings.models = { ...run.settings.models, scale: drawingModel(run) ?? run.model };
+    }
   }
   run.trial = trial ? { panes: trial, review_id: null } : null;
   run.now = clip(`${resumedText(by)}${note ? `: ${note}` : ""}`, LIMITS.activityLine);

@@ -3,7 +3,8 @@
 
 // ── Roles ───────────────────────────────────────────────────────────────────
 
-/// The eleven reviewer roles, in the plan's and the design's order.
+/// The twelve reviewer roles, in the plan's and the design's order (`scale`
+/// came with 1.16.0).
 export const REVIEWER_ROLES = [
   "dialogue",
   "anatomy",
@@ -16,6 +17,7 @@ export const REVIEWER_ROLES = [
   "geospatial",
   "framing",
   "inventory",
+  "scale",
 ] as const;
 
 export type ReviewerRole = (typeof REVIEWER_ROLES)[number];
@@ -76,6 +78,7 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   geospatial: { name: "Geospatial · 2D", initials: "2D", colour: "#ff7a59" },
   framing: { name: "Framing · 3D", initials: "3D", colour: "#ff7ad9" },
   inventory: { name: "Inventory", initials: "IN", colour: "#b6e36b" },
+  scale: { name: "Scale", initials: "SL", colour: "#e0a3ff" },
   environment_builder: { name: "Environment builder", initials: "EB", colour: "#8be3ff" },
   findings_reviewer: { name: "Findings reviewer", initials: "FR", colour: "#c0c6d4" },
   artist: { name: "Artist", initials: "AR", colour: "#ffb86b" },
@@ -384,6 +387,10 @@ export interface RunExtension {
   /// The finished reviews whose findings were sent to the fix desk.
   routed: string[];
   by: string;
+  /// Agree on a target picture per pane before anything is painted
+  /// (target.ts), and the reviews that is done for.
+  targets?: boolean;
+  targeted?: string[];
   at: string;
 }
 /// `runs/<run>`.
@@ -499,6 +506,9 @@ export interface Run {
   /// (rounds.ts). `review_id`: the review it was started for.
   trial?: { panes: number[]; review_id: string | null } | null;
   plan_job?: { session_id: string; panes: number[]; ledger_ids: string[]; ends: number; silent: number; at: string } | null;
+  /// The reviewers agree on the target pictures of a round (target.ts).
+  /// `pass` 1 and 2: they are asked; 3: what is still split waits for the arbiter.
+  target_job?: { review_id: string; panes: number[]; pass: number; at: string; sessions: Record<string, string>; nudged?: string[]; silent?: string[] } | null;
   created_at: string;
   updated_at: string;
 }

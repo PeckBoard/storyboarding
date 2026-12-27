@@ -35,6 +35,7 @@ import { getLedgerEntry, ledgerLite, shortHash } from "./records";
 import { type ArbiterDecision, ARBITER, putDecision } from "./report";
 import { checksOf, paneCamera } from "./guides";
 import { decideSide, decideWords, planCases, wordCases } from "./rounds";
+import { decideTarget, targetCase, targetCases, targetEvidence } from "./target";
 import { similarFinder } from "./similar";
 import { arbiterApply, channelPosts, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
@@ -182,6 +183,7 @@ export function openCases(run: Run): CaseRef[] {
   }
   for (const p of wordCases(run)) out.push({ id: `words:${p.pane}`, kind: "words", ledger_ids: p.ledger_ids, ref: String(p.pane) });
   for (const p of planCases(run)) out.push({ id: `plan:${p.pane}`, kind: "plan", ledger_ids: p.ledger_ids, ref: String(p.pane) });
+  for (const p of targetCases(run)) out.push({ id: `target:${p.pane}`, kind: "target", ledger_ids: p.ledger_ids, ref: String(p.pane) });
   return [...out, ...images];
 }
 
@@ -228,6 +230,7 @@ function evidenceId(run: Run, c: CaseRef): string {
     return [id, e.status, e.severity, e.message, p?.id ?? null, p?.disputed ?? null, p?.counter ?? null, e.last_review, e.settled?.at ?? null, panes[e.pane]?.image ?? null];
   });
   const extra: unknown[] = [run.env_rev, run.looks_rev ?? 0];
+  if (c.kind === "target") extra.push(targetEvidence(run.id, Number(c.ref)));
   if (c.kind === "thread") {
     const t = getThread(run.id, c.ref);
     extra.push(t?.status, t?.posts.length, t?.proposals.length);
@@ -288,6 +291,9 @@ export function arbiterPrompt(run: Run): string {
     "    what the set plan must say instead, with numbers (sbr_set_mock tries a camera or position out). \"drawing\" with",
     "    must_change: at most five short points the new image has to get right. The artist gets them INSTEAD of the",
     "    findings, so what the findings want against the plan must be settled by you, one way or the other;",
+    "  target: the reviewers could not agree on what the next image of a pane must show. LOOK at each version with",
+    "    sbr_target({ pane, version }) next to the drawing, then \"choose\" with version: the one the new image is painted",
+    "    from. must_change may add points of your own to it, one per line;",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
     `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
     `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,
@@ -344,6 +350,15 @@ export function startArbiter(run: Run, waiting: number): boolean {
   if (old && old !== sid) stop(old);
   appendActivity(run.id, `Arbiter session started (${model}): ${waiting} case${waiting === 1 ? "" : "s"}`, "info");
   return sendArbiter(run, sid, batchMessage(run, waiting, true));
+}
+
+/// The next case goes to a fresh session: one that was started before an
+/// update of the plugin does not know the tools and case kinds that came with it.
+export function retireArbiter(runId: string): void {
+  const doc = arbiterDoc(runId);
+  if (!doc.session_id) return;
+  stop(doc.session_id);
+  putArbiter({ ...doc, session_id: null, status: "idle", handled: 0, batch: 0, current: null, given_up: null });
 }
 
 function sendArbiter(run: Run, sid: string, text: string): boolean {
@@ -562,6 +577,14 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
       "Do the findings want something the plan does not have (a rail that ends earlier, another camera)? Then settle that here: when they are right the PLAN is wrong. " +
       "When it is the drawing, must_change is the artist's whole brief on the layout: at most five short points, no finding ids, nothing the set plan contradicts, nothing said twice.";
   }
+  if (c.kind === "target") {
+    const pane = Number(c.ref);
+    if (!at.includes(pane)) (base.look_at as unknown[]).push({ pane, label: panes[pane]?.label ?? `pane ${pane}`, page_only: false, neighbours: neighbours(panes, pane) });
+    base.target = targetCase(run, pane);
+    base.question =
+      `The reviewers looked at the target picture of pane ${pane} twice and are still split (target.agreed: the version each agreed to). ` +
+      "Which version shows what the next image must show? Judge by the manuscript, the shot row, the set plan and the panes around it, not by how many agreed.";
+  }
   if (c.kind === "thread") {
     const t = getThread(run.id, c.ref) as Thread;
     if (t.pane !== null && !at.includes(t.pane)) {
@@ -609,6 +632,7 @@ const HOW: Record<CaseRef["kind"], string> = {
   conflict: 'decision "choose" (with keep: the ledger ids to do)',
   fix_image: 'decision "accept" (with keep: the asks it does NOT fix, if any; with checks when the case has them) | "reject" (with nearly_right: true when the layout is right and the next try should edit this image), after looking at every image it names',
   plan: 'decision "drawing" (it must be redrawn to match the set plan; with must_change: at most five short points for the artist) | "plan" (the drawing tells the story right; with must_change: what the set plan must say instead)',
+  target: 'decision "choose" (with version: the version of the target picture to paint from, after looking at it with sbr_target; must_change may add points, one per line)',
 };
 
 export function toolArbiterNext(args: any, context: any): unknown {
@@ -663,6 +687,7 @@ const ALLOWED: Record<CaseRef["kind"], readonly string[]> = {
   fix_image: ["accept", "reject"],
   plan: ["drawing", "plan"],
   words: ["words", "drawing"],
+  target: ["choose"],
 };
 
 export function toolArbiterDecide(args: any, context: any): unknown {
@@ -690,7 +715,7 @@ export function toolArbiterDecide(args: any, context: any): unknown {
   return { decided: results.filter((r) => !("refused" in r)).length, results, ...after(run.id) };
 }
 
-const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep", "checks", "nearly_right"];
+const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep", "checks", "nearly_right", "version"];
 
 /// What waits after a call, and what to do next.
 function after(runId: string): { waiting: number; next: string } {
@@ -781,6 +806,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     if (decision === "drawing" && !must) throw new Error("must_change is required with \"drawing\": at most five short points the new image has to get right, none against the set plan. The artist is given these instead of the findings");
     return decideSide(run, pane, c.ledger_ids, decision as "drawing" | "plan", must ?? "", sid);
   }
+  if (c.kind === "target") return decideTarget(run, Number(c.ref), a.version, optString(a, "must_change", LIMITS.fix), reason, sid, looked);
   if (c.kind === "words") {
     const must = optString(a, "must_change", LIMITS.message);
     if (decision === "words" && !must) throw new Error("must_change is required with \"words\": the WHOLE new action text of the shot row");
@@ -849,7 +875,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
 export function arbiterView(run: Run): Record<string, unknown> {
   const doc = arbiterDoc(run.id);
   const cases = openCases(run);
-  const by = { finding: 0, thread: 0, conflict: 0, fix_image: 0, plan: 0, words: 0 };
+  const by = { finding: 0, thread: 0, conflict: 0, fix_image: 0, plan: 0, words: 0, target: 0 };
   for (const c of cases) by[c.kind]++;
   return {
     session_id: doc.session_id,
@@ -919,6 +945,7 @@ export const ARBITER_TOOL_SCHEMAS = [
         keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open." },
         checks: CHECKS,
         nearly_right: NEARLY,
+        version: { type: "integer", minimum: 1, description: "With choose on a target: the version of the target picture to paint from." },
         decisions: {
           type: "array",
           description: `Instead of the fields above: up to ${ARBITER_LIMITS.group} decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.`,
@@ -934,6 +961,7 @@ export const ARBITER_TOOL_SCHEMAS = [
               keep: { type: "array", items: { type: "string" } },
               checks: CHECKS,
               nearly_right: NEARLY,
+              version: { type: "integer", minimum: 1 },
             },
             required: ["case_id", "decision", "reason", "evidence"],
             additionalProperties: false,

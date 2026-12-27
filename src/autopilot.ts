@@ -31,6 +31,7 @@ import { freshFindingsReviewer, freshReviewer } from "./resume";
 import { askOriginators, escalateUnowned, owedBy, wakeAfterPause } from "./room";
 import { capReason, extended, planBusy, roundWaits, routeRound } from "./rounds";
 import { allPanes, closingReasons } from "./rules";
+import { targetsBusy } from "./target";
 import { failRun, resumeFromPause } from "./runs";
 import { latestSeq, tailState } from "./sessionsView";
 import { appendActivity, clip, getRun, getSessionIndex, isStorageError, listReviews, listRuns, nowIso, putReview, putRun, requireRun } from "./store";
@@ -336,7 +337,7 @@ function roomWaits(run: Run): boolean {
 /// made: the fix desk paints, the arbiter judges images, the artist redraws.
 export function holdsBatch(run: Run): boolean {
   if (!isAutonomous(run)) return false;
-  return !!run.closing || !!run.plan_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
+  return !!run.closing || !!run.plan_job || !!run.target_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
 }
 
 let advancing = false;
@@ -400,6 +401,9 @@ function step(first: Run): void {
     // Before a waiting change review starts, so its fixes join it.
     if (extended(run)) {
       if (planBusy(run)) return;
+      run = requireRun(run.id);
+      // One agreed picture per pane before any of them is painted (target.ts).
+      if (targetsBusy(run)) return;
       run = requireRun(run.id);
       if (routeRound(run)) return;
     } else if (routeOpen(run)) return;

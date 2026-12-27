@@ -26,6 +26,7 @@ import { isLimbAsk, paneCamera } from "./guides";
 import { insideShare } from "./image";
 import { lookLine } from "./looks";
 import { arbiterApply } from "./room";
+import { pointLines, settledTarget } from "./target";
 import { AUTONOMOUS_LINE, onModelLine, paneRowLines } from "./prompt";
 import { findingsById, findingsLite, getLedgerEntry, ledgerLite, shortHash } from "./records";
 import { ARBITER } from "./report";
@@ -404,9 +405,24 @@ const RANK: Record<Severity, number> = { BLOCKER: 0, MAJOR: 1, MINOR: 2 };
 const FULL: [number, number, number, number] = [0, 0, 1, 1];
 
 /// Roles whose findings are about the set, besides the measured ones.
-const SET_ROLES = ["environment", "inventory"];
+const SET_ROLES = ["environment", "inventory", "scale"];
 /// Share of the pane up to which a set finding is a fixture, not the layout.
 const SMALL_BOX = 0.12;
+
+/// The panes this round paints, with what is open on each (target.ts). Null
+/// while a review runs, or once this review's findings went to the fix desk.
+export function roundPanes(run: Run): { review: Review; panes: Map<number, LedgerLite[]>; sides: Record<string, Side> } | null {
+  if (!extended(run)) return null;
+  const review = workReview(run);
+  if (!review || run.extension!.routed.includes(review.id)) return null;
+  const severities = fixSeveritiesOf(run);
+  const panes = new Map<number, LedgerLite[]>();
+  for (const e of openEntries(ledgerLite(run.id))) {
+    if (!severities.includes(e.severity) || !inTrial(run, e.pane)) continue;
+    panes.set(e.pane, [...(panes.get(e.pane) ?? []), e]);
+  }
+  return { review, panes, sides: carrySides(run, review).rows };
+}
 
 /// Every open entry of the run as one ticket per pane.
 export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
@@ -441,7 +457,10 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     all.sort((a, b) => Number(b.last_review === review.id) - Number(a.last_review === review.id) || RANK[a.severity] - RANK[b.severity]);
     const mine = all.slice(0, TICKET_ASKS);
     later.push(...all.slice(TICKET_ASKS).map((e) => e.id));
-    const points = sides[String(index)]?.decision === "drawing" ? sides[String(index)].must_change : "";
+    // What the reviewers agreed the new image must show (target.ts): painted
+    // whole, over that picture, with its points and its pose.
+    const tg = settledTarget(run, index, pane.image);
+    const points = tg?.version.points.length ? pointLines(tg.version) : sides[String(index)]?.decision === "drawing" ? sides[String(index)].must_change : "";
     const asks = mine.map((e): FixAsk => {
       const f = found.get(e.id);
       const ruling = e.ruling ? getLedgerEntry(run.id, e.id)?.ruling?.text : null;
@@ -449,13 +468,14 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     });
     // A hand or a limb is painted alone, over a mannequin (guides.ts); after
     // the rest of the pane when that needs an image too.
-    const limb = new Set(mine.filter((e, i) => !!found.get(e.id)?.box && !isRestage(e.message) && isLimbAsk(asks[i])).map((e) => e.id));
+    const limb = new Set(tg ? [] : mine.filter((e, i) => !!found.get(e.id)?.box && !isRestage(e.message) && isLimbAsk(asks[i])).map((e) => e.id));
     const others = mine.filter((e) => !limb.has(e.id));
     // A wrong layout is painted anew over the set plan; a small fixture is not.
     const layout = !!paneCamera(run, index) && others.some((e) => isGeo(e) || (SET_ROLES.includes(e.role) && insideShare(found.get(e.id)?.box) > SMALL_BOX));
-    const whole = layout || mine.length > AREA_ASKS || others.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
+    const whole = !!tg || layout || mine.length > AREA_ASKS || others.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
     const rest = whole || !others.length ? [] : asks.filter((a) => limb.has(a.ledger_id));
     const own = asks.filter((a) => !rest.includes(a));
+    const past = learned(run, rounds, pane.label, index, pane.image, !whole && !others.length);
     tickets.push({
       id: `FX-${review.id.slice(-6)}-${index}`,
       pane: index,
@@ -468,12 +488,13 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       asks: own,
       rects: own.map((a) => (whole ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
       ...(whole ? { whole: true } : {}),
-      ...(whole && others.some((e) => isGeo(e) || SET_ROLES.includes(e.role)) && paneCamera(run, index) ? { mock: true } : {}),
+      ...(whole && (!!tg || others.some((e) => isGeo(e) || SET_ROLES.includes(e.role))) && paneCamera(run, index) ? { mock: true } : {}),
       ...(run.extension ? { ext: run.extension.at } : {}),
       ...(whole && points ? { points } : {}),
       ...(whole || others.length ? {} : { kind: "limb" as const }),
       ...(rest.length ? { rest } : {}),
-      ...learned(run, rounds, pane.label, index, pane.image, !whole && !others.length),
+      ...past,
+      ...(tg ? { target: tg.version.v, ...(tg.version.figures.length && !past.start ? { hint: { figures: tg.version.figures, cover: [], move: null } } : {}), ...(tg.version.absent.length && !past.start ? { absent: tg.version.absent } : {}) } : {}),
       status: "queued",
       proposal: null,
       conflicts: [],

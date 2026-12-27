@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.15.1",
+  "version": "1.16.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -112,7 +112,7 @@
               },
               "roles": {
                 "type": "array",
-                "description": "Enabled reviewer roles (default: all eleven).",
+                "description": "Enabled reviewer roles (default: all twelve).",
                 "items": {
                   "type": "string",
                   "enum": [
@@ -126,7 +126,8 @@
                     "timing_sound",
                     "geospatial",
                     "framing",
-                    "inventory"
+                    "inventory",
+                    "scale"
                   ]
                 }
               },
@@ -433,6 +434,10 @@
             "maxItems": 12,
             "description": "Optional, with more_rounds: work only these pane indexes (at most 12), then pause for the owner to look."
           },
+          "targets": {
+            "type": "boolean",
+            "description": "Optional, with more_rounds: before a pane is painted, the reviewers with findings on it and a scale reviewer agree on ONE target picture of what it must show, drawn by the plugin from the set plan. The run needs a set plan."
+          },
           "model": {
             "type": "string",
             "description": "Optional: start a fresh orchestrator on this model id."
@@ -622,6 +627,7 @@
               "geospatial",
               "framing",
               "inventory",
+              "scale",
               "findings_reviewer"
             ],
             "description": "Your role, from that prompt. `findings_reviewer` is the session the orchestrator spawns to triage a finished review's findings: its brief registers it, so it can look at panes (sbr_pane_image), set ledger entries and add the cold-read comparison."
@@ -880,7 +886,8 @@
               "timing_sound",
               "geospatial",
               "framing",
-              "inventory"
+              "inventory",
+              "scale"
             ],
             "description": "Whose report this is. A reviewer may only send its own; the findings reviewer may amend another role's (the cold-read comparison rows). The orchestrator is refused."
           },
@@ -2514,7 +2521,8 @@
                 "timing_sound",
                 "geospatial",
                 "framing",
-                "inventory"
+                "inventory",
+                "scale"
               ]
             },
             "description": "Roles present on the run to invite (never the orchestrator)."
@@ -2801,6 +2809,11 @@
             "type": "boolean",
             "description": "With reject on an image of the whole pane: its layout is right and only what the reason names is wrong. The next try edits this image instead of starting over."
           },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "With choose on a target: the version of the target picture to paint from."
+          },
           "decisions": {
             "type": "array",
             "description": "Instead of the fields above: up to 8 decisions, each with its own case_id, decision, reason and evidence. Each is checked by itself.",
@@ -2867,6 +2880,10 @@
                 "nearly_right": {
                   "type": "boolean",
                   "description": "With reject on an image of the whole pane: its layout is right and only what the reason names is wrong. The next try edits this image instead of starting over."
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               },
               "required": [
@@ -2967,7 +2984,8 @@
               "timing_sound",
               "geospatial",
               "framing",
-              "inventory"
+              "inventory",
+              "scale"
             ],
             "description": "Which reviewer's subject it is: anatomy for bodies and hands, environment for the set, character for looks, and so on."
           },
@@ -3082,6 +3100,127 @@
           "fix",
           "example",
           "owner_said"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_target",
+      "description": "The TARGET PICTURE of a pane: what its next image must show, as the reviewers agree on it before a fix round paints. The answer is the picture (the set plan to scale, with the figures posed in it), its points, every version with who made it and why, who agreed, and the findings open on the pane. A reviewer that is asked agrees (agree: true) or changes it (change: a new version with its reason); everybody else only reads. No image is generated.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "pane": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pane index, 0-based."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Show this version (default: the newest)."
+          },
+          "agree": {
+            "type": "boolean",
+            "description": "true: the newest version is right for your subject. Look at it first."
+          },
+          "change": {
+            "type": "object",
+            "description": "A new version. What you leave out stays as it is.",
+            "properties": {
+              "why": {
+                "type": "string",
+                "description": "What you changed and why, in one or two sentences (max 300 characters)."
+              },
+              "points": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "string"
+                },
+                "description": "The WHOLE list of what the image must get right: at most 8 points of at most 200 characters."
+              },
+              "figures": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "object"
+                },
+                "description": "The characters posed in the set, as sbr_pose takes them: { name, joints, depth?, hands?, face?, parts }. The set plan gives their height."
+              },
+              "absent": {
+                "type": "array",
+                "maxItems": 6,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Characters the shot leaves out of this pane."
+              }
+            },
+            "required": [
+              "why"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "pane"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_measure",
+      "description": "Measure the SIZE of things as a pane is drawn against the set plan: mark the outline of each (an item or a character of the plan) on the drawing, and get back how far each is off what the plan's camera sees, and how far each pair is off against each other (a bed 38% too tall beside whoever lies on it). Reads only; nothing is saved.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "pane": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pane index, 0-based."
+          },
+          "marks": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "The things to measure, as DRAWN.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "The item or character, by its id in the set plan (sbr_set_mock lists what is in view)."
+                },
+                "box": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "minItems": 4,
+                  "maxItems": 4,
+                  "description": "The outline of what one sees of it in the drawing: [x, y, w, h] in 0–1 of the pane."
+                }
+              },
+              "required": [
+                "id",
+                "box"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "pane",
+          "marks"
         ],
         "additionalProperties": false
       }

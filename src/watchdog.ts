@@ -9,6 +9,7 @@
 // While a review is batching or running it is meant to be waiting, and the
 // counter is reset instead.
 
+import { targetEnded } from "./target";
 import { orchestrateSend } from "./host";
 import { failRun, pauseForOwner, resumeFromPause } from "./runs";
 import {
@@ -349,7 +350,7 @@ function reviewerEnded(
   payload: any,
 ): Record<string, unknown> {
   const review = getReview(run.id, reviewId);
-  if (!review || review.status !== "running") return { ok: true, review: reviewId, live: false };
+  if (!review || review.status !== "running") return targetEnded(run, sid) ?? { ok: true, review: reviewId, live: false };
   const role = review.roles[roleId];
   if (!role || role.session_id !== sid) return { ok: true };
   if (role.status !== "queued" && role.status !== "live") return { ok: true, status: role.status };

@@ -123,6 +123,23 @@ function historyOf(data, pane) {
     run_id: "sb18", pane, label, pane_count: data.panes.length, row: { beat: "Waking", action: "Mara lies on the bench; the hatch behind her is sealed." }, versions, can_choose: true, tries: { waiting: pane === 0 ? 0 : 1 },
     findings: pane === 0 ? [] : [f("SB-F002", "open", "MAJOR", "The hatch is drawn open after it was sealed in the pane before.", "picture", [3, 4, 5]), f("SB-F003", "open", "MINOR", "The line is reworded.", "words", []), f("SB-F001", "fixed", "MAJOR", "Mara is sunk into the bench instead of lying on it.", "set", [2, 3])],
     findings_cut: 0,
+    // Pane 1: agreed; pane 2: being agreed on; pane 3: with the arbiter.
+    target:
+      pane === 0
+        ? null
+        : {
+            review_id: "rv2",
+            current: true,
+            versions: [
+              { v: 1, by: "From the set plan", at: "2026-12-27T09:00:00Z", why: "The set plan as this pane's camera sees it. Nobody is posed yet.", points: ["Bench along the left wall, hatch behind it."], figures: 0 },
+              { v: 2, by: "Scale", at: "2026-12-27T09:06:00Z", why: "The bench is drawn 38% too tall beside Mara: its top belongs at her hip.", points: ["Bench along the left wall, hatch behind it.", "Bench top at Mara's hip height (0.9 m), not at her chest."], figures: 0 },
+              { v: 3, by: "Anatomy", at: "2026-12-27T09:11:00Z", why: "Mara lies ON the bench, head toward the hatch, left arm hanging over the edge.", points: ["Bench along the left wall, hatch behind it.", "Bench top at Mara's hip height (0.9 m), not at her chest.", "Mara lies on the bench under the grey blanket, one hand over the edge."], figures: 1 },
+            ],
+            asked: [{ role: "Anatomy", agreed: 3 }, { role: "Environment", agreed: pane === 1 ? 3 : pane === 2 ? null : 2 }, { role: "Scale", agreed: pane === 1 ? 3 : 2 }],
+            settled: pane === 1 ? { v: 3, by: "all", why: "Agreed by Anatomy, Environment, Scale.", at: "2026-12-27T09:20:00Z" } : null,
+            pass: pane === 1 ? null : pane === 2 ? 2 : 3,
+            waiting: pane === 1 ? [] : pane === 2 ? ["Environment", "Scale"] : ["Arbiter"],
+          },
   };
 }
 
@@ -216,6 +233,12 @@ function answer(at, method, p, body) {
   if (route === "GET /history") return historyOf(data, Number(u.searchParams.get("pane")));
   if (route === "GET /guide") {
     const lid = u.searchParams.get("ledger");
+    if (u.searchParams.get("target") !== null) {
+      const v = Number(u.searchParams.get("v")) || 3;
+      const bench = `<rect x="40" y="${v === 1 ? 110 : 140}" width="210" height="${v === 1 ? 90 : 60}" fill="#c89b62" stroke="#1a1c20"/>`;
+      const mara = v === 3 ? '<rect x="70" y="122" width="150" height="18" rx="8" fill="#4f7fd0" stroke="#1a1c20"/><circle cx="232" cy="130" r="11" fill="#d04f4f" stroke="#1a1c20"/>' : '<rect x="280" y="70" width="26" height="130" fill="#61b6e4" stroke="#1a1c20"/>';
+      return { base64: b64(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 225"><rect width="400" height="225" fill="#868c96"/><rect width="400" height="120" fill="#b0b6c0"/><rect x="300" y="30" width="70" height="110" fill="#e2cc78" stroke="#1a1c20"/>${bench}${mara}</svg>`), mime: "image/svg+xml", note: "target" };
+    }
     if (lid === "SB-F003") return { ledger_id: lid, kind: "words", note: "as in the manuscript", words: "Seal it. Now." };
     if (lid === "SB-F002") return { ledger_id: lid, kind: "picture", note: "the hatch as it is there", sha: "fixpane2", of: "S4-03", box: [0.5, 0.35, 0.3, 0.4] };
     return { base64: b64(paneSvgText(1).replace(/<\/svg>\s*$/, '<rect x="60" y="60" width="90" height="120" fill="#61b6e4"/><rect x="230" y="105" width="120" height="70" fill="#c89b62"/></svg>')), mime: "image/svg+xml", note: "blocks" };
