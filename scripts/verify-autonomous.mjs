@@ -180,7 +180,7 @@ async function part(sid, reviewId, role, findings = {}) {
     if (["clear", "finding", "n/a"].includes(p.status)) continue;
     const f = findings[p.pane];
     if (f) {
-      const x = await must(sid, "sbr_finding", { pane: p.pane, severity: "MAJOR", evidence: "verify", fix: `fix ${f.message}`, ...f });
+      const x = await must(sid, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, pane: p.pane, severity: "MAJOR", evidence: "verify", fix: `fix ${f.message}`, ...f });
       let owed = [...(x.sweep?.panes ?? [])];
       while (owed.length) {
         const a = await must(sid, "sbr_sweep", { review_id: reviewId, finding_id: x.sweep.finding_id, pane: owed.shift(), same: false });

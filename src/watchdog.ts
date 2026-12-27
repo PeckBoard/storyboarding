@@ -109,6 +109,8 @@ export function orchestratorHasWork(run: Run, reviews: Review[]): boolean {
 /// `session.agent.ended`. Never throws: the host ignores the verdict, and a
 /// watchdog that threw would leave the run without one.
 export function onAgentEnded(payload: any): Record<string, unknown> {
+  // The owner's chat has no part in the run (ask.ts).
+  if (getSessionIndex(str(payload?.session_id))?.role === "guide") return { ok: true, guide: true };
   const out = agentEnded(payload);
   // What this turn settled may be what the run was waiting for.
   const entry = getSessionIndex(str(payload?.session_id));

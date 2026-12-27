@@ -36,6 +36,7 @@
 // read as it is, and its run is read-only until the owner migrates it
 // (legacy.ts, migrate.ts).
 
+import { exampleLines } from "./examples";
 import { envScope, submitChange, tick } from "./flow";
 import { decidedArtFix } from "./threads";
 import { autoRedrawRestage, latestFinding } from "./writeTools";
@@ -148,6 +149,8 @@ export interface FixTicket {
   /// What the image has to get right, by the arbiter (rounds.ts `decideSide`).
   points?: string;
   mock?: boolean;
+  /// The set plan its image was made from, for the pane's history (history.ts).
+  guide_env?: number;
   /// The extra rounds (`extension.at`) it was made in: images are counted per pane.
   ext?: string;
   /// Anatomy asks that wait for this ticket's image; and why the image before
@@ -666,6 +669,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
         ...blockAsks(t),
         ...paneFacts(run, t.label),
         ...pastLines(t),
+        ...exampleLines(run, t.asks, true),
         "",
         ...blockSteps(run, t, [cmd, ...others]),
       ].join("\n");
@@ -677,6 +681,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
       ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity}: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
       ...paneFacts(run, t.label),
       ...pastLines(t),
+      ...exampleLines(run, t.asks, !!t.mock),
       ...mockLines(t),
       "",
       `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) and the panes next to it (${[t.pane - 1, t.pane + 1].filter((p) => p >= 0 && p < run.pane_count).join(" and ")}), and at the references named above.`,
@@ -703,6 +708,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
     "Fix ONLY these asks (one image for all of them):",
     ...asks,
     ...pastLines(t),
+    ...exampleLines(run, t.asks, !!t.mock),
     ...mockLines(t),
     "",
     `1. sbr_pane_image({ pane: ${t.pane} }) and look at it.`,
@@ -1108,6 +1114,7 @@ export function toolFixProposed(args: any, context: any): unknown {
   }
   ticket.proposal = checkProposal(run, ticket, a.path);
   ticket.status = "proposed";
+  ticket.guide_env = Number(run.env_rev) || 0;
   clearSessionIdle(sid);
   const next = advance(run, round);
   putRound(round);

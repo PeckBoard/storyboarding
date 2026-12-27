@@ -99,6 +99,30 @@ window.addEventListener("message",async e=>{const m=e.data;if(!m||e.source!==f.c
 
 const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
 
+/// A pane that was tried four times (the Pane history tab).
+function historyOf(data, pane) {
+  const p = data.panes[pane];
+  const label = p ? p.label : `S4-0${pane + 1}`;
+  const v = (n, status, sha, o = {}) => ({ n, status, sha, current: false, path: null, at: `2026-12-2${n}T10:0${n}:00Z`, ticket_id: null, by: null, reason: "", before: null, edit_of: null, expected: false, redrawn_guide: false, review: null, asks: [], points: "", ...o });
+  const ask = (ledger_id, fixed) => ({ ledger_id, role: "Environment", severity: "MAJOR", message: "Mara is sunk into the bench.", fixed });
+  const versions =
+    pane === 0
+      ? [v(1, "first", "fixpane0", { current: true })]
+      : [
+          v(1, "first", `fixpane${pane}`),
+          v(2, "rejected", `fixafter${pane}`, { ticket_id: "FX-a", by: "arbiter", reason: "The bench ends at Mara's knees, and the strap is on the wrong arm.", before: `fixpane${pane}`, expected: true, redrawn_guide: true, review: "Change review 1", asks: [ask("SB-F001", false)] }),
+          v(3, "accepted", "fixpane2", { ticket_id: "FX-b", by: "arbiter", reason: "The bench is right now. The hatch stays open for the next round.", before: `fixpane${pane}`, expected: true, review: "Change review 1", asks: [ask("SB-F001", true), ask("SB-F002", false)] }),
+          v(4, "near", "fixpane3", { ticket_id: "FX-c", by: "arbiter", reason: "Mara lies on the bench, but with the head at the wrong end.", before: "fixpane2", expected: true, review: "Change review 2", asks: [ask("SB-F002", false)] }),
+          v(5, "accepted", "fixpane4", { ticket_id: "FX-d", by: "owner", reason: "", before: "fixpane3", edit_of: 4, current: true, review: "Change review 2", asks: [ask("SB-F002", true)] }),
+        ];
+  const f = (ledger_id, status, severity, message, example, asked_in) => ({ ledger_id, role: "Environment", severity, status, message, note: "", example, asked_in });
+  return {
+    run_id: "sb18", pane, label, pane_count: data.panes.length, row: { beat: "Waking", action: "Mara lies on the bench; the hatch behind her is sealed." }, versions, tries: { waiting: pane === 0 ? 0 : 1 },
+    findings: pane === 0 ? [] : [f("SB-F002", "open", "MAJOR", "The hatch is drawn open after it was sealed in the pane before.", "picture", [3, 4, 5]), f("SB-F003", "open", "MINOR", "The line is reworded.", "words", []), f("SB-F001", "fixed", "MAJOR", "Mara is sunk into the bench instead of lying on it.", "set", [2, 3])],
+    findings_cut: 0,
+  };
+}
+
 function answer(at, method, p, body) {
   const u = new URL("http://x" + p);
   const route = method + " " + u.pathname.replace("/api/plugin-ui/storyboarding", "");
@@ -186,6 +210,13 @@ function answer(at, method, p, body) {
     if (!c) return [400, { error: `channel '${ch}' is not "general" or a ledger id` }];
     return { channel: ch, header: c.header, posts: r.posts[ch] || [] };
   }
+  if (route === "GET /history") return historyOf(data, Number(u.searchParams.get("pane")));
+  if (route === "GET /guide") {
+    const lid = u.searchParams.get("ledger");
+    if (lid === "SB-F003") return { ledger_id: lid, kind: "words", note: "as in the manuscript", words: "Seal it. Now." };
+    if (lid === "SB-F002") return { ledger_id: lid, kind: "picture", note: "the hatch as it is there", sha: "fixpane2", of: "S4-03", box: [0.5, 0.35, 0.3, 0.4] };
+    return { base64: b64(paneSvgText(1).replace(/<\/svg>\s*$/, '<rect x="60" y="60" width="90" height="120" fill="#61b6e4"/><rect x="230" y="105" width="120" height="70" fill="#c89b62"/></svg>')), mime: "image/svg+xml", note: "blocks" };
+  }
   if (route === "GET /image") {
     const sha = u.searchParams.get("sha") || "";
     const m = /^fixpane(\d+)$/.exec(sha);
@@ -214,6 +245,7 @@ function answer(at, method, p, body) {
     if (route === "POST /export") return { name: b.name, path: `.storyboards/library/${b.name}/library.json`, json: "{}", cast: 2 };
     if (route === "POST /room/read") return { channel: b.channel, seen: 1 };
     if (route === "POST /room/post") return { channel: b.channel, post: 9, woken: 1 };
+    if (route === "POST /ask") return b.question === "fail" ? [400, { error: "the folder is gone" }] : { session_id: "guide-1", created: true };
     if (route === "POST /resume") {
       if (b.note === "fail") return [400, { error: `run ${data.run.id} cannot be resumed: storyboard r13 is missing` }];
       return { run: { ...data.run, status: "reviewing", live: true }, stock: {}, sessions: [] };

@@ -24,6 +24,7 @@
 //   arbiter/<run>        ArbiterDoc
 //   arbiter/<run>:d:<n>  { rows: ArbiterDecision[] } (report.ts)
 
+import { exampleOf } from "./examples";
 import { type FixTicket, acceptTicket, getRound, listRounds, noteTriaged, putRound, rejectTicket } from "./fixdesk";
 import { newId } from "./flow";
 import { geoForRevision } from "./geo";
@@ -503,6 +504,7 @@ function findingBlock(run: Run, panes: Pane[], id: string, posts: number = ARBIT
     evidence: f?.evidence ?? "",
     fix: f?.fix ?? "",
     box: f?.box ?? null,
+    ...(exampleOf(run, e) ? { example: `sbr_example({ ledger_id: "${e.id}" })` } : {}),
     computed: f?.computed === true,
     came_back: e.regressions,
     why_here: p?.escalated || e.note || "the findings reviewer could not settle it",

@@ -87,6 +87,11 @@ with its sha256, which the page's Content-Security-Policy pins; the SDK's
 `peck-plugin-build` then builds the component (QuickJS) with the static
 `manifest.json` embedded.
 
+**Asking why.** The Pane history tab shows every version of a pane, why each was
+accepted or rejected, and an example picture for each finding; its Ask box opens
+a chat that explains how an image came about and can report what you saw
+(docs/WRITER.md, Pane History and Asking About a Pane).
+
 ### Capabilities
 
 | Capability             | Why                                                                                  |

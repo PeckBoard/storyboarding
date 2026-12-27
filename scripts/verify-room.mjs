@@ -149,7 +149,7 @@ async function review(reviewId, role, name, findings = {}, opts = {}) {
     await tool(s.token, "sbr_pane_start", { pane });
     let res = "clear";
     if (findings[pane]) {
-      const f = await tool(s.token, "sbr_finding", { pane, severity: findings[pane].severity, message: findings[pane].message, evidence: "verify", fix: "fix it" });
+      const f = await tool(s.token, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, pane, severity: findings[pane].severity, message: findings[pane].message, evidence: "verify", fix: "fix it" });
       if (f.error) throw new Error(`${role} finding: ${f.error}`);
       await answerSweep(s.token, reviewId, f);
       res = "finding";
@@ -290,7 +290,7 @@ for (const pane of b2.review.scope) {
   await tool(C2.token, "sbr_pane_start", { pane });
   if (pane !== 9) await tool(C2.token, "sbr_pane_done", { pane, result: "clear" });
 }
-const refile0 = await tool(C2.token, "sbr_finding", { pane: 9, severity: "MAJOR", message: MSG9, evidence: "pane 9" });
+const refile0 = await tool(C2.token, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, pane: 9, severity: "MAJOR", message: MSG9, evidence: "pane 9" });
 ev("7 re-file without counter", refile0);
 check("7 re-file on unchanged evidence refused without a counter", /settled .* on this same evidence|To raise it again/.test(refile0.error ?? ""));
 const rep2 = await tool(C2.token, "sbr_report", { review_id: chId, data: { headline: "character partial" } });
@@ -301,7 +301,7 @@ ev("7 later brief rationale", briefTxt.includes(RAT) ? briefTxt.slice(briefTxt.i
 check("7 later reviewer's brief shows the retained rationale", briefTxt.includes(RAT));
 const ctr = await tool(C2.token, "sbr_room_post", { run_id: rid, channel: F, kind: "counter", text: "Sheet v2 is for chapter 5; chapter 4 still uses v1 (blue)", evidence: "manuscript ch4" });
 check("7 counter accepted", typeof ctr.post === "number", JSON.stringify(ctr).slice(0, 200));
-const refile1 = await tool(C2.token, "sbr_finding", { pane: 9, severity: "MAJOR", message: MSG9, evidence: "pane 9" });
+const refile1 = await tool(C2.token, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, pane: 9, severity: "MAJOR", message: MSG9, evidence: "pane 9" });
 ev("7 re-file after counter", refile1);
 check("7 re-file allowed after counter", refile1.finding?.ledger_id === F);
 await answerSweep(C2.token, chId, refile1);
@@ -348,7 +348,7 @@ async function fileIn(reviewId, role, name, pane, message) {
   const s = await openSession(name);
   await tool(s.token, "sbr_brief", { review_id: reviewId, role });
   await tool(s.token, "sbr_pane_start", { pane });
-  const f = await tool(s.token, "sbr_finding", { pane, severity: "MAJOR", message, evidence: "verify", fix: "fix it" });
+  const f = await tool(s.token, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, pane, severity: "MAJOR", message, evidence: "verify", fix: "fix it" });
   await answerSweep(s.token, reviewId, f);
   return { ...s, lid: f.finding?.ledger_id };
 }

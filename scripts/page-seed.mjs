@@ -269,7 +269,7 @@ async function review(reviewId, role, findings, upTo) {
     const pane = scope[k];
     await tool(t, "sbr_pane_start", { pane });
     const here = findings.filter((f) => f.pane === pane);
-    for (const { role: _r, ...f } of here) await tool(t, "sbr_finding", { ...f, evidence: "seeded", fix: "redraw" });
+    for (const { role: _r, ...f } of here) await tool(t, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, ...f, evidence: "seeded", fix: "redraw" });
     await tool(t, "sbr_pane_done", { pane, result: here.length ? "finding" : "clear" });
   }
   if (upTo === undefined) await tool(t, "sbr_report", { review_id: reviewId, data: REPORTS[role] });

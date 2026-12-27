@@ -19,6 +19,8 @@
 // `envScope` in flow.ts (scope persistence from the model) and `geoBrief`
 // below (the computed results a brief carries).
 
+import { exampleAnswer, exampleArg, exampleOp, saveExample } from "./examples";
+import { EXAMPLE_SCHEMA } from "./exampleSchema";
 import { findTicket } from "./fixdesk";
 import { guidePicture } from "./guides";
 import { geoBlock, geoForReview, rolesWithGeo } from "./geo";
@@ -998,6 +1000,7 @@ const FINDING_FIELDS = [
   "object_id",
   "wall_id",
   "ledger_id",
+  "example",
 ];
 
 export function toolFinding(args: any, context: any): unknown {
@@ -1019,6 +1022,7 @@ export function toolFinding(args: any, context: any): unknown {
     ledger_id: optString(a, "ledger_id", 40) || null,
     computed: false,
   };
+  const example = exampleArg(run, role.role, pane, review.sb_rev, a.example, sid, review.examples === true);
   // Rationale memory: a finding settled on THIS evidence (same pane image,
   // same environment) is raised again only after a counter to its stored
   // rationale (room.ts, assertMayReraise). Changed evidence is a fresh look.
@@ -1041,9 +1045,14 @@ export function toolFinding(args: any, context: any): unknown {
     planned = true;
     const p = planSweep(run, review, f);
     sweepItem = p?.item ?? null;
-    return p?.ops ?? [];
+    return [...(p?.ops ?? []), ...(example ? [exampleOp(run.id, f.ledger_id, example)] : [])];
   });
+  // Filed again with another picture: that one counts.
+  if (example && !planned) saveExample(run.id, finding.ledger_id, example);
   const fresh = requireRun(run.id);
+  // What the artist will get: a drawn picture is shown to whoever gave it.
+  const entry = example && (example.kind === "set" || example.kind === "pose") ? getLedgerEntry(run.id, finding.ledger_id) : null;
+  const shown = entry ? exampleAnswer(fresh, entry) : null;
   // A retry that returned the finding already recorded: its sweep (if any).
   if (!planned) sweepItem = startSweep(fresh, review, finding);
   afterReviewerCall(fresh, review, role);
@@ -1062,6 +1071,7 @@ export function toolFinding(args: any, context: any): unknown {
         ? `Recorded against ${finding.ledger_id}, which earlier rounds also found.`
         : "Recorded. Call sbr_pane_done for this pane when you are finished with it.") +
       (sweepItem ? " Then SWEEP its neighbours as `sweep.next` says." : ""),
+    ...(shown?._image_base64 ? { example: "The picture is your example, as the artist gets it.", _image_base64: shown._image_base64, _image_mime: shown._image_mime } : {}),
   };
 }
 
@@ -1614,7 +1624,7 @@ export const SESSION_TOOL_SCHEMAS = [
     description:
       "Report one problem you found in one pane: what is wrong, the evidence you saw and the fix you " +
       "propose. The plugin gives it a stable ledger id and, in a change review, decides whether it is " +
-      "new or a problem an earlier round already found. One call per problem." +
+      "new or a problem an earlier round already found. One call per problem, with an example picture of how it should be." +
       RUN_SESSIONS_ONLY,
     input_schema: {
       type: "object",
@@ -1646,6 +1656,7 @@ export const SESSION_TOOL_SCHEMAS = [
             "The ledger id from your brief, when you can still see a problem an earlier round found. " +
             "Leave it out and the plugin matches the finding itself.",
         },
+        example: EXAMPLE_SCHEMA,
       },
       required: ["pane", "severity", "message"],
       additionalProperties: false,

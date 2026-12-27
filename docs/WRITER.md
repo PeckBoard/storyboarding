@@ -820,6 +820,62 @@ draw. The fix desk (`src/fixdesk.ts`) paints area-only fix images.
   padded rects numbered over the image, the merged asks by role (severity,
   ledger id, fix), conflicts, and Accept fix / Reject while proposed.
 
+## Example Pictures (Both Modes, 1.14.0)
+
+Every finding carries an `example` of how the pane SHOULD look
+(`src/examples.ts`). `sbr_finding` refuses one without it, before anything is
+stored. Nothing is generated for it:
+
+- `set`: the set plan as this pane's camera sees it, with the reviewer's own
+  camera or positions tried in it.
+- `pose` (anatomy only): the right pose, as `sbr_pose` takes it; an impossible
+  one is refused.
+- `picture`: a marked part of another pane, or of a reference file of the run.
+- `words`: only for roles whose subject is text, order or sound, or where the
+  set plan has no camera for the pane.
+
+It is stored with the finding, in the same write
+(`guide/<run>:ex:<ledger id>`); filing the finding again replaces it. A finding
+a sweep linked shares its origin's example (a `set` one as the plan from its own
+camera), and a computed finding has the set plan itself. The artist's brief
+names the examples, the arbiter's case too, and `sbr_example({ ledger_id })`
+shows one. An image that is made from the decided set plan is not told about a
+`set` example: what the plan should be was settled before it.
+
+Only a review that STARTED on 1.14.0 or later asks for them (`review.examples`):
+the sessions of one under way have the tools they began with. The cold reader
+may give one but need not.
+
+## Pane History (Both Modes, 1.14.0)
+
+`GET history?id=&pane=` and `sbr_history({ pane, version?, picture? })`
+(`src/history.ts`) list every image of a pane: its first drawing, every image
+the fix desk handed in with who decided on it and why, and any other redraw. It
+is derived from the fix tickets, so it covers earlier runs too, and it reads
+only the pane's own tickets (a ticket's id names its pane). `GET guide?id=&ticket=`
+draws again what a fix image was compared with, on the set plan of then
+(`ticket.guide_env`; before 1.14.0 the review's, which the page says).
+`picture: "given"` is the file the artist really painted over.
+
+The page's **Pane history** tab (`page/history.js`) shows before / expected /
+after, the strip of versions, the findings with their examples, and why each
+version was accepted or rejected.
+
+## Asking About a Pane (Both Modes, 1.14.0)
+
+`POST ask { id, pane?, question? }` (owner only, `src/ask.ts`) opens the run's
+**storyboard guide**: one chat per run, on the run's model, that looks up the
+history, the examples, the room and the sessions' own chats, looks at the
+images, and explains. Its role is `guide`. It has no part in the run: its turn
+ends are ignored, it is messaged also while the run is paused or closed, and it
+cannot post in the room, open a thread or decide anything.
+
+`sbr_owner_finding` (the guide only, after the owner said yes; `owner_said`
+carries their words) files what the owner saw: an open entry with provenance
+`owner`, an example picture, and no originator session, so nobody of the run
+can close it by agreeing; the arbiter decides on its fix. It needs no triage and
+is worked on in the next fix round.
+
 ## Issue Sweep (Both Modes)
 
 A finding on pane N usually repeats nearby (`src/sweep.ts`).

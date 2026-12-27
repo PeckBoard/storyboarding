@@ -19,6 +19,7 @@ import { onAgentEnded } from "./watchdog";
 import { keepMissedEnd, onTimer } from "./autopilot";
 import { LOCK_MS, beginLockScope, endLockScope, isBusyError, runLocked, takeNeeded, wasLost } from "./lock";
 import { ARBITER_TOOLS } from "./arbiter";
+import { ASK_TOOLS } from "./ask";
 import { recordToolCall } from "./sessionsView";
 import { beginStorageScope, endStorageScope, payDigestDebt } from "./records";
 import { getRun, getSessionIndex, isStorageError, listRuns } from "./store";
@@ -40,6 +41,8 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "sbr_geo_checks",
   "sbr_set_mock",
   "sbr_files",
+  "sbr_example",
+  "sbr_history",
   "sbr_migrate_dry_run",
   "sbr_audit",
   ...Object.keys(REPAIR_TOOLS),
@@ -55,7 +58,7 @@ export const NO_WRITE_TOOLS: ReadonlySet<string> = new Set(["sbr_migrate_dry_run
 /// only read, start a run nobody knows yet (sbr_start), or lock for the one
 /// line they write (sbr_pane_image). A repair tool's dry run is one too. What
 /// such a call finds due (`tick`) takes the lock for that alone.
-const UNLOCKED_TOOLS: ReadonlySet<string> = new Set(["sbr_start", "sbr_list", "sbr_get", "sbr_pane_image", "sbr_files", "sbr_set_mock", "sbr_migrate_dry_run", "sbr_audit", "sbr_repair_check"]);
+const UNLOCKED_TOOLS: ReadonlySet<string> = new Set(["sbr_start", "sbr_list", "sbr_get", "sbr_pane_image", "sbr_files", "sbr_set_mock", "sbr_example", "sbr_history", "sbr_migrate_dry_run", "sbr_audit", "sbr_repair_check"]);
 
 function takesLock(tool: string, args: any): boolean {
   if (UNLOCKED_TOOLS.has(tool)) return false;
@@ -102,6 +105,7 @@ export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
   ...THREAD_TOOLS,
   ...ROOM_TOOLS,
   ...ARBITER_TOOLS,
+  ...ASK_TOOLS,
 };
 
 export function dispatch(hook: string, payload: any): string {

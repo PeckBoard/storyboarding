@@ -132,7 +132,7 @@ const reviewer = async (s) => {
   for (let n = 0; n < PER; n++) {
     await think();
     const pane = (n * 7) % PANES;
-    const f = await tool(s.token, "sbr_finding", { pane, severity: "MAJOR", message: text(s.role, n), evidence: "e", fix: "f" });
+    const f = await tool(s.token, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, pane, severity: "MAJOR", message: text(s.role, n), evidence: "e", fix: "f" });
     if (!f.finding) continue;
     filed.push({ fid: f.finding.id, lid: f.finding.ledger_id, role: s.role, pane, sweep: !!f.sweep });
     // Two calls of one session at once, as a session that calls tools in parallel does.

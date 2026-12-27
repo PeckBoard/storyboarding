@@ -373,7 +373,7 @@ async function doReview(reviewId, role, round, finding) {
     await tool(token, "sbr_pane_start", { pane });
     let found = null;
     if (finding && finding.pane === pane) {
-      found = await tool(token, "sbr_finding", {
+      found = await tool(token, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] },
         pane,
         severity: finding.severity,
         message: finding.message,
@@ -750,7 +750,7 @@ async function writePart() {
   // Two open findings to work on: a redraw cites ledger ids (1.4.0: never pane_ids or notes).
   const fileOn = async (pane, message, fix) => {
     await tool(dlg, "sbr_pane_start", { pane });
-    const f = await tool(dlg, "sbr_finding", { pane, severity: "MAJOR", message, fix });
+    const f = await tool(dlg, "sbr_finding", { example: { kind: "picture", note: "as there", pane: 0, box: [0, 0, 1, 1] }, pane, severity: "MAJOR", message, fix });
     return f.finding?.ledger_id;
   };
   const fid = await fileOn(1, "Ilo faces away from the hatch", "Ilo faces the hatch");

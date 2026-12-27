@@ -3,6 +3,7 @@
 // phase review → reviewer briefs.
 
 import { expect } from "vitest";
+import { withExample } from "./example";
 import { PNG_1X1, runHost, setHandlers } from "./fakeHost";
 import { dispatch } from "../src/lib";
 import { getLedger, getRun, getReview, getSessionIndex, listReviews, putReview } from "../src/store";
@@ -27,6 +28,7 @@ export function paneFiles(labels = PANE_LABELS): Record<string, string> {
 /// result value. A refused call comes back as `{ error }`, exactly as the
 /// agent sees it.
 export function call(tool: string, args: any, context: any = ORC): any {
+  args = withExample(tool, args);
   const out = JSON.parse(dispatch("mcp.tool.invoke", { tool, arguments: args, context }));
   if (out.verdict === "cancel") return { error: `cancelled: ${out.reason}` };
   return out.payload;

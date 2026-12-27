@@ -291,6 +291,7 @@ function roomCaller(a: Record<string, any>, context: any, action: string): { run
   if (entry.role === "arbiter" && action.startsWith("post")) {
     throw new Error("the arbiter takes no part in a discussion: it decides the case it was given with sbr_arbiter_decide, and the plugin posts the decision");
   }
+  if (entry.role === "guide" && !action.startsWith("read")) throw new Error("the storyboard guide takes no part in the run's discussions; report what the owner saw with sbr_owner_finding");
   const named = str(a.run_id);
   if (named && named !== entry.run_id) throw new Error(`this session belongs to run ${entry.run_id} and cannot ${action} on run ${named}`);
   const first = requireRun(entry.run_id);

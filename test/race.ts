@@ -5,6 +5,7 @@
 // lets one of them, picked by a seeded generator, go on. So a read and the
 // write that follows it are separated by other calls' writes all the time.
 
+import { withExample } from "./example";
 import { expect } from "vitest";
 import { API } from "../src/http";
 import { HOST_FUNCTIONS } from "./fakeHost";
@@ -33,7 +34,7 @@ export interface Call {
   hook: string;
   payload: unknown;
 }
-export const toolCall = (tool: string, args: unknown, sessionId: string): Call => ({ hook: "mcp.tool.invoke", payload: { tool, arguments: args, context: { sessionId } } });
+export const toolCall = (tool: string, args: unknown, sessionId: string): Call => ({ hook: "mcp.tool.invoke", payload: { tool, arguments: withExample(tool, args), context: { sessionId } } });
 export const endOf = (session_id: string): Call => ({ hook: "session.agent.ended", payload: { session_id, outcome: "completed" } });
 export const timerCall: Call = { hook: "timer.tick", payload: {} };
 export const getCall = (path: string, query: string): Call => ({ hook: "http.request.authed", payload: { method: "GET", path: `${API}${path}`, query, user: { id: "u1" } } });

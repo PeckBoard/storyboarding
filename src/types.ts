@@ -34,6 +34,9 @@ export const ROLES = [
   /// The arbiter (docs/WRITER.md, Autonomous Runs): decides what the run's
   /// sessions could not settle. Created by the plugin, never by a session.
   "arbiter",
+  /// The storyboard guide (ask.ts): the owner's chat about the run. It has no
+  /// part in it.
+  "guide",
 ] as const;
 
 export type Role = (typeof ROLES)[number];
@@ -71,6 +74,7 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   artist: { name: "Artist", initials: "AR", colour: "#ffb86b" },
   fix_desk: { name: "Fix desk", initials: "FX", colour: "#ffa3a3" },
   arbiter: { name: "Arbiter", initials: "AB", colour: "#e6d5a8" },
+  guide: { name: "Storyboard guide", initials: "SB", colour: "#a7e0ff" },
 };
 
 export function roleName(role: string): string {
@@ -747,6 +751,9 @@ export interface Review {
   /// findings reviewer's triage). The fix desk starts by itself only once
   /// every still-open entry this review found is in it (fixdesk.ts).
   triaged?: string[];
+  /// Its findings need an example picture (examples.ts): set when it starts, so
+  /// a review under way when the plugin was updated goes on as it began.
+  examples?: boolean;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -828,7 +835,8 @@ export interface LedgerEntry {
   aliases?: string[];
   /// `computed`: the geometry engine filed it; `reviewer`: a reviewer did;
   /// `restored`: the owner restored it from a sweep item (restore.ts).
-  provenance?: "computed" | "reviewer" | "restored";
+  /// `owner`: the owner reported it to the storyboard guide (ask.ts).
+  provenance?: "computed" | "reviewer" | "restored" | "owner";
   /// A restored entry: the display id its finding was allocated but never
   /// saved (another entry holds it), and how it was restored.
   unsaved_label?: string | null;

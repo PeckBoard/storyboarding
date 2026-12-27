@@ -264,6 +264,7 @@ function threadCaller(a: Record<string, any>, context: any, action: string): { r
   if (!entry) {
     throw new Error(`only a storyboarding run's own sessions can ${action}; this session is not one of them`);
   }
+  if (entry.role === "guide" && !action.startsWith("read")) throw new Error("the storyboard guide takes no part in the run's discussions; report what the owner saw with sbr_owner_finding");
   const named = str(a.run_id);
   if (named && named !== entry.run_id) {
     throw new Error(`this session belongs to run ${entry.run_id} and cannot ${action} on run ${named}`);

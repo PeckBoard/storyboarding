@@ -22,6 +22,7 @@ import { figureIn, limbShares, JOINTS, type HandPose, type Joint, PARTS, type Pa
 import { noteLooked } from "./arbiter";
 import { LOCK_MS, runLocked } from "./lock";
 import { GUIDE_W, maskXpm } from "./raster";
+import { type Example, exampleOf, saveExample } from "./examples";
 import { getLedgerEntry } from "./records";
 import { workDir } from "./runs";
 import { callerOf } from "./sessionTools";
@@ -79,18 +80,8 @@ const MOCK_NOTE =
   "(the yellow block is where they face); their pose, light, texture and small details come from the shot row, not from here. " +
   "Outlines are things one sees through or past; what is inside a block (a suit in a locker) is not shown.";
 
-export function toolSetMock(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "pane", "env_rev", "camera", "positions"]);
-  const { sid, entry } = callerOf(context);
-  const run = requireRun(entry?.run_id ?? reqString(a, "run_id", 80));
-  const named = optString(a, "run_id", 80);
-  if (named && named !== run.id) throw new Error(`this session belongs to run ${run.id}, not to ${named}`);
-  if (entry?.role === "cold_read") throw new Error("the cold reader judges the boards only; it is not shown the set plan");
-  const committed = Number(run.env_rev) || 0;
-  const draft = committed + 1;
-  const pane = paneArg(a, "pane", Math.max(1, run.pane_count, getPanes(run.id, run.sb_rev).length));
-  // The builder checks what it is editing; everybody else the plan in force.
-  const rev = intArg(a, "env_rev", 1, draft) ?? (entry?.role === "environment_builder" && getEnv(run.id, draft) ? draft : committed);
+/// The camera and positions of a call that tries a correction out.
+export function setTry(a: Record<string, any>): { camera?: Partial<EnvCamera>; positions?: Record<string, Partial<EnvPosition>> } {
   let camera: Partial<EnvCamera> | undefined;
   if (a.camera !== undefined && a.camera !== null) {
     if (!isObj(a.camera)) throw new Error("camera must be an object");
@@ -119,8 +110,24 @@ export function toolSetMock(args: any, context: any): unknown {
       }
     }
   }
+  return { ...(camera ? { camera } : {}), ...(Object.keys(positions).length ? { positions } : {}) };
+}
+
+export function toolSetMock(args: any, context: any): unknown {
+  const a = argsOf(args, ["run_id", "pane", "env_rev", "camera", "positions"]);
+  const { sid, entry } = callerOf(context);
+  const run = requireRun(entry?.run_id ?? reqString(a, "run_id", 80));
+  const named = optString(a, "run_id", 80);
+  if (named && named !== run.id) throw new Error(`this session belongs to run ${run.id}, not to ${named}`);
+  if (entry?.role === "cold_read") throw new Error("the cold reader judges the boards only; it is not shown the set plan");
+  const committed = Number(run.env_rev) || 0;
+  const draft = committed + 1;
+  const pane = paneArg(a, "pane", Math.max(1, run.pane_count, getPanes(run.id, run.sb_rev).length));
+  // The builder checks what it is editing; everybody else the plan in force.
+  const rev = intArg(a, "env_rev", 1, draft) ?? (entry?.role === "environment_builder" && getEnv(run.id, draft) ? draft : committed);
+  const { camera, positions } = setTry(a);
   const m = setMockOf(run, pane, rev, camera, positions);
-  const tried = !!camera || Object.keys(positions).length > 0;
+  const tried = !!camera || !!positions;
   // The arbiter decides between the drawing and the plan only after seeing both.
   if (entry?.role === "arbiter" && !tried && rev === committed) runLocked(run.id, LOCK_MS.call, () => noteLooked(run.id, sid, `mock:${pane}`));
   return {
@@ -222,9 +229,12 @@ interface StoredPose {
   at: string;
 }
 
-function storedPose(runId: string, ledgerId: string): StoredPose | null {
-  const v = getDoc(GUIDE, `${runId}:pose:${ledgerId}`);
-  return v && typeof v === "object" && v.guide ? (v as StoredPose) : null;
+function storedPose(run: Run, ledgerId: string): StoredPose | null {
+  const v = getDoc(GUIDE, `${run.id}:pose:${ledgerId}`);
+  if (v && typeof v === "object" && v.guide) return v as StoredPose;
+  const e = getLedgerEntry(run.id, ledgerId);
+  const x = e ? exampleOf(run, e) : null;
+  return x?.guide ? { pane: x.pane, sha: x.sha, guide: x.guide, by_session: x.by_session, at: x.at } : null;
 }
 
 const POSE_ARGS = ["ticket_id", "ledger_id", "pane", "figures", "absent", "cover", "move"];
@@ -247,6 +257,7 @@ export function toolPose(args: any, context: any): unknown {
     const guide = poseArgs(a);
     const d = drawPose(guide, meta.width, meta.height);
     if (!d.problems.length) putDoc(GUIDE, `${run.id}:pose:${id}`, { pane: e.pane, sha: pane.image, guide, by_session: sid, at: nowIso() } satisfies StoredPose);
+    if (!d.problems.length) saveExample(run.id, id, { kind: "pose", pane: e.pane, note: "the right pose", sha: pane.image, env_rev: Number(run.env_rev) || 0, guide, by_session: sid, at: nowIso() } satisfies Example);
     clearSessionIdle(sid);
     return { ledger_id: id, pane: e.pane, saved: !d.problems.length, ...poseAnswer(d, meta), next: d.problems.length ? "Not saved: correct what `problems` names and call it again." : "Saved with your finding: the fix is painted from it. Compare it with the pane; call it again to change it." };
   }
@@ -515,7 +526,7 @@ export function isLimbAsk(a: Pick<FixAsk, "role" | "box" | "message">): boolean 
 }
 
 export function limbBrief(run: Run, t: FixTicket): string {
-  const saved = t.asks.map((x) => ({ id: x.ledger_id, p: storedPose(run.id, x.ledger_id) })).filter((x) => x.p && x.p.sha === t.orig_sha);
+  const saved = t.asks.map((x) => ({ id: x.ledger_id, p: storedPose(run, x.ledger_id) })).filter((x) => x.p && x.p.sha === t.orig_sha);
   return [
     `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
     "BODY PART: only the wrong part is painted again, over a mannequin; all else keeps its own pixels:",

@@ -215,6 +215,7 @@ export function createReview(
 /// Freeze the revisions the review runs against and build its per-role state
 /// (PLAN.md: "freezes the storyboard and environment revisions").
 function freezeAndStaff(run: Run, review: Review): void {
+  review.examples = true;
   review.sb_rev = run.sb_rev;
   review.env_rev = run.env_rev;
   if (isAutonomous(run)) review.looks_rev = Number(run.looks_rev) || 0;
@@ -291,6 +292,9 @@ export interface FindingInput {
   object_id?: string | null;
   wall_id?: string | null;
   computed?: boolean;
+  /// Reported by the owner (ask.ts): no reviewer's work, and no session of the
+  /// run is its originator.
+  owner?: boolean;
   /// The geometry engine's stable id for the fact behind a computed finding,
   /// so one fact is recorded once per review.
   computed_id?: string | null;
@@ -402,13 +406,13 @@ export function recordFinding(
       waiver: null,
       note: "",
       updated_at: ts,
-      provenance: input.computed ? "computed" : "reviewer",
+      provenance: input.owner ? "owner" : input.computed ? "computed" : "reviewer",
       // A computed entry has NO originator session until its reviewer
       // confirms it in sbr_report (confirmComputed): it routes to the owner
       // meanwhile. Never assigned by role name.
       originator: {
         role: input.role,
-        session_id: input.computed ? null : (review.roles[input.role]?.session_id ?? null),
+        session_id: input.computed || input.owner ? null : (review.roles[input.role]?.session_id ?? null),
         review_id: review.id,
       },
       pending_resolution: null,
@@ -442,7 +446,7 @@ export function recordFinding(
   const ops: Op[] = [...findingOps(run.id, review.id, finding, rk), ledgerEntryPut(run.id, entry)];
   if (extra) ops.push(...extra(finding));
   const role = review.roles[input.role];
-  if (role) {
+  if (role && !input.owner) {
     role.findings = (Number(role.findings) || 0) + 1;
     // A COMPUTED finding is not a pane RESULT: the engine records it before
     // the reviewer has looked at the pane, and a pane that already had a

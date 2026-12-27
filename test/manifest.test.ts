@@ -27,6 +27,7 @@ import { LIBRARY_TOOL_SCHEMAS } from "../src/library";
 import { THREAD_TOOL_SCHEMAS } from "../src/threads";
 import { ROOM_TOOL_SCHEMAS } from "../src/room";
 import { ARBITER_TOOL_SCHEMAS } from "../src/arbiter";
+import { ASK_TOOL_SCHEMAS } from "../src/ask";
 import { REVIEWER_ROLES } from "../src/types";
 import { HOST_FUNCTIONS } from "./fakeHost";
 
@@ -53,6 +54,7 @@ function codeTools(): {
     ...THREAD_TOOL_SCHEMAS,
     ...ROOM_TOOL_SCHEMAS,
     ...ARBITER_TOOL_SCHEMAS,
+    ...ASK_TOOL_SCHEMAS,
   ].map((t: any) => {
     expect(
       Object.keys(t).sort(),
@@ -120,7 +122,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.13.6");
+    expect(manifest.version).toBe("1.14.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -244,6 +246,9 @@ describe("manifest.json", () => {
       "sbr_room_read",
       "sbr_arbiter_next",
       "sbr_arbiter_decide",
+      "sbr_example",
+      "sbr_history",
+      "sbr_owner_finding",
     ]);
     for (const t of manifest.mcp_tools) {
       expect(t.input_schema.type).toBe("object");

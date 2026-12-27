@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.13.6",
+  "version": "1.14.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -717,7 +717,7 @@
     },
     {
       "name": "sbr_finding",
-      "description": "Report one problem you found in one pane: what is wrong, the evidence you saw and the fix you propose. The plugin gives it a stable ledger id and, in a change review, decides whether it is new or a problem an earlier round already found. One call per problem. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
+      "description": "Report one problem you found in one pane: what is wrong, the evidence you saw and the fix you propose. The plugin gives it a stable ledger id and, in a change review, decides whether it is new or a problem an earlier round already found. One call per problem, with an example picture of how it should be. Only a storyboarding run's own sessions may call it; the plugin resolves which run and role you are from the session you call it in.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -775,6 +775,78 @@
           "ledger_id": {
             "type": "string",
             "description": "The ledger id from your brief, when you can still see a problem an earlier round found. Leave it out and the plugin matches the finding itself."
+          },
+          "example": {
+            "type": "object",
+            "description": "How it SHOULD be, as a picture the artist gets with the fix. kind set: the set plan as this pane's camera sees it, with camera or positions corrected. pose (anatomy): the right pose, with figures, cover and move as in sbr_pose. picture: the part (box) of another pane, or of a reference file of the run, that has it right. words (only for text, order or sound): the exact words. note: what to take from it.",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "set",
+                  "pose",
+                  "picture",
+                  "words"
+                ]
+              },
+              "note": {
+                "type": "string",
+                "description": "What to take from it, in one sentence (max 300 characters)."
+              },
+              "camera": {
+                "type": "object",
+                "description": "set: this camera instead; what you leave out keeps the plan's value (x, y, z, yawDeg, pitchDeg, fovDeg, aspect)."
+              },
+              "positions": {
+                "type": "object",
+                "description": "set: character id → { x, y, facingDeg, z, posture }."
+              },
+              "figures": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "pose: as sbr_pose takes them."
+              },
+              "cover": {
+                "type": "array",
+                "items": {
+                  "type": "array"
+                },
+                "description": "pose: outlines around the wrong part as it is drawn now."
+              },
+              "move": {
+                "type": "object",
+                "description": "pose: a small thing out of reach, moved."
+              },
+              "pane": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "picture: the pane that has it right."
+              },
+              "file": {
+                "type": "string",
+                "description": "picture: a reference file of the run instead of a pane."
+              },
+              "box": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 4,
+                "maxItems": 4,
+                "description": "picture: the part to look at, [x, y, w, h] in 0–1 coordinates."
+              },
+              "words": {
+                "type": "string",
+                "description": "words: exactly what it should say, or in which order."
+              }
+            },
+            "required": [
+              "kind",
+              "note"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -2809,6 +2881,210 @@
         },
         "additionalProperties": false
       }
+    },
+    {
+      "name": "sbr_example",
+      "description": "See the example picture of a finding: how the pane SHOULD look, as its reviewer gave it. The set plan as the pane's camera sees it, the right pose as a mannequin, or a marked part of a picture that has it right. Reads only; it never makes a session part of a run.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "ledger_id": {
+            "type": "string",
+            "description": "The finding, SB-Fnnn."
+          }
+        },
+        "required": [
+          "ledger_id"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_history",
+      "description": "The history of one pane: every image it had and every one that was tried, who accepted or rejected each and why, what each was asked to fix, and the findings on it. With version, that image; with picture, what it was compared with (expected) or the file the artist painted over (given). Reads only.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "pane": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pane index, 0-based."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Show this version's picture (n in the list)."
+          },
+          "picture": {
+            "type": "string",
+            "enum": [
+              "image",
+              "expected",
+              "given"
+            ],
+            "description": "With version: which picture (default image)."
+          }
+        },
+        "required": [
+          "pane"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_owner_finding",
+      "description": "Report, for the owner, something they saw in a pane: an open finding of theirs that the next fix round works on. Only the storyboard guide the owner opened from the page may call it, and only after the owner said yes in the chat; owner_said carries their words.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "pane": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pane index, 0-based."
+          },
+          "about": {
+            "type": "string",
+            "enum": [
+              "dialogue",
+              "anatomy",
+              "character",
+              "environment",
+              "shot_grammar",
+              "coverage",
+              "cold_read",
+              "timing_sound",
+              "geospatial",
+              "framing",
+              "inventory"
+            ],
+            "description": "Which reviewer's subject it is: anatomy for bodies and hands, environment for the set, character for looks, and so on."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "BLOCKER",
+              "MAJOR",
+              "MINOR"
+            ],
+            "description": "MAJOR when it must change, MINOR when it should."
+          },
+          "message": {
+            "type": "string",
+            "description": "What is wrong, in one or two sentences (max 600 characters)."
+          },
+          "fix": {
+            "type": "string",
+            "description": "What the drawing has to show instead (max 600 characters)."
+          },
+          "box": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4,
+            "description": "Where on the pane, [x, y, w, h] in 0–1 coordinates."
+          },
+          "example": {
+            "type": "object",
+            "description": "How it SHOULD be, as a picture the artist gets with the fix. kind set: the set plan as this pane's camera sees it, with camera or positions corrected. pose (anatomy): the right pose, with figures, cover and move as in sbr_pose. picture: the part (box) of another pane, or of a reference file of the run, that has it right. words (only for text, order or sound): the exact words. note: what to take from it.",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "set",
+                  "pose",
+                  "picture",
+                  "words"
+                ]
+              },
+              "note": {
+                "type": "string",
+                "description": "What to take from it, in one sentence (max 300 characters)."
+              },
+              "camera": {
+                "type": "object",
+                "description": "set: this camera instead; what you leave out keeps the plan's value (x, y, z, yawDeg, pitchDeg, fovDeg, aspect)."
+              },
+              "positions": {
+                "type": "object",
+                "description": "set: character id → { x, y, facingDeg, z, posture }."
+              },
+              "figures": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "description": "pose: as sbr_pose takes them."
+              },
+              "cover": {
+                "type": "array",
+                "items": {
+                  "type": "array"
+                },
+                "description": "pose: outlines around the wrong part as it is drawn now."
+              },
+              "move": {
+                "type": "object",
+                "description": "pose: a small thing out of reach, moved."
+              },
+              "pane": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "picture: the pane that has it right."
+              },
+              "file": {
+                "type": "string",
+                "description": "picture: a reference file of the run instead of a pane."
+              },
+              "box": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 4,
+                "maxItems": 4,
+                "description": "picture: the part to look at, [x, y, w, h] in 0–1 coordinates."
+              },
+              "words": {
+                "type": "string",
+                "description": "words: exactly what it should say, or in which order."
+              }
+            },
+            "required": [
+              "kind",
+              "note"
+            ],
+            "additionalProperties": false
+          },
+          "owner_said": {
+            "type": "string",
+            "description": "The owner's own words, max 500 characters."
+          }
+        },
+        "required": [
+          "pane",
+          "about",
+          "severity",
+          "message",
+          "fix",
+          "example",
+          "owner_said"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
   "routes": {
@@ -2846,6 +3122,18 @@
       {
         "method": "GET",
         "path": "/api/plugin-ui/storyboarding/sessions"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/history"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/guide"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/ask"
       },
       {
         "method": "POST",

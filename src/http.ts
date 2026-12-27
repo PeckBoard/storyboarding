@@ -17,6 +17,8 @@ import { threadDecideRoute } from "./threads";
 import { roomChannelRoute, roomDecideRoute, roomPostRoute, roomReadRoute } from "./room";
 import { resumeRun } from "./resume";
 import { sessionsRoute } from "./sessionsView";
+import { askRoute } from "./ask";
+import { guideRoute, historyRoute } from "./history";
 import { migrateReportRoute, migrateRoute } from "./migrate";
 import { restoreOriginRoute } from "./restore";
 import { getRun } from "./store";
@@ -104,6 +106,13 @@ const ROUTES: Record<string, Handler> = {
   // with its status, progress and last events. Read-only; owner only.
   [`GET ${API}/sessions`]: (_body, query, payload) =>
     sessionsRoute(queryParam(query, "id") ?? "", queryParam(query, "full"), payload),
+  // One pane's versions, why each was accepted or rejected, and its findings
+  // (history.ts); and a guide picture drawn now: what a fix image was compared
+  // with (`ticket=`) or a finding's example (`ledger=`).
+  [`GET ${API}/history`]: (_body, query) => historyRoute(queryParam(query, "id") ?? "", queryParam(query, "pane")),
+  [`GET ${API}/guide`]: (_body, query) => guideRoute(queryParam(query, "id") ?? "", queryParam(query, "ticket"), queryParam(query, "ledger")),
+  // The owner's chat about the run (ask.ts): opens it, or asks in it.
+  [`POST ${API}/ask`]: (body, _q, payload) => askRoute(body ?? {}, userOf(payload)),
   [`POST ${API}/start`]: (body, _q, payload) => ({ run: runSummary(startRun(body ?? {}, userOf(payload))) }),
   // The owner's own "Record change" form: the same scope and batching rules as
   // a session's sbr_submit_change.
@@ -164,6 +173,7 @@ export const UI_ROUTES = Object.keys(ROUTES);
 const OWNER_ONLY = new Set([
   `POST ${API}/resume`,
   `GET ${API}/sessions`,
+  `POST ${API}/ask`,
   `POST ${API}/migrate`,
   `GET ${API}/migrate-report`,
   `POST ${API}/restore-origin`,

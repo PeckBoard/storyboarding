@@ -4,6 +4,7 @@
 // `sbr_brief` returns (PLAN.md, Sessions and MCP Tools). Pure: no host calls
 // and no store access, so each string is testable on its own.
 
+import { exampleBrief } from "./examples";
 import { MAX_UNMOTIVATED_TIGHT_RUN, MAX_UNMOTIVATED_TIGHT_SHARE } from "./framing";
 import { describeSchema } from "./schemas";
 import {
@@ -716,9 +717,9 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "WHAT CARRIES THE BODY, first of all, in every pane: name what each figure stands, sits or lies ON or holds. A body",
     "sunk into a bed, a seat, a floor or a wall, or hanging over it with nothing to carry it, is a MAJOR finding.",
     "Report the joints you read per figure and the close-up boxes you want shown on the page.",
-    "SHOW how a wrong hand, arm, leg or head should look: after sbr_finding, call sbr_pose({ ledger_id, figures,",
-    "cover }) with the joints where they SHOULD be and an outline around the part as it is now. It answers with a",
-    "mannequin and says what is impossible, such as an arm longer than it can be; the fix is painted from it.",
+    "SHOW how a wrong hand, arm, leg or head should look: a pose as the example of sbr_finding (or sbr_pose({ ledger_id,",
+    "figures, cover }) after it) with the joints where they SHOULD be and an outline around the part as it is now. You get a",
+    "mannequin back and are told what is impossible, such as an arm longer than it can be; the fix is painted from it.",
     "Give each such finding a `box` tight around the wrong part.",
     "MEASURE, do not guess: for every arm or leg that reaches for something or is seen at most of its length, mark",
     "its joints AS DRAWN with sbr_pose({ pane, figures }), with the standing height taken from the head (1/7.5 of it).",
@@ -904,6 +905,7 @@ export function reviewerInstructions(
     "  severity BLOCKER (the storyboard cannot be drawn on), MAJOR (it must change), MINOR (it should).",
     "  `box` is the rectangle on the pane in 0–1 coordinates, so the page can point at it.",
     "- One finding per problem, in your own words, with the evidence you saw and the fix you propose.",
+    ...(review.examples ? exampleBrief(role) : []),
     ...(role === "cold_read" ? [] : SWEEP_LINES),
     "- Finish with sbr_report (the shape is below). Your status is derived from these calls: you are",
     "  done when every pane in scope has a result and your report is in.",

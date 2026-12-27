@@ -10,6 +10,7 @@
 // the tab becomes visible again.
 // All user and agent strings are rendered with textContent.
 
+import { HISTORY_CSS } from "./history.js";
 import { CSS } from "./style.js";
 import { LOOKS_CSS } from "./looks.js";
 import { THREADS_CSS } from "./threads.js";
@@ -126,7 +127,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS + RESTORE_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS + RESTORE_CSS + HISTORY_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -319,6 +320,10 @@ function runActions() {
     onSessions: (full) => api("GET", P + "/sessions?id=" + encodeURIComponent(id) + (full ? "&full=" + encodeURIComponent(full) : "")),
     // Export the run's references as a library (POST export): answers with the
     // file path and the JSON (the plugin keeps it; it cannot write files).
+    // The Pane history tab (history.js) and the owner's chat about the run.
+    onHistory: (pane) => api("GET", P + "/history?id=" + encodeURIComponent(id) + "&pane=" + pane),
+    onGuide: (q) => api("GET", P + "/guide?id=" + encodeURIComponent(id) + (q.ticket ? "&ticket=" + encodeURIComponent(q.ticket) : "&ledger=" + encodeURIComponent(q.ledger))),
+    onAsk: (pane, question) => api("POST", P + "/ask", { id, ...(pane === null ? {} : { pane }), question }, MIGRATE_TIMEOUT_MS),
     onExport: (name) => api("POST", P + "/export", { id, name }),
     onSaveBoxes: async (boxes) => {
       await api("POST", P + "/panes", { id, boxes });

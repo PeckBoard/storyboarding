@@ -87,6 +87,7 @@ export function sendProbe(sid: string, text: string): void {
 
 function mayWake(sid: string, text: string): boolean {
   const entry = getSessionIndex(sid);
+  if (entry?.role === "guide") return true; // the owner's own chat (ask.ts)
   const run = entry ? getRun(entry.run_id) : null;
   if (!run || isLive(run)) return true;
   if (probe === sid && run.owner_pause?.kind === "usage_limit" && run.owner_pause.auto) return true;

@@ -19,6 +19,7 @@ import { map2d, missingItems } from "./map2d.js";
 import { renderLens, K } from "./lenses.js";
 import { changeDialog } from "./forms.js";
 import { fixView, ticketFor } from "./fixes.js";
+import { createHistoryView } from "./history.js";
 import { looksView } from "./looks.js";
 import { threadsView } from "./threads.js";
 import { roomView } from "./room.js";
@@ -171,12 +172,14 @@ export function createRunView(actions) {
   );
 
   const viewT = h("h2", { testid: "sb-view-title" });
-  const segBtns = ["pane", "page", "2d", "3d", "plan", "looks", "threads", "room", "sessions"].map((v) =>
+  const segBtns = ["pane", "history", "page", "2d", "3d", "plan", "looks", "threads", "room", "sessions"].map((v) =>
     h("button", { type: "button", "data-v": v, testid: "sb-tab-" + v, onclick: () => {
       ui.view = v;
       ui.sel = null;
+      // The history stays on the pane it was opened for.
+      if (v === "history") ui.follow = false;
       render();
-    } }, { pane: "Pane", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads", room: "Room", sessions: "Sessions" }[v]),
+    } }, { pane: "Pane", history: "Pane history", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads", room: "Room", sessions: "Sessions" }[v]),
   );
   const seg = h("div", { class: "seg", role: "tablist" }, segBtns);
   // The live Sessions tab (sessions.js): one tile per run session, with its
@@ -188,6 +191,19 @@ export function createRunView(actions) {
       ui.view = "room";
       ui.roomCh = channel;
       ui.sel = null;
+      render();
+    },
+  });
+  // The Pane history tab (history.js) keeps its own element too.
+  const historyView = createHistoryView({
+    images: actions.images,
+    load: (p) => (actions.onHistory ? actions.onHistory(p) : Promise.reject(new Error("The pane history is not available here."))),
+    guide: (q) => actions.onGuide(q),
+    ask: (p, q) => actions.onAsk(p, q),
+    openSession: (sid) => actions.onOpenSession(sid),
+    onPane: (i) => {
+      ui.cur = i;
+      ui.follow = false;
       render();
     },
   });
@@ -646,14 +662,15 @@ export function createRunView(actions) {
     else if (!ctx.panes.length) {
       viewEl.append(empty("No panes yet", noPanesText()));
       viewT.textContent = "Storyboard";
-    } else if (ui.view === "pane") stagePane();
+    } else if (ui.view === "history") stageHistory();
+    else if (ui.view === "pane") stagePane();
     else if (ui.view === "page") stagePage();
     else if (ui.view === "2d") stage2d();
     else stage3d();
     restoreScroll(viewEl, keep);
     // The Sessions tab takes the whole width and polls only while shown.
     const svOn = ui.sel === null && ui.view === "sessions";
-    el.classList.toggle("sv-on", svOn);
+    el.classList.toggle("sv-on", svOn || (ui.sel === null && ui.view === "history" && ctx.panes.length > 0));
     if (svOn) sessionsView.start();
     else sessionsView.stop();
   }
@@ -695,6 +712,11 @@ export function createRunView(actions) {
     viewT.textContent = "Sessions";
     viewEl.append(sessionsView.el);
     sessionsView.pin();
+  }
+  function stageHistory() {
+    viewT.textContent = "Pane history";
+    viewEl.append(historyView.el);
+    historyView.show(ui.cur, ctx.panes.length, api.live);
   }
   // ── run chat room (both modes) ───────────────────────────────────────────────
   /// The channels, the selected one's history (fetched per channel and kept
@@ -1528,6 +1550,7 @@ export function createRunView(actions) {
     /// An image arrived: redraw what shows images.
     imagesChanged() {
       if (!data) return;
+      if (ui.view === "history") historyView.imagesChanged();
       render();
     },
     redraw: render,
