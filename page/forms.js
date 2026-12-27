@@ -3,7 +3,7 @@
 // PLAN.md, Page → Other screens. User and agent text only via textContent.
 
 import { h, icon, setChildren } from "./dom.js";
-import { artistModels, isSourceFile, safeModels, sourceUrlProblem } from "./util.js";
+import { artistModels, artistNote, isSourceFile, safeModels, sourceUrlProblem } from "./util.js";
 
 let comboSeq = 0;
 
@@ -213,7 +213,7 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
   const source = combo({ placeholder: "Choose a folder of panes or a PDF", label: "Storyboard source", testid: "sb-new-source", emptyText: "No image folders or PDFs listed" });
   const docFile = combo({ placeholder: "Choose the chapter file", label: "Source file", testid: "sb-new-doc", emptyText: "No pdf, docx, odt, md, txt, html or epub files listed" });
   const docUrl = h("input", { class: "inp", type: "url", maxlength: "2000", placeholder: "https://example.com/chapter-4", testid: "sb-new-url", "aria-label": "Source URL", autocomplete: "off", spellcheck: "false" });
-  const artist = combo({ options: artistOpts, value: artistOpts.length === 1 ? artistOpts[0].value : null, placeholder: "Choose the artist model", label: "Artist model", testid: "sb-new-artist", emptyText: "No codex: or grok: models available" });
+  const artist = combo({ options: artistOpts, value: artistOpts.length === 1 ? artistOpts[0].value : null, placeholder: "Choose the artist model", label: "Artist model", testid: "sb-new-artist", emptyText: "No codex: or grok: models available", onChange: (v) => noteArtist(v) });
   const refs = combo({ multiple: true, placeholder: "None", label: "References", testid: "sb-new-refs", emptyText: "No files listed" });
   // A reference library from an earlier chapter (sbr_export): its cast, looks
   // and environment seed the new run.
@@ -251,6 +251,15 @@ export function newRunForm({ state, loadFiles, onSubmit, onCancel }) {
   const manuscriptFld = field("Manuscript", manuscript.el);
   const sourceSbFld = field("Storyboard source", source.el, "A folder of pane images, a folder of page images, or a PDF.");
   const artistFld = field("Artist model", artist.el, "Draws every pane with its own image tool; codex: and grok: models only.");
+  // What the picked model's provider lets it draw.
+  const artistNoteEl = h("div", { class: "mnote", role: "status", testid: "sb-artist-note" });
+  artistFld.append(artistNoteEl);
+  function noteArtist(v) {
+    const n = artistNote(v);
+    artistNoteEl.hidden = !n;
+    setChildren(artistNoteEl, n ? [h("span", { class: "k " + n.tone, text: n.label }), h("span", { text: n.text })] : []);
+  }
+  noteArtist(artist.get());
 
   function setKind(k) {
     srcKind = k;

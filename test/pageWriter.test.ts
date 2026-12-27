@@ -6,13 +6,14 @@
 // the Artist session and its view) against the airlock fixture's write-*
 // moments.
 
+import { sfwOnly } from "../src/types";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error plain JS page module
 import { createRunView } from "../page/run.js";
 // @ts-expect-error plain JS page module
 import { combo, newRunForm } from "../page/forms.js";
 // @ts-expect-error plain JS page module
-import { artistModels, isSourceFile, isWrite, runLine, runPhases, shotState, sourceUrlProblem, spanExcerpt } from "../page/util.js";
+import { artistModels, artistNote, isSourceFile, isWrite, runLine, runPhases, shotState, sourceUrlProblem, spanExcerpt } from "../page/util.js";
 // @ts-expect-error fixture module
 import { airlockManuscript, airlockRun, PHASES, ROLES, WRITE_PHASES } from "./fixtures/airlock.mjs";
 
@@ -150,6 +151,20 @@ describe("New run: Write mode", () => {
     expect(options("sb-new-artist")).toEqual(["codex:gpt-5.5-codex", "grok:grok-5"]);
     expect(f.querySelector("label .cb")).toBe(null);
     expect(f.textContent).not.toMatch(/fable/i);
+  });
+
+  it("says what the picked artist model's provider lets it draw", async () => {
+    const { btn, pick } = await form();
+    btn("sb-new-mode-write").click();
+    const note = btn("sb-artist-note");
+    expect(note.hidden).toBe(true);
+    pick("sb-new-artist", "codex:gpt-5.5-codex");
+    expect([note.hidden, note.querySelector(".k")!.textContent]).toEqual([false, "SFW only"]);
+    pick("sb-new-artist", "grok:grok-5");
+    expect(note.querySelector(".k")!.textContent).toBe("Allows more, by its own rules");
+    expect(note.children).toHaveLength(2);
+    // Page and prompts go by the same rule.
+    for (const id of ["codex:a", "grok:b"]) expect(artistNote(id)!.label === "SFW only").toBe(sfwOnly(id));
   });
 
   it("posts mode, source {path} and artist_model, without manuscript or storyboard_source", async () => {

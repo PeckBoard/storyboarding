@@ -70,7 +70,7 @@ import {
   StorageError,
 } from "./store";
 import { arbiterApply, requestLedgerStatus } from "./room";
-import { AUTONOMOUS_LINE } from "./prompt";
+import { AUTONOMOUS_LINE, coverLines } from "./prompt";
 import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, decider, isAutonomous, isLedgerSettled, isLive, runMode } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
 import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById, findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap, readShards, rget, saveLedgerEntry, shortHash } from "./records";
@@ -547,6 +547,7 @@ export function fixDeskPrompt(run: Run): string {
       ? "sbr_fix_conflict({ ticket_id, ledger_ids, note }) naming BOTH sides: the arbiter chooses."
       : "sbr_fix_conflict({ ticket_id, ledger_ids, note }) for the ones only the owner can decide.",
     "Do not change other panes, the shot plan, the ledger or the environment. One ticket per turn.",
+    ...coverLines(fixModelOf(run)),
     `You never resolve a finding: an accepted fix is the ${auto ? "ARBITER's" : "OWNER's"} decision, and anything else only`,
     "proposes a resolution its originating reviewer must agree to. The run room (sbr_room_read /",
     "sbr_room_post) is where findings are discussed; post a note or evidence there when you are mentioned.",

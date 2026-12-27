@@ -476,6 +476,10 @@ html[data-theme="dark"] .chip.on { color: #0a0b0f; }
 .fgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .fgrid.one { grid-template-columns: 1fr; }
 .fgrid > .err, .fgrid > .hint, .fgrid > .wide, .fgrid > .frow, .fgrid > .factions { grid-column: 1 / -1; }
+.mnote { display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: flex-start; font-size: 12px; line-height: 1.45; color: var(--t2); margin-top: 3px; }
+.mnote[hidden] { display: none; }
+.mnote .k { flex: none; margin-top: 1px; }
+.mnote .k + span { flex: 1 1 240px; }
 .fld { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .fl { font-size: 11.5px; font-weight: 600; color: var(--t2); }
 .fh { font-size: 11px; color: var(--t3); }

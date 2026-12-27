@@ -129,6 +129,17 @@ export function artistModels(models) {
   return safeModels(models).filter((m) => /^(codex|grok):/.test(m.id));
 }
 
+/// What the provider of an artist model lets it draw, or null (types.ts `sfwOnly`).
+export function artistNote(id) {
+  if (/^codex:/.test(id || "")) {
+    return { tone: "warn", label: "SFW only", text: "Refuses nudity, also when only hair or the camera angle hides it. The artist is told to give everyone visible cover in every shot: clothes, a blanket, a towel." };
+  }
+  if (/^grok:/.test(id || "")) {
+    return { tone: "ok", label: "Allows more, by its own rules", text: "xAI decides what it draws, and that can change. The artist gets no extra rule about cover, and is never asked for sexual scenes." };
+  }
+  return null;
+}
+
 /// Why a writer source URL is refused, or "" when it is fine (the same rules
 /// sbr_start applies: http/https, ≤ 2000 chars, no credentials).
 export function sourceUrlProblem(raw) {

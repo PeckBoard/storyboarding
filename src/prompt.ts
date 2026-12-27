@@ -17,6 +17,7 @@ import {
   CONVERTERS,
   LIMITS,
   ROLE_INFO,
+  sfwOnly,
   SHOT_SIZES,
   TEXT_ONLY_ROLES,
   THREAD_ROUND_CAP,
@@ -83,6 +84,19 @@ function sourceLabel(run: Run): string {
   if (!s) return "(none)";
   return s.kind === "url" ? s.url : s.path;
 }
+/// Who plans the shots and the looks for a model that refuses nudity plans the
+/// cover too: on the live Chapter 1 a character covered "by hair and the crop" was
+/// refused, hidden inside a bed, and repainted for days.
+function coverPlanLines(run: Run): string[] {
+  if (!sfwOnly(run.artist_model)) return [];
+  return [
+    "   - COVER: the model that draws this storyboard refuses nudity, also when only hair, shadow or the",
+    "     crop hides it. Where the story has somebody undressed, give them ONE plain opaque cover that fits",
+    "     the scene (a blanket, a sheet, a towel, a robe), the same in every pane until they are dressed:",
+    "     name it in action, prompt and look, say where it ends up, and never write \"covered by hair\".",
+  ];
+}
+
 /// The look-timeline step of the environment builder (both modes; looks.ts),
 /// plus the inherited library, when the run has one.
 function lookStepLines(run: Run, after: string): string[] {
@@ -93,6 +107,7 @@ function lookStepLines(run: Run, after: string): string[] {
     "   cosmetics, damage, accessories, held props, build notes), and a new state at every pane where",
     "   the manuscript CHANGES the look, each with a `cite` (the line, character span or quote that",
     "   causes it; a change without one is refused); then sbr_look_commit. Reviewers only read it.",
+    ...coverPlanLines(run),
     ...(run.inherited_from
       ? [
           `   This run inherited library "${run.inherited_from}": the environment draft and each character's`,
@@ -216,6 +231,7 @@ function writeSystemPrompt(run: Run, caps: Caps): string {
     "     first MS or wider shot (MS, MLS, LS, ELS). Do not stage a close-up straight into the face:",
     "     put the camera 45° or more off the character's facing (three-quarter, profile, over the",
     "     shoulder); only pov and direct_address look into the lens.",
+    ...coverPlanLines(run),
     `   - At most ${LIMITS.panes} panes.`,
     ...env,
     "4. DRAW AND REVIEW. Call sbr_draw_start({ run_id, converter }). The plugin creates the artist session and",
@@ -1034,6 +1050,23 @@ function convertLines(run: Run, paneId: string): string[] {
 }
 
 /// System prompt of the artist session the plugin creates on `sbr_draw_start`.
+/// What a session that paints is told about cover. No model is asked for more
+/// than the story needs, and a refusal is reported, not worded around.
+export function coverLines(model: string | null | undefined): string[] {
+  return [
+    ...(sfwOnly(model)
+      ? [
+          "- COVER: your image model refuses nudity, also when only hair, shadow or the crop hides it. Everybody",
+          "  wears or holds visible, opaque cover in every image: their costume, or the blanket, sheet, towel or",
+          "  robe the look names. If neither names one, add a plain blanket and say so when you hand the image in.",
+        ]
+      : []),
+    "- Never draw a sexual scene. If your image tool refuses a picture, never just reword it to get it through:",
+    "  put plainer cover INTO the picture (clothes, a blanket, a robe) and try once more. Refused again: say what",
+    "  was refused in the run room (sbr_room_post, general) and end your turn.",
+  ];
+}
+
 export function artistPrompt(run: Run): string {
   const auto = isAutonomous(run);
   const refs = run.references.length ? run.references.map((r) => `- ${r}`) : ["- none"];
@@ -1074,6 +1107,7 @@ export function artistPrompt(run: Run): string {
     "",
     "## Rules",
     "",
+    ...coverLines(run.artist_model),
     "- A refused sbr_pane_drawn writes nothing: read the error, fix the call, try again.",
     "- After a brief, the turn that generates the image ends without a tool call: that is expected",
     "  and counts as the first silent turn. At the THIRD turn in a row that ends without handing the",

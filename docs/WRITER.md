@@ -158,6 +158,17 @@ notes require (name patches, signs, labels, screen text), spelled out
   pitch, field of view) and character positions/facing from the committed
   environment revision; omitted when the model has neither.
 
+## What the Artist Model Draws (1.15.1)
+
+OpenAI's models refuse nudity, also when only hair, shadow or the crop hides it
+(`sfwOnly` in `src/types.ts`). For such an artist the shot planner and the
+environment builder are told to give anybody undressed ONE plain opaque cover and
+to name it in the row and the look, and the artist and the fix desk (by its own
+model) to draw it. Every painting session is told never to draw a sexual scene,
+and to answer a refusal with plainer cover in the picture, once, never by
+rewording. A refused picture is never passed to another provider. The New run form
+says which it is beside the artist model (`artistNote` in `page/util.js`).
+
 ## Autonomous Runs (Both Modes, 1.10.0)
 
 `settings.autonomous` (default true, also for a run from before 1.10.0, which

@@ -1,5 +1,7 @@
 // Write-mode orchestrator prompt and the artist prompts (docs/WRITER.md).
 
+import { fixDeskPrompt } from "../src/fixdesk";
+import { sfwOnly } from "../src/types";
 import { describe, expect, it } from "vitest";
 import {
   artistNudgeMessage,
@@ -123,6 +125,26 @@ describe("artist prompts", () => {
     expect(p).toContain("magick");
     expect(p).toContain("-resize 1600x1600> -quality 85");
     expect(p).toContain("sbr_pane_drawn");
+  });
+
+  it("plans and paints visible cover for a model that refuses nudity, and never words around a refusal", () => {
+    const codex = writeRun({ artist_model: "codex:gpt-6.3-astra@cacc_1" });
+    const grok = writeRun({ artist_model: "grok:grok-5" });
+    expect([sfwOnly("codex:x"), sfwOnly("openai-compat:x"), sfwOnly("grok:grok-5"), sfwOnly(null)]).toEqual([true, true, false, false]);
+    expect(artistPrompt(codex)).toContain("- COVER: your image model refuses nudity");
+    expect(artistPrompt(grok)).not.toContain("COVER");
+    for (const r of [codex, grok]) {
+      expect(artistPrompt(r)).toContain("Never draw a sexual scene");
+      expect(artistPrompt(r)).toContain("never just reword it to get it through");
+      expect(fixDeskPrompt(r)).toContain("Never draw a sexual scene");
+    }
+    expect(fixDeskPrompt(codex)).toContain("- COVER:");
+    // The fix desk goes by its own model.
+    expect(fixDeskPrompt(writeRun({ artist_model: "grok:grok-5", settings: { ...grok.settings, fix_model: "codex:x" } }))).toContain("- COVER:");
+    const caps = { batchWindowSec: 60, roundCap: 3, envTools: true } as any;
+    // Told once to who plans the shots and once to who builds the looks.
+    expect(systemPrompt(codex, caps).split("- COVER: the model that draws").length).toBe(3);
+    expect(systemPrompt(grok, caps)).not.toContain("COVER");
   });
 
   it("pane brief carries the row, continuity and the output path", () => {

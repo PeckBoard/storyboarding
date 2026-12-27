@@ -54,6 +54,13 @@ export function drawingModel(run: Pick<Run, "model" | "settings">): string | nul
   return [...roles.map((r) => run.settings.models[r]), run.model].find((m) => !!m && !/fable/i.test(m)) ?? null;
 }
 
+/// Does the provider of an artist model refuse nudity? OpenAI's does, also when
+/// only hair, shadow or the crop hides it. Others go by their own rules. The page
+/// says the same beside the picker (page/util.js `artistNote`).
+export function sfwOnly(model: string | null | undefined): boolean {
+  return /^(codex|openai)/i.test(model ?? "");
+}
+
 /// Display name, 2-letter avatar and colour per role, from
 /// design/f-reviewer-views.html (`SDEF`).
 export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: string }> = {
