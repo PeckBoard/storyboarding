@@ -357,6 +357,9 @@ expected, and judged against it.
   with a limb that is too long is refused. The arbiter compares with that same
   picture. Measured on the live run: set objects 0.5 to 2.5% of the frame off,
   against 4 to 11% for edits of the old drawing.
+- **When a round hardly helped** (1.13.6): what the newest review filed for the
+  first time does not count against the fixes before it; the run closes early
+  only when more than nine tenths of what was open before is still open.
 - **What carries a body** (1.13.5; `restingOf`, `postureIn`): a position may say
   `posture` (standing, sitting, lying, floating) and `z`, the height of what
   carries the character. Without `z` they are ON the item they are placed on;

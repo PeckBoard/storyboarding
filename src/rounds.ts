@@ -546,6 +546,10 @@ function trialRound(run: Run, review: Review): boolean {
   return true;
 }
 
+function openRows(run: Run): LedgerLite[] {
+  return ledgerLite(run.id).filter((e) => !isLedgerSettled(e.status));
+}
+
 /// Start this round's fixes, once per finished review. True when the fix desk
 /// works now. Closes the run instead when the last round hardly helped.
 export function routeRound(run: Run): boolean {
@@ -553,14 +557,18 @@ export function routeRound(run: Run): boolean {
   if (!review || run.extension!.routed.includes(review.id)) return false;
   const x = run.extension!;
   if (run.trial) return trialRound(run, review);
-  const open = ledgerLite(run.id).filter((e) => !isLedgerSettled(e.status)).length;
+  const rows = openRows(run);
+  const open = rows.length;
+  // What the newest review filed for the first time says nothing about the
+  // fixes before it: only what was open then and still is.
+  const left = rows.filter((e) => e.first_review !== review.id).length;
   const before = x.counts[x.counts.length - 1];
   x.counts = [...x.counts, open];
   x.routed = [...x.routed, review.id];
   putRun(run);
   if (!open) return false;
-  if (before !== undefined && open > before * PROGRESS_SHARE) {
-    startClosing(run, `the last fix round hardly helped: ${before} findings were open before it, ${open} after`);
+  if (before !== undefined && left > before * PROGRESS_SHARE) {
+    startClosing(run, `the last fix round hardly helped: ${before} findings were open before it, and ${left} of those or like them still are`);
     return false;
   }
   appendActivity(run.id, `Extra fix round ${x.counts.length} of ${x.rounds}: ${open} findings open`, "info");

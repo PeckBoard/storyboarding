@@ -160,6 +160,30 @@ describe("more fix rounds", () => {
     expect(everySaid(s).flatMap(personWords).filter((w) => !w.includes("not the owner (verbatim)"))).toEqual([]);
   });
 
+  it("goes on after a round that fixed what was open, however much the next review finds that is new", () => {
+    // The live run: 106 open before the round, 193 after it, most of them filed for the first time.
+    const s = closed();
+    reopen(s, 5);
+    timer();
+    arbitrate(s, () => ({ decision: "drawing" }));
+    paint(s, s.reviewId);
+    arbitrate(s, () => ({ decision: "accept" }));
+    const change = newest(s);
+    expireWindow(s, change.id);
+    const fresh = (n: number, from: number) => Array.from({ length: n }, (_, i) => ({ message: `Fresh problem number ${from + i} of quite another kind`, box: BOX }));
+    reviewAs(change.id, "anatomy", { sessionId: "c-a" }, { 1: fresh(7, 0), 2: fresh(7, 10) });
+    reviewAs(change.id, "geospatial", { sessionId: "c-g" }, {});
+    triage(s, change.id, { sessionId: "fr-2" }, () => ({ status: "open" }));
+    ended("fr-2");
+    for (let i = 0; i < 6; i++) for (const id of ["r-a", "r-g"]) ended(id);
+    arbitrate(s, (x) => (x.kind === "plan" ? { decision: "drawing" } : { decision: "open", must_change: "Move it." }));
+    const r = run(s.runId);
+    expect(r.extension!.counts).toHaveLength(2);
+    expect(r.extension!.counts[1]).toBeGreaterThan(r.extension!.counts[0]);
+    expect(r.closing ?? null).toBeNull();
+    expect(getRound(s.runId, change.id)?.status).toBe("working");
+  });
+
   it("stops after a round that hardly helped", () => {
     const s = closed();
     reopen(s, 5);
@@ -174,14 +198,17 @@ describe("more fix rounds", () => {
     arbitrate(s, () => ({ decision: "reject" }));
     const change = newest(s);
     expireWindow(s, change.id);
-    // The reviewers see as many problems as before.
+    // The reviewers see as many problems as before; the one that was fixed did
+    // not count then either.
+    const now = run(s.runId);
+    putRun({ ...now, extension: { ...now.extension!, counts: [8] } });
     reviewAs(change.id, "anatomy", { sessionId: "c-a" }, { 2: ["Collar seam", "Boot strap", "Belt buckle", "Hair length"].map((m) => ({ message: `${m} is wrong`, box: BOX })), 1: [{ message: "Nail is missing", box: BOX }] });
     reviewAs(change.id, "geospatial", { sessionId: "c-g" }, { 2: [{ message: "Hatch is behind the camera here", box: BOX }], 3: [{ message: "Alex stands outside the modelled lens", box: BOX }] });
     triage(s, change.id, { sessionId: "fr-2" }, () => ({ status: "open" }));
     ended("fr-2");
     for (let i = 0; i < 6; i++) for (const id of ["r-a", "r-g"]) ended(id);
     arbitrate(s, (x) => (x.kind === "plan" ? { decision: "drawing" } : { decision: "open", must_change: "Move it." }));
-    expect(run(s.runId).closing?.reason ?? "").toContain("hardly helped: 9 findings were open before it");
+    expect(run(s.runId).closing?.reason ?? "").toContain("hardly helped: 8 findings were open before it, and 8 of those");
   });
 
   it("goes on without the correction when the plan's builder gives up", () => {
