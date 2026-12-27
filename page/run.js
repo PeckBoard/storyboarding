@@ -200,6 +200,7 @@ export function createRunView(actions) {
     load: (p) => (actions.onHistory ? actions.onHistory(p) : Promise.reject(new Error("The pane history is not available here."))),
     guide: (q) => actions.onGuide(q),
     ask: (p, q) => actions.onAsk(p, q),
+    use: (p, v) => actions.onUseVersion(p, v),
     openSession: (sid) => actions.onOpenSession(sid),
     onPane: (i) => {
       ui.cur = i;

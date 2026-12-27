@@ -151,7 +151,8 @@ export function roundWaits(run: Run): boolean {
 }
 
 /// Has nothing changed on an entry's pane, the panes next to it, their camera,
-/// the set or the looks since it was last looked at? Then a reviewer that did
+/// the set or the looks since it was last looked at (for a finding about its own
+/// drawing alone: on that drawing and in the looks)? Then a reviewer that did
 /// not file it again says nothing about it: it is not proposed as fixed.
 /// Autonomous runs only; a change that names the pane counts as one.
 export function unchangedSince(run: Run, review: Review): (e: LedgerLite) => boolean {
@@ -161,6 +162,11 @@ export function unchangedSince(run: Run, review: Review): (e: LedgerLite) => boo
   const touched = new Set(review.change_ids.flatMap((id) => getChange(run.id, id)?.panes ?? []).flatMap((p) => [p - 1, p, p + 1]));
   const looks = Number(review.looks_rev ?? run.looks_rev) || 0;
   const images = getPanes(run.id, review.sb_rev);
+  const shown = new Map<number, (string | null)[]>();
+  const imageAt = (rev: number, pane: number): string | null => {
+    if (!shown.has(rev)) shown.set(rev, getPanes(run.id, rev).map((p) => p.image ?? null));
+    return shown.get(rev)![pane] ?? null;
+  };
   const planned = new Set(review.change_ids.map((id) => getChange(run.id, id)).flatMap((c) => (c?.env_touched ? c.panes : [])));
   const view = (envRev: number, pane: number): string => {
     const env = envRev > 0 ? getEnv(run.id, envRev) : null;
@@ -178,11 +184,15 @@ export function unchangedSince(run: Run, review: Review): (e: LedgerLite) => boo
   };
   return (e) => {
     if (refused(e)) return true;
-    if (touched.has(e.pane)) return false;
     const r = reviews.get(e.last_review);
     const fp = e.arbitrated?.fp;
     const seen = fp && (!r || fp.sb_rev > r.sb_rev || (fp.sb_rev === r.sb_rev && fp.env_rev >= r.env_rev)) ? fp : r;
     if (!seen || !(seen.sb_rev > 0) || (Number(seen.looks_rev) || 0) !== looks) return false;
+    // About this drawing alone, and the drawing is the same: a new image of the
+    // pane next to it, or a change that names this one, has not fixed it.
+    const alone = !isGeo(e) && !SET_ROLES.includes(e.role) && !comparesPanes(e.message.replace(/^SB-F\d+:\s*/, ""), images[e.pane]?.label ?? "");
+    if (alone && imageAt(seen.sb_rev, e.pane) !== null && imageAt(seen.sb_rev, e.pane) === (images[e.pane]?.image ?? null)) return true;
+    if (touched.has(e.pane)) return false;
     return state(seen.sb_rev, seen.env_rev, e.pane, true) === state(review.sb_rev, review.env_rev, e.pane, true);
   };
 }

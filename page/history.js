@@ -31,6 +31,7 @@ export function statusOf(v) {
 
 /// What happened, in words, for the list on the right.
 export function whyOf(v, versions) {
+  if (v.chosen) return `You chose this version${v.reason ? `. The arbiter had said: ${v.reason}` : "."}`;
   if (v.status === "first") return "Made from the shot row.";
   if (v.status === "redrawn") return "Drawn again outside the fix rounds; no reason was kept.";
   if (v.reason) return v.reason;
@@ -38,7 +39,7 @@ export function whyOf(v, versions) {
   return v.edit_of ? `An edit of version ${v.edit_of}. No reason was kept.` : versions.length ? "No reason was kept." : "";
 }
 
-/// o: { images, load(pane), guide({ ticket } | { ledger }), ask(pane | null, question), openSession(id), onPane(index) }
+/// o: { images, load(pane), guide({ ticket } | { ledger }), ask(pane | null, question), use(pane, version), openSession(id), onPane(index) }
 export function createHistoryView(o) {
   const el = h("div", { class: "hv", testid: "sb-history" });
   let pane = null;
@@ -77,6 +78,41 @@ export function createHistoryView(o) {
     e.preventDefault();
     ask(pane, input.value.trim());
   } }, input, askBtn);
+
+  // ── choosing a version ─────────────────────────────────────────────────────
+  let using = false;
+  let used = ""; // what the last choice did, or why it failed
+  let usedBad = false;
+  async function use(v) {
+    using = true;
+    used = "";
+    draw();
+    try {
+      const r = await o.use(pane, v);
+      usedBad = false;
+      const list = (ids, one, many) => (ids.length ? ` ${ids.length} ${ids.length === 1 ? one : many}.` : "");
+      used = `Version ${r.version} is the current drawing now.${list(r.fixed, "finding counts as fixed", "findings count as fixed")}${list(r.reopened, "finding is open again", "findings are open again")}`;
+      sel = null;
+    } catch (e) {
+      usedBad = true;
+      used = (e && e.message) || "The version could not be changed.";
+    } finally {
+      using = false;
+    }
+    await read();
+    draw();
+  }
+  function choose(v) {
+    if (v.current) return used ? h("p", { class: usedBad ? "hverr" : "hvok", role: "status", testid: "sb-use-msg", text: used }) : null;
+    const ok = data.can_choose;
+    const fixes = v.asks.some((a) => !a.fixed);
+    return h("div", { class: "hvuse" },
+      h("div", {},
+        h("b", { text: "Prefer this one? " }),
+        h("span", { text: ok ? `Version ${v.n} becomes the current drawing${fixes ? ", and what it was asked to fix counts as fixed, by your decision" : ""}. You can switch back at any time.` : "You can choose a version when the run has closed or is paused: right now its sessions are working with the drawings." }),
+        usedBad && used ? h("p", { class: "hverr", role: "alert", testid: "sb-use-msg", text: used }) : null),
+      h("button", { class: "btn pri", type: "button", testid: "sb-use", disabled: !ok || using, onclick: () => use(v) }, using ? "Changing…" : `Use version ${v.n}`));
+  }
 
   // ── loading ────────────────────────────────────────────────────────────────
   async function read() {
@@ -157,6 +193,7 @@ export function createHistoryView(o) {
     const pick = (n) => () => {
       sel = n;
       example = null;
+      used = "";
       draw();
     };
     const strip = h("div", { class: "hvstrip", "data-keep": "hv-strip" }, vs.map((x) => {
@@ -183,7 +220,7 @@ export function createHistoryView(o) {
       return h("li", { class: `${tone}${v === x && !ex ? " sel" : ""}` },
         h("button", { type: "button", onclick: pick(x.n) }, `Version ${x.n} · ${text.toLowerCase()}`),
         h("p", { text: whyOf(x, vs) }),
-        x.by || x.asks.length ? h("p", { class: "dim", text: [WHO[x.by] || x.by, x.asks.length ? `asked to fix ${x.asks.length} finding${x.asks.length === 1 ? "" : "s"}${fixed ? `, ${fixed} fixed` : ""}` : "", x.review].filter(Boolean).join(" · ") }) : null);
+        x.by || x.asks.length ? h("p", { class: "dim", text: [x.chosen ? `You, ${day(x.chosen)}` : WHO[x.by] || x.by, x.asks.length ? `asked to fix ${x.asks.length} finding${x.asks.length === 1 ? "" : "s"}${fixed ? `, ${fixed} fixed` : ""}` : "", x.review].filter(Boolean).join(" · ") }) : null);
     });
     input.placeholder = `Ask about ${data.label}…`;
     input.setAttribute("aria-label", `Ask about ${data.label}`);
@@ -199,6 +236,7 @@ export function createHistoryView(o) {
           h("section", { class: "hvc" },
             h("h4", {}, ex ? `Example for ${ex.ledger_id}` : v.before ? `Version ${v.n} compared with the one before` : `Version ${v.n}`),
             h("div", { class: "hvcmp" }, ex ? exampleFig(ex) : compare(v, vs)),
+            ex ? null : choose(v),
             strip,
             data.tries.waiting ? h("p", { class: "hvn", text: "A new image of this pane is on the fix desk's list." }) : null),
           h("section", { class: "hvc" }, h("h4", { text: "Findings on this pane" }), findings.length ? h("ul", { class: "hvf" }, findings) : h("p", { class: "hvn", text: "None." }), data.findings_cut ? h("p", { class: "hvn", text: `${data.findings_cut} older ones are not listed.` }) : null)),
@@ -221,6 +259,7 @@ export function createHistoryView(o) {
         error = "";
         sel = null;
         example = null;
+        used = "";
         shown = "";
         msg.textContent = NOTE;
         read();
@@ -281,10 +320,17 @@ export const HISTORY_CSS = `
 .hvwhy li p.dim { color: var(--t3); font-size: 11.5px; }
 .hvask { display: flex; gap: 8px; margin: 12px 0 8px; }
 .hvn { color: var(--t3); font-size: 11.5px; margin: 6px 0 0; }
+.hvuse { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 11px 14px; border: 1px solid var(--ac3); background: var(--ac2); border-radius: 11px; }
+.hvuse > div { flex: 1; min-width: 0; }
+.hvuse span { color: var(--t2); }
+.hvuse .btn { flex: none; }
+.hvuse .hverr { margin: 6px 0 0; }
+.hvok { color: var(--grn); margin: 12px 0 0; }
 .hverr { color: var(--red); margin: 0 0 10px; }
 @media (max-width: 900px) {
   .hvmain { grid-template-columns: minmax(0, 1fr); }
   .hvf li { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .hvf li > .btn { justify-self: start; }
+  .hvuse { flex-direction: column; align-items: flex-start; }
 }
 `;

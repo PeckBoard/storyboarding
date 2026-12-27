@@ -269,6 +269,13 @@ describe("more fix rounds", () => {
     s.host.docs[`panes/${s.runId}:2`] = { ...doc, sb_rev: 2, items: doc.items.map((p: any) => (p.index === 4 ? { ...p, image: "other" } : p)) };
     expect(unchangedSince(here(), { ...later, sb_rev: 2 })(e)).toBe(false);
     expect(unchangedSince(here(), { ...later, sb_rev: 2 })(byMsg(s, "Thumb"))).toBe(true);
+    // The live run's S1-07: the panes beside it got new images, and the change
+    // named it; its own drawing is the one the thumb was found on.
+    s.host.docs[`changes/${s.runId}:chx`] = { id: "chx", panes: [0, 1, 2], env_touched: false };
+    s.host.docs[`panes/${s.runId}:3`] = { ...doc, sb_rev: 3, items: doc.items.map((p: any) => (p.index === 0 || p.index === 2 ? { ...p, image: "other" } : p)) };
+    expect(unchangedSince(here(), { ...later, sb_rev: 3, change_ids: ["chx"] })(byMsg(s, "Thumb"))).toBe(true);
+    s.host.docs[`panes/${s.runId}:4`] = { ...doc, sb_rev: 4, items: doc.items.map((p: any) => (p.index === 1 ? { ...p, image: "other" } : p)) };
+    expect(unchangedSince(here(), { ...later, sb_rev: 4, change_ids: ["chx"] })(byMsg(s, "Thumb"))).toBe(false);
     // Its camera moved.
     putEnv({ ...getEnv(s.runId, 1)!, env_rev: 2, cameras: { "3": { ...getEnv(s.runId, 1)!.cameras["3"], yawDeg: 90 } } });
     expect(unchangedSince(here(), { ...later, env_rev: 2 })(e)).toBe(false);

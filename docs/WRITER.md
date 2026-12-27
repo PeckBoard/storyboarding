@@ -864,6 +864,14 @@ The page's **Pane history** tab (`page/history.js`) shows before / expected /
 after, the strip of versions, the findings with their examples, and why each
 version was accepted or rejected.
 
+**Use version n** (`POST version/use { id, pane, version, sha }`, 1.15.0, owner
+only, `useVersion` in `src/userActions.ts`): the owner makes any version the
+pane's drawing, whatever the arbiter said of it: a new storyboard revision with
+that image. What it was asked to fix is fixed on the owner's word; findings an
+earlier choice had settled, and this version does not carry, open again. Only
+while the run stands still (closed, cancelled, failed or paused). The choices are
+kept in `guide/<run>:chosen:<pane>`.
+
 ## Asking About a Pane (Both Modes, 1.14.0)
 
 `POST ask { id, pane?, question? }` (owner only, `src/ask.ts`) opens the run's

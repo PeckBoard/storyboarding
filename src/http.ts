@@ -9,7 +9,7 @@ import { htmlResponse, jsonResponse, errMsg } from "./verdict";
 import { PAGE, PAGE_CSP } from "./page";
 import { envDetail, imageChunk, pageState, reviewFindings, runDetail, runPart, runSummary } from "./state";
 import { cancelRun, startRun } from "./runs";
-import { adjustPaneBoxes, recordUserChange, waiveFinding } from "./userActions";
+import { adjustPaneBoxes, recordUserChange, useVersion, waiveFinding } from "./userActions";
 import { folderFiles, scopeFolder } from "./files";
 import { exportFromPage } from "./library";
 import { fixAcceptRoute, fixRejectRoute } from "./fixdesk";
@@ -113,6 +113,8 @@ const ROUTES: Record<string, Handler> = {
   [`GET ${API}/guide`]: (_body, query) => guideRoute(queryParam(query, "id") ?? "", queryParam(query, "ticket"), queryParam(query, "ledger")),
   // The owner's chat about the run (ask.ts): opens it, or asks in it.
   [`POST ${API}/ask`]: (body, _q, payload) => askRoute(body ?? {}, userOf(payload)),
+  // The owner makes a version of a pane its drawing (userActions.ts).
+  [`POST ${API}/version/use`]: (body, _q, payload) => useVersion(body ?? {}, userOf(payload)),
   [`POST ${API}/start`]: (body, _q, payload) => ({ run: runSummary(startRun(body ?? {}, userOf(payload))) }),
   // The owner's own "Record change" form: the same scope and batching rules as
   // a session's sbr_submit_change.
@@ -174,6 +176,7 @@ const OWNER_ONLY = new Set([
   `POST ${API}/resume`,
   `GET ${API}/sessions`,
   `POST ${API}/ask`,
+  `POST ${API}/version/use`,
   `POST ${API}/migrate`,
   `GET ${API}/migrate-report`,
   `POST ${API}/restore-origin`,

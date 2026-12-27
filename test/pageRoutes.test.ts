@@ -38,6 +38,7 @@ describe("the declared routes", () => {
       `GET ${API}/history`,
       `GET ${API}/guide`,
       `POST ${API}/ask`,
+      `POST ${API}/version/use`,
       `POST ${API}/start`,
       `POST ${API}/change`,
       `POST ${API}/panes`,

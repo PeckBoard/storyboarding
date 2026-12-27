@@ -323,6 +323,11 @@ function runActions() {
     // The Pane history tab (history.js) and the owner's chat about the run.
     onHistory: (pane) => api("GET", P + "/history?id=" + encodeURIComponent(id) + "&pane=" + pane),
     onGuide: (q) => api("GET", P + "/guide?id=" + encodeURIComponent(id) + (q.ticket ? "&ticket=" + encodeURIComponent(q.ticket) : "&ledger=" + encodeURIComponent(q.ledger))),
+    onUseVersion: async (pane, v) => {
+      const res = await api("POST", P + "/version/use", { id, pane, version: v.n, sha: v.sha }, MIGRATE_TIMEOUT_MS);
+      throttle.trigger();
+      return res;
+    },
     onAsk: (pane, question) => api("POST", P + "/ask", { id, ...(pane === null ? {} : { pane }), question }, MIGRATE_TIMEOUT_MS),
     onExport: (name) => api("POST", P + "/export", { id, name }),
     onSaveBoxes: async (boxes) => {

@@ -7,7 +7,8 @@ import { openCases } from "../src/arbiter";
 import { exampleOf } from "../src/examples";
 import { getRound, listRounds } from "../src/fixdesk";
 import { getLedgerEntry, ledgerLite } from "../src/records";
-import { getReview, getSessionIndex, putEnv, putReview, putRun } from "../src/store";
+import { dispatch } from "../src/lib";
+import { getPanes, getReview, getSessionIndex, putEnv, putReview, putRun } from "../src/store";
 import { type EnvModel, emptyEnv } from "../src/types";
 // @ts-ignore — plain JS module
 import { statusOf, whyOf } from "../page/history.js";
@@ -167,6 +168,43 @@ describe("the pane history", () => {
     expect(ok("sbr_history", { run_id: s.runId, pane: 1, version: 2, picture: "given" }, USER).file).toContain("-plate.png");
     expect(err("sbr_history", { run_id: s.runId, pane: 1, version: 1, picture: "given" }, USER)).toContain("not from a guide");
     expect(getSessionIndex(USER.sessionId)).toBeNull();
+  });
+});
+
+describe("choosing a version", () => {
+  it("makes the owner's version the drawing, settles what it was asked to fix, and goes back", () => {
+    const s = fixing();
+    const first = propose(s, "one");
+    arbitrate(s, () => ({ decision: "reject", reason: "The blanket covers the upper arm of the figure." }));
+    const h = get("/history", `id=${s.runId}&pane=1`);
+    const [v1, v2] = h.versions;
+    expect([v2.ticket_id, v2.status, v1.current, h.can_choose]).toEqual([first, "rejected", true, false]);
+    const use = (v: any, more: object = {}) => post("/version/use", { id: s.runId, pane: 1, version: v.n, sha: v.sha, ...more });
+    expect(use(v2).json.error).toContain("working right now");
+    putRun({ ...run(s.runId), status: "closed" } as any);
+    expect(use(v2, { sha: "other" }).json.error).toContain("have changed");
+    expect(use(v1).json.error).toContain("current drawing already");
+
+    const rev = run(s.runId).sb_rev;
+    const id = v2.asks[0].ledger_id;
+    const done = use(v2).json;
+    expect(done).toMatchObject({ label: "S4-02", version: 2, sb_rev: rev + 1, fixed: [id], reopened: [] });
+    expect(run(s.runId)).toMatchObject({ status: "closed", sb_rev: rev + 1, open_findings: done.open_findings });
+    expect(getPanes(s.runId, rev + 1)[1]).toMatchObject({ image: v2.sha, image_path: v2.path, label: "S4-02" });
+    expect(getPanes(s.runId, rev + 1)[2]).toEqual(getPanes(s.runId, rev)[2]);
+    expect(getLedgerEntry(s.runId, id)).toMatchObject({ status: "fixed", settled: { kind: "owner" } });
+    const now = get("/history", `id=${s.runId}&pane=1`);
+    expect(now.versions.map((v: any) => [v.current, !!v.chosen])).toEqual([[false, false], [true, true]]);
+    expect(whyOf(now.versions[1], now.versions)).toBe("You chose this version. The arbiter had said: The blanket covers the upper arm of the figure.");
+    expect(ok("sbr_files", { run_id: s.runId }, USER).files["S4-02"]).toBe(v2.path);
+
+    // Back again: what the choice had settled is open as before.
+    expect(use(v1).json).toMatchObject({ version: 1, sb_rev: rev + 2, fixed: [], reopened: [id] });
+    expect(getLedgerEntry(s.runId, id)!.status).toBe("open");
+    expect(get("/history", `id=${s.runId}&pane=1`).versions[0]).toMatchObject({ current: true });
+    // Only the signed-in owner.
+    const anon = JSON.parse(dispatch("http.request.authed", { method: "POST", path: "/api/plugin-ui/storyboarding/version/use", query: "", body: "{}", user: { id: "u1", session_id: "s9" } }));
+    expect(anon.payload.status).toBe(401);
   });
 });
 

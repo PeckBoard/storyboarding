@@ -13,8 +13,8 @@ import { readFileBase64 } from "./host";
 import { isLegacyRound } from "./legacy";
 import { getLedgerEntry, ledgerLite, readShards, rget } from "./records";
 import { workDir } from "./runs";
-import { getDrawing, getImageMeta, getPanes, getReview, getShotPlan, readImage, requireRun } from "./store";
-import { type Run, roleName } from "./types";
+import { getDoc, getDrawing, getImageMeta, getPanes, getReview, getShotPlan, putDoc, readImage, requireRun } from "./store";
+import { type Run, isLive, roleName } from "./types";
 import { argsOf, optString, paneArg } from "./validate";
 
 export type VersionStatus = "first" | "redrawn" | "accepted" | "rejected" | "near" | "proposed";
@@ -40,6 +40,8 @@ export interface PaneVersion {
   review: string | null;
   asks: { ledger_id: string; role: string; severity: string; message: string; fixed: boolean }[];
   points: string;
+  /// When the owner chose it over the others (userActions.ts `useVersion`).
+  chosen: string | null;
 }
 
 export interface PaneHistory {
@@ -50,8 +52,28 @@ export interface PaneHistory {
   row: { beat: string; action: string } | null;
   versions: PaneVersion[];
   tries: { waiting: number };
+  /// The owner may choose another version now: the run stands still.
+  can_choose: boolean;
   findings: { ledger_id: string; role: string; severity: string; status: string; message: string; note: string; example: string | null; asked_in: number[] }[];
   findings_cut: number;
+}
+
+/// The owner's choices of a pane's version, oldest first: guide/<run>:chosen:<pane>.
+export interface Choice {
+  sha: string;
+  at: string;
+  by: string;
+  /// The findings it settled.
+  fixed: string[];
+}
+
+export function choicesOf(runId: string, pane: number): Choice[] {
+  const v = getDoc("guide", `${runId}:chosen:${pane}`);
+  return Array.isArray(v?.items) ? (v.items as Choice[]) : [];
+}
+
+export function putChoices(runId: string, pane: number, items: Choice[]): void {
+  putDoc("guide", `${runId}:chosen:${pane}`, { items: items.slice(-30) });
 }
 
 /// Most findings of one pane listed.
@@ -95,8 +117,9 @@ export function paneHistory(run: Run, pane: number): PaneHistory {
   const current = p.image ?? null;
   const versions: PaneVersion[] = [];
   const nOf = new Map<string, number>();
-  const add = (v: Omit<PaneVersion, "n" | "current">) => {
-    versions.push({ n: versions.length + 1, current: false, ...v });
+  const chosen = new Map(choicesOf(run.id, pane).map((c) => [c.sha, c.at]));
+  const add = (v: Omit<PaneVersion, "n" | "current" | "chosen">) => {
+    versions.push({ n: versions.length + 1, current: false, chosen: chosen.get(v.sha) ?? null, ...v });
     nOf.set(v.sha, versions.length);
   };
   const plain = (sha: string, path: string | null, at: string | null) =>
@@ -139,6 +162,7 @@ export function paneHistory(run: Run, pane: number): PaneHistory {
     pane_count: panes.length,
     row: row ? { beat: row.beat, action: row.action } : null,
     versions,
+    can_choose: !isLive(run),
     tries: { waiting: tickets.filter((x) => x.ticket.status === "queued" || x.ticket.status === "briefed").length },
     findings: list.slice(0, MAX_FINDINGS).map((e) => ({
       ledger_id: e.id,
