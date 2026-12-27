@@ -1,3 +1,6 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
 // The fix desk (src/fixdesk.ts, docs/WRITER.md Fix Desk): open findings with
 // a box become one ticket per pane, the desk proposes composited fixes, the
 // owner accepts (new storyboard revision + one change) or rejects them.
@@ -5,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import { dispatch } from "../src/lib";
 import { API } from "../src/http";
-import { buildTickets, changedOutside, compositeCommands, getRound, insideRects, paddedRect } from "../src/fixdesk";
+import { buildTickets, changedOutside, showsPatch, ticketBrief, compositeCommands, getRound, insideRects, paddedRect } from "../src/fixdesk";
 import { getActivity, getChange, getLedger, getPanes, getReview, listChanges } from "../src/store";
 import { onAgentEnded } from "../src/watchdog";
 import { runHost, setHandlers } from "./fakeHost";
@@ -334,15 +337,45 @@ describe("pixels and commands (pure)", () => {
     expect(changedOutside(before, outside, w, h, 1, [[0, 0, 5, 5]], 5)).toBe(null);
   });
 
+  it.skipIf(spawnSync("ffmpeg", ["-version"]).status !== 0)("ffmpeg puts a patch in with a soft edge, and leaves the rest of the pane alone", () => {
+    const dir = mkdtempSync(join(process.cwd(), "tmp-ffmpeg-"));
+    const sh = (c: string) => execFileSync("sh", ["-c", c], { cwd: dir, stdio: "pipe" });
+    try {
+      sh("ffmpeg -loglevel error -f lavfi -i color=c=0x606060:s=800x450 -frames:v 1 a.png");
+      sh("ffmpeg -loglevel error -f lavfi -i color=c=0xa0a0a0:s=1600x900 -frames:v 1 g.png");
+      const t = { orig_path: "a.png", width: 800, height: 450, rects: [[200, 100, 500, 300], [600, 50, 700, 150]] } as any;
+      sh(compositeCommands({ converter: "ffmpeg" } as any, t, "g.png", "o.png")[0]);
+      const px = execFileSync("ffmpeg", ["-loglevel", "error", "-i", "o.png", "-vf", "format=rgb24", "-f", "rawvideo", "-"], { cwd: dir, maxBuffer: 1e8 });
+      const at = (x: number, y: number) => px[(y * 800 + x) * 3];
+      expect([at(100, 200), at(350, 200), at(650, 100)].map((v, i) => Math.abs(v - [0x60, 0xa0, 0xa0][i]) < 6)).toEqual([true, true, true]);
+      // Along the edge the tone climbs in small steps: no line to see.
+      const steps = Array.from({ length: 40 }, (_, k) => at(191 + k, 200) - at(190 + k, 200));
+      expect(Math.max(...steps)).toBeLessThan(16);
+      expect(steps.reduce((a, b) => a + b, 0)).toBeGreaterThan(50);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes the next image whole when the last one showed that it was patched in", () => {
+    const t = { id: "FX-1-1", pane: 1, label: "S1-02", width: 1600, height: 900, orig_path: "a.jpg", asks: [{ ledger_id: "SB-F1", role: "character", severity: "MAJOR", message: "No blanket", fix: "Show it", box: [0, 0.3, 0.4, 0.2] }], rects: [[0, 200, 700, 520]], status: "queued" } as any;
+    const seam = { ...t, again: "Slate folds now separate clearly from blue hair. A new pale rectangular patch crosses the slab front." };
+    expect([showsPatch(t), showsPatch(seam), showsPatch({ ...t, again: "The thumb is wrong", before: ["a sharp horizontal splice cuts across the suit"] }), showsPatch({ ...seam, whole: true }), showsPatch({ ...t, again: "Her arm hangs on the wrong side" })]).toEqual([false, true, true, false, false]);
+    const run = { id: "sb1", converter: "ffmpeg", pane_count: 5, sb_rev: 1, env_rev: 0, references: [] } as any;
+    const brief = ticketBrief(run, seam);
+    expect(brief).toContain("NO PATCH");
+    expect(brief).toContain("The last image was REJECTED: Slate folds");
+    expect(brief).toContain("`ffmpeg -y -loglevel error -i <generated> -vf scale=1600:900 -frames:v 1 -q:v 2");
+    expect(brief).not.toContain("maskedmerge");
+  });
+
   it("gives crop+overlay commands for each converter, the run's own first", () => {
     const t: any = { orig_path: "p/a.png", width: 200, height: 100, rects: [[10, 10, 50, 40], [100, 20, 150, 90]] };
     const all = compositeCommands({ converter: null } as any, t, "g.png", "o.jpg");
     expect(all).toHaveLength(3);
     expect(all[0]).toMatch(/^magick p\/a\.png \( g\.png -resize 200x100! \) \( -size 200x100 xc:black/);
     expect(all[0]).toMatch(/-draw "rectangle 12,12 47,37"/);
-    expect(all[2]).toMatch(/split=2\[e0\]\[e1\]/);
-    expect(all[2]).toMatch(/\[e0\]crop=40:30:10:10\[p0\];\[0:v\]\[p0\]overlay=10:10\[o0\]/);
-    expect(all[2]).toMatch(/-map "\[o1\]"/);
+    expect(all[2]).toMatch(/drawbox=x=12:y=12:w=36:h=26:color=white:t=fill.*gblur=sigma=.*maskedmerge/);
     expect(compositeCommands({ converter: "ffmpeg" } as any, t, "g.png", "o.jpg")[0]).toMatch(/^ffmpeg/);
   });
 });

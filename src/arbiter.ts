@@ -25,7 +25,7 @@
 //   arbiter/<run>:d:<n>  { rows: ArbiterDecision[] } (report.ts)
 
 import { exampleOf } from "./examples";
-import { type FixTicket, acceptTicket, getRound, listRounds, noteTriaged, putRound, rejectTicket } from "./fixdesk";
+import { type FixTicket, acceptTicket, getRound, listRounds, noteTriaged, putRound, rejectTicket, showsPatch } from "./fixdesk";
 import { newId } from "./flow";
 import { geoForRevision } from "./geo";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, requireFolder, storeGetFresh } from "./host";
@@ -588,6 +588,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
         before: `sbr_pane_image({ pane: ${now?.index ?? t.pane} })`,
         after: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, fix: "${t.id}" })`,
         ...(hasGuide(run, t) ? { expected: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, guide: "${t.id}" })`, checks: checksOf(t) } : {}),
+        ...(showsPatch(t) ? { taken_whole: "this image was not patched in: LOOK at the whole pane, and reject it when anything the asks do not name has changed or moved" } : {}),
         ...(t.start ? { edit_of: `an edit of the nearly right image ${t.start.ticket}, to change only this: ${t.start.why}` } : {}),
         ...(now?.image !== t.orig_sha ? { stale: "the pane was redrawn since this image was made: reject it" } : {}),
       };

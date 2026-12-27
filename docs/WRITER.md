@@ -772,7 +772,10 @@ draw. The fix desk (`src/fixdesk.ts`) paints area-only fix images.
   magick/convert `ORIG ( EDIT -resize WxH! ) ( -size WxH xc:black -fill white
   -draw "rectangle …" -blur 0xσ ) -composite -quality 90 OUT` (mask inset by
   the feather width so the ramp stays inside the padded rect); ffmpeg
-  `scale,split → crop=w:h:x:y → overlay=x:y` per rect (hard edge). Output
+  `drawbox → gblur → maskedmerge`, the same soft mask (hard-edged crops until
+  1.14.1). A pane whose last images were rejected because the patch showed
+  (`showsPatch`) gets a NO PATCH ticket: the edited image is taken whole, and the
+  arbiter is told to look for anything else that changed. Output
   `.storyboards/<run>/fixes/<ticket>.jpg`; the brief says to `mkdir -p` the
   folder once. Then `sbr_fix_proposed({ ticket_id, path })`.
 - **Proposal check.** Under `<work>/fixes/`, jpg/png, ≤ 1 MiB, exactly the

@@ -473,14 +473,13 @@ export function fixPath(runId: string, ticketId: string): string {
 
 /// Feather width in pixels: the mask ramps from 0 to 1 INSIDE each padded rect.
 export function featherPx(width: number, height: number): number {
-  return Math.max(2, Math.round(Math.min(width, height) * 0.01));
+  return Math.max(2, Math.round(Math.min(width, height) * 0.02));
 }
 
 /// The composite commands, one per converter, the run's own converter first
 /// (`run.converter` when the probe found one, else magick → convert → ffmpeg).
-/// Each is ONE plain command (no shell). magick/convert feather the edges with
-/// a blurred mask kept inside the padded rects; ffmpeg overlays hard-edged
-/// crops of the padded rects.
+/// Each is ONE plain command (no shell) and feathers the edges with a blurred
+/// mask kept inside the padded rects.
 export function compositeCommands(run: Run, t: FixTicket, edit: string, out: string): string[] {
   const W = t.width;
   const H = t.height;
@@ -503,17 +502,16 @@ export function compositeCommands(run: Run, t: FixTicket, edit: string, out: str
   const im = (bin: string) =>
     `${bin} ${t.orig_path} ( ${edit} -resize ${W}x${H}! ) ( -size ${W}x${H} xc:black -fill white ${draws} ` +
     `-blur 0x${sigma} ) -composite -quality 90 ${out}`;
-  const n = t.rects.length;
-  const splits = n > 1 ? `split=${n}${t.rects.map((_, i) => `[e${i}]`).join("")}` : "null[e0]";
-  const chain = t.rects
-    .map(([x0, y0, x1, y1], i) => {
-      const from = i === 0 ? "[0:v]" : `[o${i - 1}]`;
-      return `[e${i}]crop=${x1 - x0}:${y1 - y0}:${x0}:${y0}[p${i}];${from}[p${i}]overlay=${x0}:${y0}[o${i}]`;
-    })
-    .join(";");
+  // The same soft mask: hard-edged crops showed as squares on every plain wall.
+  const boxes = t.rects.map(([x0, y0, x1, y1]) => {
+    const a = Math.min(x0 + F, x1 - 1);
+    const b = Math.min(y0 + F, y1 - 1);
+    return `drawbox=x=${a}:y=${b}:w=${Math.max(1, x1 - F - a)}:h=${Math.max(1, y1 - F - b)}:color=white:t=fill`;
+  });
   const ff =
-    `ffmpeg -y -loglevel error -i ${t.orig_path} -i ${edit} -filter_complex ` +
-    `"[1:v]scale=${W}:${H},${splits};${chain}" -map "[o${n - 1}]" -frames:v 1 -q:v 2 ${out}`;
+    `ffmpeg -y -loglevel error -i ${t.orig_path} -i ${edit} -f lavfi -i color=black:s=${W}x${H} -filter_complex ` +
+    `"[0:v]format=gbrp[o];[1:v]scale=${W}:${H}:flags=lanczos,format=gbrp[e];[2:v]format=gbrp,${boxes.join(",")},gblur=sigma=${sigma}[m];` +
+    `[o][e][m]maskedmerge[r]" -map "[r]" -frames:v 1 -q:v 2 ${out}`;
   const all: Record<string, string> = { magick: im("magick"), convert: im("convert"), ffmpeg: ff };
   const order = run.converter ? [run.converter] : ["magick", "convert", "ffmpeg"];
   return order.map((c) => all[c]);
@@ -657,9 +655,41 @@ function mockLines(t: FixTicket): string[] {
   ];
 }
 
+/// An image of this pane was rejected because one sees where it was put in: the
+/// tone of a generated image differs a little from the drawing, and a plain wall
+/// shows it. The next one is taken whole, so there is no edge to see.
+export function showsPatch(t: Pick<FixTicket, "kind" | "whole" | "again" | "before">): boolean {
+  return t.kind !== "limb" && !t.whole && [t.again, ...(t.before ?? [])].some((s) => !!s && /\b(patch(es)?|seams?|splices?|rectang\w*|(hard|sharp|straight) (\w+ )?(edges?|cuts?|lines?)|tonal|tone (change|shift|break|step)s?|bands?)\b/i.test(s));
+}
+
+function patchFreeBrief(run: Run, t: FixTicket, out: string): string {
+  const [cmd, ...others] = compositeCommands(run, { ...t, whole: true }, "<generated>", out);
+  return [
+    `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
+    "NO PATCH: an image made for this before was put in as a patch, and its edges showed. This time your image is taken WHOLE, not only its boxes.",
+    "Fix ONLY these asks:",
+    ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity} · around [${a.box.map((v) => Math.round(v * 1000) / 1000).join(", ")}]: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
+    ...pastLines(t),
+    ...exampleLines(run, t.asks, !!t.mock),
+    ...mockLines(t),
+    "",
+    `1. sbr_pane_image({ pane: ${t.pane} }) and LOOK at it: everything the asks do not name has to be the same in your image.`,
+    `2. Generate ONE image with ${t.orig_path} as the picture to edit (open it last):`,
+    "   \"Change only this: <the asks, in one or two sentences>. Everything else stays exactly as it is: every object, edge, size and place,",
+    "   the camera, the face and the pose, the light, the tones of walls and floor, and the style. No patch, no visible border.\" Then end your turn.",
+    `3. Next turn: if ${fixesDir(run.id)}/ does not exist yet, run_command \`mkdir -p ${fixesDir(run.id)}\` once. Convert it with run_command, <generated> = the file name your image tool reported:`,
+    `   \`${cmd}\``,
+    ...(others.length ? [`   If that converter is missing, in order: ${others.map((c) => `\`${c}\``).join(" , then ")}`] : []),
+    `   LOOK at it next to the original: did anything else change or move? The result must stay ${t.width}×${t.height} px and at most 1 MiB.`,
+    `4. sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
+    `Contradictory asks: sbr_fix_conflict({ ticket_id: "${t.id}", ledger_ids: [...], note }).`,
+  ].join("\n");
+}
+
 export function ticketBrief(run: Run, t: FixTicket): string {
   const out = fixPath(run.id, t.id);
   if (t.kind === "limb") return limbBrief(run, t);
+  if (showsPatch(t)) return patchFreeBrief(run, t, out);
   if (t.whole) {
     const [cmd, ...others] = compositeCommands(run, t, "<generated>", out);
     if (t.start) return startBrief(run, t, cmd, others, out);
