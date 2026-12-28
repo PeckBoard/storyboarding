@@ -166,7 +166,7 @@ export function createInputView(o) {
     if (!paneSel.options.length) setChildren(paneSel, data.panes.map((p) => h("option", { value: String(p.pane), text: p.label })));
     if (!roleSel.options.length) {
       setChildren(roleSel, data.roles.map((r) => h("option", { value: r.id, text: r.name })));
-      if (data.roles.some((r) => r.id === "environment")) roleSel.value = "environment";
+      if (data.roles.some((r) => r.id === "anatomy")) roleSel.value = "anatomy";
     }
     const pane = Number(paneSel.value) || 0;
     paneSel.onchange = draw;

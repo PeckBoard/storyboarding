@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { getLedgerEntry, ledgerLite } from "../src/records";
 import { excuseRefused } from "../src/room";
-import { BOX, ended, err, ok, reviewAs, run, seedAuto } from "./autoSeed";
+import { BOX, ended, err, ok, post, reviewAs, run, seedAuto } from "./autoSeed";
 
 describe("an anatomy finding", () => {
   it("cannot be argued away or called fixed on the same drawing, by anybody in the run", () => {
@@ -34,5 +34,11 @@ describe("an anatomy finding", () => {
     expect(excuseRefused(r, e, "needs-decision")).toBeNull();
     expect(excuseRefused(r, getLedgerEntry(s.runId, patch.id)!, "resolved-by-evidence")).toBeNull();
     expect(getLedgerEntry(s.runId, hand.id)!.status).toBe("open");
+    // What the owner noted on the page is nobody's to excuse either, whatever it is about.
+    const note = post("/input/add", { id: s.runId, pane: 3, about: "environment", text: "Her head is turned the wrong way round." }).json;
+    const mine = getLedgerEntry(s.runId, note.finding)!;
+    expect(mine).toMatchObject({ role: "environment", provenance: "owner" });
+    expect(excuseRefused(run(s.runId), mine, "resolved-by-evidence")).toContain("the owner's own finding");
+    expect(excuseRefused(run(s.runId), mine, "fixed")).toContain("very drawing it was found on");
   });
 });

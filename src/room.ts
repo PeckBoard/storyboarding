@@ -447,15 +447,18 @@ function saveEntry(runId: string, id: string, mutate: (e: LedgerEntry) => void):
 /// Why `status` is refused for this entry, or null. The owner's own decision on
 /// the page is not a session's and stays theirs.
 export function excuseRefused(run: Run, entry: LedgerEntry, status: string): string | null {
-  if (entry.role !== "anatomy") return null;
+  // What the owner reported themselves (1.19.1) is no session's to excuse either.
+  const owners = entry.provenance === "owner";
+  if (entry.role !== "anatomy" && !owners) return null;
+  const what = owners ? "the owner's own finding" : "an anatomy finding";
   if (status === "resolved-by-evidence") {
-    return `${entry.id} is an anatomy finding: it cannot be excused, argued away or called no problem. It stays open until a new image of the pane no longer has it`;
+    return `${entry.id} is ${what}: it cannot be excused, argued away or called no problem. It stays open until a new image of the pane no longer has it`;
   }
   if (status !== "fixed") return null;
   const seen = getReview(run.id, entry.last_review);
   const then = seen && seen.sb_rev > 0 ? (getPanes(run.id, seen.sb_rev)[entry.pane]?.image ?? null) : null;
   const now = getPanes(run.id, run.sb_rev)[entry.pane]?.image ?? null;
-  return then && now && then === now ? `${entry.id} is an anatomy finding, and pane ${entry.pane} still has the very drawing it was found on: it is fixed by a new image, never by a second look` : null;
+  return then && now && then === now ? `${entry.id} is ${what}, and pane ${entry.pane} still has the very drawing it was found on: it is fixed by a new image, never by a second look` : null;
 }
 
 export function requestLedgerStatus(
