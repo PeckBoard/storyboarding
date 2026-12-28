@@ -41,7 +41,9 @@ export function whyOf(v, versions) {
 
 /// o: { images, load(pane), guide({ ticket } | { ledger } | { target: pane, v }), ask(pane | null, question), use(pane, version), openSession(id), onPane(index) }
 export function createHistoryView(o) {
-  const el = h("div", { class: "hv", testid: "sb-history" });
+  // `data-keep`: the run screen takes this element out and puts it back at every
+  // refresh, which scrolls it to the top; run.js keeps its place.
+  const el = h("div", { class: "hv", testid: "sb-history", "data-keep": "hv" });
   let pane = null;
   let count = 0;
   let live = false;

@@ -15,7 +15,7 @@ const ADD = "+";
 
 /// o: { images, load(), context(pane), guide({ mock: pane }), answer(body), add(body) }
 export function createInputView(o) {
-  const el = h("div", { class: "iv", testid: "sb-input" });
+  const el = h("div", { class: "iv", testid: "sb-input", "data-keep": "iv" });
   let data = null;
   let error = "";
   let sel = null; // a decision's id, or ADD

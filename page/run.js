@@ -639,9 +639,18 @@ export function createRunView(actions) {
     followBtn.classList.toggle("on", ui.follow);
     followBtn.setAttribute("aria-pressed", ui.follow ? "true" : "false");
 
+    // Somebody is typing or choosing in this view: a redraw takes the field
+    // out of the page, and with it the focus and what was typed. The view is
+    // left alone until they are done; the rest of the screen still updates.
+    const cls = "view" + (ui.sel !== null ? " lensv" : " v-" + ui.view);
+    const at = document.activeElement;
+    const typing = !!at && viewEl.contains(at) && (at.tagName === "TEXTAREA" || at.tagName === "SELECT" || (at.tagName === "INPUT" && !["radio", "checkbox", "button", "submit"].includes(at.type)));
+    if (typing && viewEl.className === cls) return;
     const keep = keepScroll(viewEl);
+    // The view's own place too: emptying it scrolls it to the top.
+    const own = [viewEl.scrollTop, viewEl.scrollLeft, viewEl.className];
     viewEl.replaceChildren();
-    viewEl.className = "view" + (ui.sel !== null ? " lensv" : " v-" + ui.view);
+    viewEl.className = cls;
     if (ui.sel !== null) {
       viewEl.append(
         renderLens(ui.sel, {
@@ -680,6 +689,10 @@ export function createRunView(actions) {
     else if (ui.view === "2d") stage2d();
     else stage3d();
     restoreScroll(viewEl, keep);
+    if (own[2] === cls) {
+      viewEl.scrollTop = own[0];
+      viewEl.scrollLeft = own[1];
+    }
     // The Sessions tab takes the whole width and polls only while shown.
     const svOn = ui.sel === null && ui.view === "sessions";
     el.classList.toggle("sv-on", svOn || (ui.sel === null && ui.view === "input") || (ui.sel === null && ui.view === "history" && ctx.panes.length > 0));
