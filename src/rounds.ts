@@ -194,6 +194,13 @@ export function unchangedSince(run: Run, review: Review): (e: LedgerLite) => boo
     // pane next to it, or a change that names this one, has not fixed it.
     const alone = !isGeo(e) && !SET_ROLES.includes(e.role) && !comparesPanes(e.message.replace(/^SB-F\d+:\s*/, ""), images[e.pane]?.label ?? "");
     if (alone && imageAt(seen.sb_rev, e.pane) !== null && imageAt(seen.sb_rev, e.pane) === (images[e.pane]?.image ?? null)) return true;
+    // About the set or the camera of this pane, comparing it with no other pane
+    // (1.19.2): its own drawing and what the plan says of ITS pane decide. A new
+    // image of the pane next to it, or a change that merely names it, fixed nothing:
+    // S3-01 got four "fixed?" proposals on an unchanged drawing that way.
+    if (!comparesPanes(e.message.replace(/^SB-F\d+:\s*/, ""), images[e.pane]?.label ?? "")) {
+      return state(seen.sb_rev, seen.env_rev, e.pane) === state(review.sb_rev, review.env_rev, e.pane);
+    }
     if (touched.has(e.pane)) return false;
     return state(seen.sb_rev, seen.env_rev, e.pane, true) === state(review.sb_rev, review.env_rev, e.pane, true);
   };

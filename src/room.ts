@@ -282,11 +282,21 @@ function requireChannel(run: Run, raw: unknown): string {
   return e.id;
 }
 
+/// The one thing a cold reader does in the room (1.19.2): agree or disagree with
+/// a proposal on a finding IT filed. It was told of that proposal anyway, and
+/// nobody else may answer for it; it still reads nothing.
+function coldAnswer(runId: string, sid: string, a: Record<string, any>, action: string): boolean {
+  if (!action.startsWith("post") || (a.kind !== "agree" && a.kind !== "disagree")) return false;
+  const run = requireRun(runId);
+  const e = getLedgerEntry(run.id, str(a.channel));
+  return !!e && originatorOf(run, e).session_id === sid;
+}
+
 function roomCaller(a: Record<string, any>, context: any, action: string): { run: Run; sid: string; role: string } {
   const { sid, entry } = callerOf(context);
   if (!entry) throw new Error(`only a storyboarding run's own sessions can ${action}; this session is not one of them`);
-  if (entry.role === "cold_read") {
-    throw new Error("the cold reader never reads or posts in the run room: its read must stay cold (no earlier findings, no discussion)");
+  if (entry.role === "cold_read" && !coldAnswer(entry.run_id, sid, a, action)) {
+    throw new Error("the cold reader never reads or posts in the run room: its read must stay cold (no earlier findings, no discussion). It may only answer a proposal on a finding of its own: kind agree or disagree on that finding's channel");
   }
   if (entry.role === "arbiter" && action.startsWith("post")) {
     throw new Error("the arbiter takes no part in a discussion: it decides the case it was given with sbr_arbiter_decide, and the plugin posts the decision");
@@ -1178,7 +1188,7 @@ export function toolRoomPost(args: any, context: any): unknown {
   if (role === "orchestrator" && kind !== "note") throw new Error(`the orchestrator cannot post ${kind}: ${mediator(run)}`);
   const channel = requireChannel(run, a.channel);
   const entry = channel === GENERAL ? null : getLedgerEntry(run.id, channel);
-  if (hiddenFor(roomHidden(run, sid), entry ? entry.pane : null)) throw new Error(HIDDEN);
+  if (role !== "cold_read" && hiddenFor(roomHidden(run, sid), entry ? entry.pane : null)) throw new Error(HIDDEN);
   const text = reqString(a, "text", ROOM_LIMITS.text);
   const evidence = optString(a, "evidence", ROOM_LIMITS.evidence);
   const mentions = parseMentions(run, a.mentions, channel);

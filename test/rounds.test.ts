@@ -267,7 +267,8 @@ describe("more fix rounds", () => {
     // The pane next to it was redrawn.
     const doc = s.host.docs[`panes/${s.runId}:1`] as any;
     s.host.docs[`panes/${s.runId}:2`] = { ...doc, sb_rev: 2, items: doc.items.map((p: any) => (p.index === 4 ? { ...p, image: "other" } : p)) };
-    expect(unchangedSince(here(), { ...later, sb_rev: 2 })(e)).toBe(false);
+    // 1.19.2: that says nothing about a finding on the set of THIS pane.
+    expect(unchangedSince(here(), { ...later, sb_rev: 2 })(e)).toBe(true);
     expect(unchangedSince(here(), { ...later, sb_rev: 2 })(byMsg(s, "Thumb"))).toBe(true);
     // The live run's S1-07: the panes beside it got new images, and the change
     // named it; its own drawing is the one the thumb was found on.
