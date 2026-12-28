@@ -441,6 +441,23 @@ function saveEntry(runId: string, id: string, mutate: (e: LedgerEntry) => void):
 /// for the entry's originating session itself, or for an escalation from open
 /// to needs-decision; otherwise records a PENDING RESOLUTION on the entry's
 /// channel and messages the originator. Waived stays the owner's (waive route).
+/// AN ANATOMY FINDING IS NEVER EXCUSED (1.19.0): nobody argues it away, calls
+/// it no problem, or calls it fixed on the very drawing it was found on. It is
+/// settled by an image of the pane that no longer has it, and by nothing else.
+/// Why `status` is refused for this entry, or null. The owner's own decision on
+/// the page is not a session's and stays theirs.
+export function excuseRefused(run: Run, entry: LedgerEntry, status: string): string | null {
+  if (entry.role !== "anatomy") return null;
+  if (status === "resolved-by-evidence") {
+    return `${entry.id} is an anatomy finding: it cannot be excused, argued away or called no problem. It stays open until a new image of the pane no longer has it`;
+  }
+  if (status !== "fixed") return null;
+  const seen = getReview(run.id, entry.last_review);
+  const then = seen && seen.sb_rev > 0 ? (getPanes(run.id, seen.sb_rev)[entry.pane]?.image ?? null) : null;
+  const now = getPanes(run.id, run.sb_rev)[entry.pane]?.image ?? null;
+  return then && now && then === now ? `${entry.id} is an anatomy finding, and pane ${entry.pane} still has the very drawing it was found on: it is fixed by a new image, never by a second look` : null;
+}
+
 export function requestLedgerStatus(
   run: Run,
   ref: string,
@@ -462,6 +479,12 @@ export function requestLedgerStatus(
   if (status === "waived") throw new Error("only the owner waives, and only a MINOR finding, on the Storyboards page");
   const fp = evidenceOf(run, entry.pane);
   if (actor.kind === "owner") return ownerApply(run, entry, status, actor.by, rationale, fp);
+  const excuse = excuseRefused(run, entry, status);
+  if (excuse) {
+    // The plugin's own proposal (a review that no longer reports it) is dropped.
+    if (actor.kind === "plugin") return { entry, applied: false, pending: entry.pending_resolution ?? null };
+    throw new Error(excuse);
+  }
   if (status === entry.status) {
     // The same status again; from the pending proposer it withdraws its proposal.
     const p = entry.pending_resolution;
@@ -616,6 +639,8 @@ function applyAgreed(
   fp: EvidenceFingerprint,
   pending: PendingResolution | null,
 ): LedgerEntry {
+  const excuse = excuseRefused(run, entry, status);
+  if (excuse) throw new Error(excuse);
   writeLedgerStatus(run, entry.id, status, `the originating ${roleName(role).toLowerCase()} agreed${pending ? ` (${pending.id})` : ""}`, rationale);
   const e = saveEntry(run.id, entry.id, (x) => {
     x.pending_resolution = null;
@@ -672,6 +697,8 @@ export function arbiterApply(run: Run, id: string, status: "fixed" | "resolved-b
   const entry = getLedgerEntry(run.id, id);
   if (!entry) throw new Error(`ledger entry ${id} is not in run ${run.id}'s ledger`);
   if (entry.status === "waived") throw new Error(`${id} was waived by the owner; only the owner can change that`);
+  const excuse = excuseRefused(run, entry, status);
+  if (excuse) throw new Error(`${excuse}. Decide it "open" with must_change`);
   const fp = evidenceOf(run, entry.pane);
   const p = entry.pending_resolution ?? null;
   if (status !== entry.status) writeLedgerStatus(run, entry.id, status, "the arbiter", rationale);

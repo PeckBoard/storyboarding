@@ -122,9 +122,11 @@ describe("calls interleaved at every host call", () => {
   }, 60_000);
 
   it("the arbiter's decisions, new findings of the running review and the timer do not undo each other", async () => {
-    const s = seedAuto({ roles: ["anatomy", "character"] });
+    // Environment findings: an anatomy one is never called fixed on the very
+    // drawing it was found on.
+    const s = seedAuto({ roles: ["environment", "character"] });
     const an = { sessionId: "an" };
-    reviewAs(s.reviewId, "anatomy", an, { 1: [{ message: "The left hand has six fingers" }], 4: [{ message: "The elbow bends backwards" }], 6: [{ message: "The neck is far too long" }] }, false);
+    reviewAs(s.reviewId, "environment", an, { 1: [{ message: "The hatch is on the wrong wall" }], 4: [{ message: "The rail is missing" }], 6: [{ message: "The window is far too high" }] }, false);
     ok("sbr_brief", { review_id: s.reviewId, role: "findings_reviewer" }, { sessionId: "fr" });
     for (const id of Object.keys(getLedger(s.runId).entries)) ok("sbr_ledger_update", { ledger_id: id, status: "needs-decision", note: "It cannot be told." }, { sessionId: "fr" });
     ended(an);
@@ -142,7 +144,7 @@ describe("calls interleaved at every host call", () => {
       r.send(timerCall),
     ]);
     const entries = Object.values(getLedger(s.runId).entries);
-    expect(entries.filter((e) => e.role === "anatomy" && e.status === "fixed")).toHaveLength(cases.length);
+    expect(entries.filter((e) => e.role === "environment" && e.status === "fixed")).toHaveLength(cases.length);
     expect((s.host.docs as any)[`arbiter/${s.runId}`].decisions).toBe(cases.length);
     expect(losses(s.runId, s.reviewId, told, s.host.docs as any)).toEqual([]);
   }, 60_000);

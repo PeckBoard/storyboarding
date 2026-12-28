@@ -18,6 +18,7 @@ import { arbiterBusy, noteLooked } from "./arbiter";
 import { listRounds } from "./fixdesk";
 import { GUIDE, blockOut, paneCamera, poseArgs, setMockOf } from "./guides";
 import { orchestrateCreateSession, orchestrateSend } from "./host";
+import { LOCK_MS, runLocked } from "./lock";
 import type { Pose } from "./mannequin";
 import { AUTONOMOUS_LINE } from "./prompt";
 import { ledgerLite } from "./records";
@@ -576,12 +577,18 @@ export function toolTarget(args: any, context: any): unknown {
     if (!v) throw new Error(`version must be from 1 to ${L.v}`);
     const job = run.target_job as Job | null | undefined;
     const mine = !!role && !t.settled && !!job && job.sessions[role] === sid && t.asked.includes(role);
-    if (mine && v === L && t.shown[role] !== L.v) {
-      t.shown[role] = L.v;
-      putTarget(run.id, t);
+    // A look takes the run's lock only for the line it writes, never while the
+    // picture is drawn: a dozen reviewers look at once (lib.ts UNLOCKED_TOOLS).
+    if ((mine && v === L && t.shown[role!] !== L.v) || role === "arbiter") {
+      runLocked(run.id, LOCK_MS.call, () => {
+        const f = getTarget(run.id, pane);
+        if (f && mine && v === L && f.shown[role!] !== L.v) {
+          f.shown[role!] = L.v;
+          putTarget(run.id, f);
+        }
+        if (role === "arbiter") noteLooked(run.id, sid, `target:${pane}:${v.v}`);
+      });
     }
-    if (role === "arbiter") noteLooked(run.id, sid, `target:${pane}:${v.v}`);
-    clearSessionIdle(sid);
     return answer(
       run,
       t,
@@ -595,6 +602,15 @@ export function toolTarget(args: any, context: any): unknown {
           : "Reads only.",
     );
   }
+  return runLocked(run.id, LOCK_MS.call, () => writeTarget(run.id, pane, a, sid, role, want));
+}
+
+/// Agree to a target, or change it: with the run's lock, on what is stored now.
+function writeTarget(runId: string, pane: number, a: Record<string, any>, sid: string, role: string | null, want: number | null): unknown {
+  const run = requireRun(runId);
+  const t = getTarget(run.id, pane);
+  if (!t) throw new Error(`pane ${pane} has no target picture`);
+  const L = latest(t);
   const job = run.target_job as Job | null | undefined;
   if (!role || !t.asked.includes(role)) throw new Error(`only the reviewers asked about pane ${pane}'s target can agree to it or change it: ${t.asked.map(roleName).join(", ") || "nobody"}`);
   if (!isLive(run)) throw new Error(`run ${run.id} is not working now; nothing is agreed. End your turn`);
@@ -688,7 +704,8 @@ export function toolMeasure(args: any, context: any): unknown {
       if (Math.abs(w) > TARGET_LIMITS.offPct) off.push(`${p.id} is drawn ${Math.abs(w)}% too ${w > 0 ? "wide" : "narrow"} against ${q.id} (width ratio ${r2(p.drawn.w / q.drawn.w)} in the drawing, ${r2(p.plan.w / q.plan.w)} by the set plan)`);
     }
   }
-  clearSessionIdle(sid);
+  // Nothing is written: no lock, however many measure at once.
+  void sid;
   return {
     pane,
     env_rev: Number(run.env_rev) || 0,

@@ -41,14 +41,16 @@ function ended(sid: { sessionId: string }): any {
   return JSON.parse(dispatch("session.agent.ended", { session_id: sid.sessionId, outcome: "completed" })).payload;
 }
 
-/// Round 1 with anatomy findings on panes 2 and 3 (SB-F001, SB-F002), then a
+/// Round 1 with environment findings on panes 2 and 3 (SB-F001, SB-F002), then a
 /// change to pane 2: the change review's scope is panes 1–3, so 0 and 4 are
 /// out of scope.
 function changeReview() {
-  const seeded = seedReviewing({ roles: ["dialogue", "anatomy"] });
+  // The environment reviewer, as in incident (a); an anatomy finding would
+  // never be proposed fixed on the drawing it was found on.
+  const seeded = seedReviewing({ roles: ["dialogue", "environment"] });
   reviewRole(seeded.reviewId, "dialogue");
-  reviewRole(seeded.reviewId, "anatomy", {
-    findings: { 2: { message: "Six fingers on the right hand" }, 3: { message: "Elbow bends backwards" } },
+  reviewRole(seeded.reviewId, "environment", {
+    findings: { 2: { message: "The hatch is on the wrong wall" }, 3: { message: "The rail is missing" } },
   });
   const change = recordFix({ summary: "Redrew S4-03", panes: [2] });
   expireBatchWindow(seeded.runId, change.review.id);
@@ -61,12 +63,12 @@ function changeReview() {
 describe("an image read never leaves a pane checking", () => {
   it("(b) a role that read an out-of-scope pane finishes on its report, without a turn end", () => {
     const { seeded, reviewId } = changeReview();
-    const sid = reviewerSid("anatomy", 2);
-    ok("sbr_brief", { review_id: reviewId, role: "anatomy" }, sid);
+    const sid = reviewerSid("environment", 2);
+    ok("sbr_brief", { review_id: reviewId, role: "environment" }, sid);
     // The comparison read the shot-grammar reviewer made on Change Review 15.
     const seen = ok("sbr_pane_image", { pane: 0 }, sid);
     expect(seen.label).toBe(seeded.labels[0]);
-    let state = review(seeded.runId, reviewId).roles.anatomy;
+    let state = review(seeded.runId, reviewId).roles.environment;
     expect(state.panes["0"]).toBe("n/a");
     expect(state.current_pane).toBe(null);
     expect(state.activity).toContain("Comparing with");
@@ -81,7 +83,7 @@ describe("an image read never leaves a pane checking", () => {
     ok("sbr_report", { review_id: reviewId, data: { headline: "clear" } }, sid);
     ok("sbr_pane_image", { pane: 0 }, sid);
 
-    state = review(seeded.runId, reviewId).roles.anatomy;
+    state = review(seeded.runId, reviewId).roles.environment;
     expect(state.status).toBe("clear");
     expect(Object.values(state.panes)).not.toContain("checking");
     expect(state.panes["0"]).toBe("n/a");
@@ -91,18 +93,18 @@ describe("an image read never leaves a pane checking", () => {
   it("(b) a turn end finishes a reported role a released plugin left with an out-of-scope pane checking", () => {
     const { seeded, reviewId } = changeReview();
     reviewRole(reviewId, "dialogue", { round: 2 });
-    const sid = reviewerSid("anatomy", 2);
-    ok("sbr_brief", { review_id: reviewId, role: "anatomy" }, sid);
+    const sid = reviewerSid("environment", 2);
+    ok("sbr_brief", { review_id: reviewId, role: "environment" }, sid);
     for (const pane of [1, 2, 3]) {
       ok("sbr_pane_start", { pane }, sid);
       ok("sbr_pane_done", { pane, result: "clear" }, sid);
     }
     // What v0.1.0 wrote for the comparison read: out-of-scope pane 0 checking.
     const r = review(seeded.runId, reviewId);
-    r.roles.anatomy.panes["0"] = "checking";
+    r.roles.environment.panes["0"] = "checking";
     putReview(r);
     ok("sbr_report", { review_id: reviewId, data: { headline: "clear" } }, sid);
-    expect(review(seeded.runId, reviewId).roles.anatomy.status).toBe("clear");
+    expect(review(seeded.runId, reviewId).roles.environment.status).toBe("clear");
 
     // Only the panes in scope decide it, so the review finishes and both
     // entries the role re-checked in scope are PROPOSED fixed on its word
@@ -117,8 +119,8 @@ describe("an image read never leaves a pane checking", () => {
   it("(b) the stale checking pane on a role still live is released at its turn end", () => {
     const { seeded, reviewId } = changeReview();
     reviewRole(reviewId, "dialogue", { round: 2 });
-    const sid = reviewerSid("anatomy", 2);
-    ok("sbr_brief", { review_id: reviewId, role: "anatomy" }, sid);
+    const sid = reviewerSid("environment", 2);
+    ok("sbr_brief", { review_id: reviewId, role: "environment" }, sid);
     for (const pane of [1, 2, 3]) {
       ok("sbr_pane_start", { pane }, sid);
       ok("sbr_pane_done", { pane, result: "clear" }, sid);
@@ -128,16 +130,16 @@ describe("an image read never leaves a pane checking", () => {
     // one report, only out-of-scope pane 0 checking.
     const r = review(seeded.runId, reviewId);
     r.status = "running";
-    r.roles.anatomy.status = "live";
-    r.roles.anatomy.finished_at = null;
-    r.roles.anatomy.panes["0"] = "checking";
+    r.roles.environment.status = "live";
+    r.roles.environment.finished_at = null;
+    r.roles.environment.panes["0"] = "checking";
     putReview(r);
 
     const out = ended(sid);
     expect(out.finished).toBe("clear");
     const after = review(seeded.runId, reviewId);
-    expect(after.roles.anatomy.status).toBe("clear");
-    expect(after.roles.anatomy.panes["0"]).toBe("n/a");
+    expect(after.roles.environment.status).toBe("clear");
+    expect(after.roles.environment.panes["0"]).toBe("n/a");
   });
 });
 
@@ -145,8 +147,8 @@ describe("a turn end settles the role from its authoritative state", () => {
   it("(a) a role that reported and ended its turn with a pane in scope checking finishes with what it reported", () => {
     const { seeded, reviewId } = changeReview();
     reviewRole(reviewId, "dialogue", { round: 2 });
-    const sid = reviewerSid("anatomy", 2);
-    ok("sbr_brief", { review_id: reviewId, role: "anatomy" }, sid);
+    const sid = reviewerSid("environment", 2);
+    ok("sbr_brief", { review_id: reviewId, role: "environment" }, sid);
     for (const pane of [1, 2]) {
       ok("sbr_pane_start", { pane }, sid);
       ok("sbr_pane_done", { pane, result: "clear" }, sid);
@@ -155,15 +157,15 @@ describe("a turn end settles the role from its authoritative state", () => {
     ok("sbr_report", { review_id: reviewId, data: { headline: "looked at the room" } }, sid);
     // Reported, but pane 3 is still checking: the released plugin left the
     // role live here until the owner cancelled.
-    expect(review(seeded.runId, reviewId).roles.anatomy.status).toBe("live");
+    expect(review(seeded.runId, reviewId).roles.environment.status).toBe("live");
 
     const out = ended(sid);
     expect(out.finished).toBe("clear");
     expect(out.unchecked).toEqual([3]);
     const after = review(seeded.runId, reviewId);
-    expect(after.roles.anatomy.status).toBe("clear");
-    expect(after.roles.anatomy.panes["3"]).toBe("pending");
-    expect(after.roles.anatomy.current_pane).toBe(null);
+    expect(after.roles.environment.status).toBe("clear");
+    expect(after.roles.environment.panes["3"]).toBe("pending");
+    expect(after.roles.environment.current_pane).toBe(null);
     expect(after.status).toBe("done");
     // `fixed` is claimed only where the role gave a result: pane 2 yes, the
     // `fixed` is proposed only where the role gave a result: pane 2 yes, the
@@ -177,28 +179,28 @@ describe("a turn end settles the role from its authoritative state", () => {
   it("a role left with a pane checking and only image reads in its turn is a silent turn: nudge, then fail", () => {
     const { seeded, reviewId } = changeReview();
     reviewRole(reviewId, "dialogue", { round: 2 });
-    const sid = reviewerSid("anatomy", 2);
-    ok("sbr_brief", { review_id: reviewId, role: "anatomy" }, sid);
+    const sid = reviewerSid("environment", 2);
+    ok("sbr_brief", { review_id: reviewId, role: "environment" }, sid);
     ok("sbr_pane_start", { pane: 1 }, sid);
     // That turn made progress but left the role unfinished: a nudge that
     // names what is missing.
     expect(ended(sid).nudged).toBe(true);
     expect(lastSent(seeded.host).text).toContain("before your part was finished");
     expect(lastSent(seeded.host).text).toContain(`1 (${seeded.labels[1]})`);
-    expect(review(seeded.runId, reviewId).roles.anatomy.panes["1"]).toBe("pending");
+    expect(review(seeded.runId, reviewId).roles.environment.panes["1"]).toBe("pending");
 
     // A turn of nothing but looking is silent.
     ok("sbr_pane_image", { pane: 1 }, sid);
     ok("sbr_pane_image", { pane: 0 }, sid);
     expect(ended(sid).nudged).toBe(true);
     expect(lastSent(seeded.host).text).toContain("without calling any sbr_* tool");
-    expect(review(seeded.runId, reviewId).roles.anatomy.idle_ends).toBe(1);
+    expect(review(seeded.runId, reviewId).roles.environment.idle_ends).toBe(1);
 
     ok("sbr_pane_image", { pane: 2 }, sid);
     expect(ended(sid).failed).toBe(true);
     const after = review(seeded.runId, reviewId);
-    expect(after.roles.anatomy.status).toBe("failed");
-    expect(Object.values(after.roles.anatomy.panes)).not.toContain("checking");
+    expect(after.roles.environment.status).toBe("failed");
+    expect(Object.values(after.roles.environment.panes)).not.toContain("checking");
     // A failed role does not hold the review open and proves nothing.
     expect(after.status).toBe("done");
     const ledger = getLedger(seeded.runId).entries;
@@ -209,15 +211,15 @@ describe("a turn end settles the role from its authoritative state", () => {
 
   it("caps the nudges for turns that make progress but never finish", () => {
     const { seeded, reviewId } = changeReview();
-    const sid = reviewerSid("anatomy", 2);
-    ok("sbr_brief", { review_id: reviewId, role: "anatomy" }, sid);
+    const sid = reviewerSid("environment", 2);
+    ok("sbr_brief", { review_id: reviewId, role: "environment" }, sid);
     for (let i = 0; i < LIMITS.roleNudges; i++) {
       ok("sbr_pane_start", { pane: 1 }, sid);
       expect(ended(sid).nudged).toBe(true);
     }
     ok("sbr_pane_start", { pane: 1 }, sid);
     expect(ended(sid).failed).toBe(true);
-    expect(review(seeded.runId, reviewId).roles.anatomy.status).toBe("failed");
+    expect(review(seeded.runId, reviewId).roles.environment.status).toBe("failed");
   });
 });
 

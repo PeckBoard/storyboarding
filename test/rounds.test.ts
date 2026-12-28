@@ -330,7 +330,10 @@ describe("more fix rounds", () => {
     // Its camera moved: a finding measured against the plan is asked, a thumb is not.
     putEnv({ ...env, env_rev: 3, cameras: { "3": { ...env.cameras["3"], yawDeg: 90 }, "1": { ...env.cameras["3"] } } });
     expect([same({ ...later, env_rev: 3 }, geo), same({ ...later, env_rev: 3 }, thumb)]).toEqual([false, true]);
-    // Said to be fixed after all: nothing is held against it any more.
+    // Said to be fixed after all, on its new drawing (an anatomy finding is
+    // never called fixed on the one it was found on): nothing is held against
+    // it any more.
+    putRun({ ...run(s.runId), sb_rev: 3 });
     arbiterApply(run(s.runId), thumb, "fixed", "arb-1", "The thumb is right now.", null);
     expect(getLedgerEntry(s.runId, thumb)!.refused).toBeNull();
     // A finding that compares panes is asked when the other one changed.

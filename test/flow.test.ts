@@ -484,26 +484,29 @@ describe("a change review against the ledger", () => {
     const first = startChange(seeded, [2]);
     reviewRole(first, "anatomy", { round: 2 });
     reviewRole(first, "dialogue", { round: 2 });
-    expect(getLedger(seeded.runId).entries["SB-F002"].status).toBe("open");
+    expect(getLedger(seeded.runId).entries["SB-F001"].status).toBe("open");
     agreeAll(seeded.runId);
-    expect(getLedger(seeded.runId).entries["SB-F002"].status).toBe("fixed");
+    expect(getLedger(seeded.runId).entries["SB-F001"].status).toBe("fixed");
+    // The anatomy finding is not: its pane still has the very drawing it was
+    // found on, so the dialogue finding is the one that comes back.
+    expect(getLedger(seeded.runId).entries["SB-F002"].status).toBe("open");
 
     const second = startChange(seeded, [2]);
     // Same pane image, same environment: re-raising it needs a counter to the
     // stored rationale first (rationale memory), which the room shows after
     // the reviewer's first report.
-    const sid = reviewerSid("anatomy", 3);
-    const brief = ok("sbr_brief", { review_id: second, role: "anatomy" }, sid);
+    const sid = reviewerSid("dialogue", 3);
+    const brief = ok("sbr_brief", { review_id: second, role: "dialogue" }, sid);
     for (const pane of brief.review.scope as number[]) {
       ok("sbr_pane_start", { pane }, sid);
       ok("sbr_pane_done", { pane, result: "clear" }, sid);
     }
-    ok("sbr_report", { review_id: second, data: { headline: "anatomy" } }, sid);
-    expect(err("sbr_finding", { pane: 2, severity: "MAJOR", message: "Six fingers on the right hand" }, sid)).toContain('kind: "counter"');
-    ok("sbr_room_post", { channel: "SB-F002", kind: "counter", text: "The right hand still has six fingers in this very image." }, sid);
-    const again = ok("sbr_finding", { pane: 2, severity: "MAJOR", message: "Six fingers on the right hand" }, sid);
+    ok("sbr_report", { review_id: second, data: { headline: "dialogue" } }, sid);
+    expect(err("sbr_finding", { pane: 2, severity: "MAJOR", message: "Line 218 has no pane" }, sid)).toContain('kind: "counter"');
+    ok("sbr_room_post", { channel: "SB-F001", kind: "counter", text: "Line 218 still has no pane in this very image." }, sid);
+    const again = ok("sbr_finding", { pane: 2, severity: "MAJOR", message: "Line 218 has no pane" }, sid);
     if (again.sweep) clearSweep(second, again.sweep, sid);
-    const entry = getLedger(seeded.runId).entries["SB-F002"];
+    const entry = getLedger(seeded.runId).entries["SB-F001"];
     expect(entry).toMatchObject({ status: "open", regressions: 1 });
   });
 
@@ -632,11 +635,13 @@ describe("waivers", () => {
 describe("the final review and closing", () => {
   function settled() {
     const seeded = seedReviewing();
-    reviewRole(seeded.reviewId, "anatomy", { findings: { 2: { message: "Six fingers on the right hand" } } });
-    reviewRole(seeded.reviewId, "dialogue");
+    // A dialogue finding: an anatomy one is never called fixed on the very
+    // drawing it was found on, and nothing is redrawn here.
+    reviewRole(seeded.reviewId, "anatomy");
+    reviewRole(seeded.reviewId, "dialogue", { findings: { 2: { message: "Line 218 has no pane" } } });
     // The findings reviewer settles the ledger; the orchestrator never does.
     ok("sbr_ledger_update", { run_id: seeded.runId, ledger_id: "SB-F001", status: "fixed", note: "redrawn" }, { sessionId: "findings-s" });
-    // … as a proposal its originator (the anatomy reviewer) agrees to.
+    // … as a proposal its originator (the dialogue reviewer) agrees to.
     agreeAll(seeded.runId);
     return seeded;
   }

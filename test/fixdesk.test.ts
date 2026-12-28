@@ -74,11 +74,13 @@ function reviewWith(reviewId: string, role: string, findings: Record<number, F[]
 function standardReview(s: ReturnType<typeof seed>): void {
   reviewWith(s.reviewId, "anatomy", {
     0: [{ severity: "MAJOR", message: "Hip joint bends backwards" }],
-    1: [{ severity: "MINOR", message: "Seal line faint", box: [0.6, 0.6, 0.2, 0.2] }],
     4: [{ severity: "MAJOR", message: "Left glove has six fingers", box: [0.1, 0.1, 0.2, 0.2], fix: "five fingers" }],
     6: [{ severity: "MAJOR", message: "RESTAGE: frontal close-up again", box: [0.2, 0.2, 0.5, 0.5] }],
   });
+  // The seal line is the character's: a test excuses it, and an anatomy
+  // finding is never excused.
   reviewWith(s.reviewId, "character", {
+    1: [{ severity: "MINOR", message: "Seal line faint", box: [0.6, 0.6, 0.2, 0.2] }],
     4: [{ severity: "BLOCKER", message: "Chest patch reads N, not M", box: [0.5, 0.5, 0.2, 0.2], fix: "patch reads M" }],
   });
 }

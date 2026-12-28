@@ -210,7 +210,8 @@ describe("resuming the live run", () => {
       const me = { sessionId: sid };
       if (kind === "findings_reviewer") {
         const b = ok("sbr_brief", { review_id: "rvbig3", role }, me);
-        b.ledger.forEach((e: any, k: number) => ok("sbr_ledger_update", { ledger_id: e.ledger_id, status: k % 4 === 0 ? "resolved-by-evidence" : k % 8 === 1 ? "needs-decision" : "open", note: "Compared with the sheet." }, me));
+        // An anatomy finding is never excused: it stays open for the fix.
+        b.ledger.forEach((e: any, k: number) => ok("sbr_ledger_update", { ledger_id: e.ledger_id, status: k % 4 === 0 && e.role !== "anatomy" ? "resolved-by-evidence" : k % 8 === 1 ? "needs-decision" : "open", note: "Compared with the sheet." }, me));
       } else if (kind === "arbiter") {
         for (;;) {
           const n = ok("sbr_arbiter_next", {}, me);

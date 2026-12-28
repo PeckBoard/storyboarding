@@ -297,6 +297,8 @@ export function arbiterPrompt(run: Run): string {
     "    from. must_change may add points of your own to it, one per line;",
     ...STORY_LINES,
     "  A case that turns on such a question: record the decision FIRST, then decide the case by it.",
+    "- An ANATOMY finding is never excused: not \"resolved-by-evidence\", and not \"fixed\" on the drawing it was found on",
+    "  (both are refused). It is \"open\" with must_change until a new image no longer has it.",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
     `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
     `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,

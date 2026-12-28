@@ -16,6 +16,9 @@ import { ORC, type Auto, BOX, USER, arb, arbitrate, ended, err, expireWindow, ok
 const FR = { sessionId: "fr-1" };
 const ANA = { sessionId: "r-a" };
 const CHA = { sessionId: "r-c" };
+/// A drawing reader whose finding may be excused (an anatomy finding never is).
+const ENV = { sessionId: "r-e" };
+const WITH_ENV = { roles: ["environment", "character"] };
 const WHY = "The pane shows it plainly, against the sheet.";
 const entries = (s: Auto) => Object.values(getLedger(s.runId).entries);
 
@@ -132,17 +135,17 @@ describe("what the arbiter may decide", () => {
   });
 
   it("shows both sides, the proposal, the panes to open and the facts", () => {
-    const s = seedAuto();
-    reviewAs(s.reviewId, "anatomy", ANA, { 2: [{ message: "Elbow bends back", box: BOX }] });
+    const s = seedAuto(WITH_ENV);
+    reviewAs(s.reviewId, "environment", ENV, { 2: [{ message: "The hatch is on the wrong wall", box: BOX }] });
     reviewAs(s.reviewId, "character", CHA);
     const id = entries(s)[0].id;
     triage(s, s.reviewId, FR, () => ({ status: "resolved-by-evidence", note: "It is foreshortened." }));
-    ok("sbr_room_post", { channel: id, kind: "disagree", proposal: "PR-1", text: "The joint is on the wrong side of the sleeve." }, ANA);
-    for (let i = 0; i < 2; i++) for (const x of [FR, ANA]) ended(x);
+    ok("sbr_room_post", { channel: id, kind: "disagree", proposal: "PR-1", text: "The hatch is on the wrong side of the room." }, ENV);
+    for (let i = 0; i < 2; i++) for (const x of [FR, ENV]) ended(x);
     const c = next(s);
     expect(c).toMatchObject({
       kind: "finding",
-      findings: [{ ledger_id: id, pane: 2, severity: "MAJOR", filed_by: "Anatomy", fix: "fix Elbow bends back", proposal: { id: "PR-1", status: "resolved-by-evidence", disputed: true, rationale: "It is foreshortened.", counter: expect.stringContaining("wrong side") } }],
+      findings: [{ ledger_id: id, pane: 2, severity: "MAJOR", filed_by: "Environment", fix: "fix The hatch is on the wrong wall", proposal: { id: "PR-1", status: "resolved-by-evidence", disputed: true, rationale: "It is foreshortened.", counter: expect.stringContaining("wrong side") } }],
       look_at: [{ pane: 2, neighbours: [{ pane: 1 }, { pane: 3 }] }],
       manuscript: { path: "manuscript/ch4.md" },
     });
@@ -203,8 +206,8 @@ describe("what the arbiter may decide", () => {
   });
 
   it("gets the findings of one view and likely duplicates together, each decided by itself", () => {
-    const s = seedAuto({ fixModel: null });
-    reviewAs(s.reviewId, "anatomy", ANA, { 0: [{ message: "The left glove sits on the scanner arm again" }], 6: [{ message: "Boot sole is upside down" }] });
+    const s = seedAuto({ fixModel: null, ...WITH_ENV });
+    reviewAs(s.reviewId, "environment", ENV, { 0: [{ message: "The left glove sits on the scanner arm again" }], 6: [{ message: "Boot sole is upside down" }] });
     reviewAs(s.reviewId, "character", CHA, { 1: [{ message: "The left glove sits on the scanner arm" }], 5: [{ message: "Same view as SB-F001, the glove is wrong" }] });
     const id = (m: string) => entries(s).find((e) => e.message.startsWith(m))!.id;
     const [glove, boot, glove2, same] = [id("The left glove sits on the scanner arm again"), id("Boot"), id("The left glove sits on the scanner arm"), id("Same view")];
@@ -327,13 +330,13 @@ describe("a fix image", () => {
 
 describe("an issue thread nobody ruled", () => {
   it("decided as no change, its findings come to the arbiter one by one", () => {
-    const s = seedAuto();
-    reviewAs(s.reviewId, "anatomy", ANA, { 1: [{ message: "Tied" }] });
+    const s = seedAuto(WITH_ENV);
+    reviewAs(s.reviewId, "environment", ENV, { 1: [{ message: "Tied" }] });
     reviewAs(s.reviewId, "character", CHA);
     const id = entries(s)[0].id;
     ok("sbr_brief", { review_id: s.reviewId, role: "findings_reviewer" }, FR);
-    const t = ok("sbr_thread_open", { ledger_ids: [id], topic: "art", question: "Which?", invite: ["character"] }, ANA);
-    ok("sbr_thread_post", { thread_id: t.thread_id, stance: "propose", text: "A.", evidence: "pane", proposal: { kind: "art", ledger_ids: [id], text: "Do A." } }, ANA);
+    const t = ok("sbr_thread_open", { ledger_ids: [id], topic: "art", question: "Which?", invite: ["character"] }, ENV);
+    ok("sbr_thread_post", { thread_id: t.thread_id, stance: "propose", text: "A.", evidence: "pane", proposal: { kind: "art", ledger_ids: [id], text: "Do A." } }, ENV);
     // The invited session goes silent, then the findings reviewer never rules.
     ended(CHA);
     ended(CHA);

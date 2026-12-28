@@ -1794,3 +1794,13 @@ panes, options? })`. It is kept in `guide/<run>:story`.
   is a note of the owner's own on any pane, filed the same way.
 - Nothing here pauses or wakes the run.
 
+## Anatomy Findings Are Never Excused
+
+**1.19.0** (`src/room.ts` `excuseRefused`). A ledger entry of the anatomy
+reviewer cannot be set `resolved-by-evidence` by any session, by the plugin or
+by the arbiter, and cannot be set `fixed` while its pane still has the image it
+was found on. It stays open, and goes to the fix desk every round, until a new
+image of the pane no longer has it. The owner's own decision on the page is the
+owner's. `sbr_measure` takes no lock and a look at a target picture takes it
+only for the line it writes: a dozen reviewers measure and look at once.
+
