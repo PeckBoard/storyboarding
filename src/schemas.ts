@@ -378,6 +378,19 @@ export const ROLE_SCHEMAS: Record<ReviewerRole, RoleSchema> = {
       },
     },
   },
+  /// The face of every character in every pane: what it shows, what the moment calls for.
+  emotion: {
+    panes: {
+      kind: "rows",
+      of: {
+        pane: { kind: "pane", req: true },
+        character: { kind: "string", max: 80 },
+        shown: { kind: "string", max: 200 },
+        called_for: { kind: "string", max: 200 },
+        verdict: { kind: "enum", values: ["fits", "too-strong", "too-weak", "wrong-emotion", "no-face"] },
+      },
+    },
+  },
   /// What it measured with sbr_measure: one row per thing that is off.
   scale: {
     measures: {

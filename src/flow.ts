@@ -9,6 +9,7 @@
 // A deadline that passed while nothing happened is therefore acted on by the
 // next thing that happens, whatever that is.
 
+import { REVIEWER_ROLES, drawingModel } from "./types";
 import { computedFindings, geoForReview } from "./geo";
 import { orchestrateSend, orchestrateTerminate } from "./host";
 import { noteRun, onDemand, unlocked } from "./lock";
@@ -178,6 +179,17 @@ export function createReview(
   // (autopilot.ts), which takes one waiting change review and one last review.
   if (isAutonomous(run) && reviews.length >= reviewBound(run) + 2) {
     throw new Error(`run ${run.id} already has ${reviews.length} reviews, the most an autonomous run with this round cap may have`);
+  }
+  // A run that is given more rounds with target pictures (1.16.0) takes the
+  // reviewers that came after it was started: its next review has them.
+  if (run.extension?.targets) {
+    const add = (["scale", "emotion"] as const).filter((r) => !run.settings.roles.includes(r));
+    if (add.length) {
+      const on = new Set<string>([...run.settings.roles, ...add]);
+      run.settings.roles = REVIEWER_ROLES.filter((r) => on.has(r));
+      for (const r of add) run.settings.models = { ...run.settings.models, [r]: drawingModel(run) ?? run.model };
+      putRun(run);
+    }
   }
   const round = kind === "change" ? reviews.filter((r) => r.kind === "change").length + 1 : 0;
   const review: Review = {

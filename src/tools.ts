@@ -376,7 +376,7 @@ export const RUN_TOOL_SCHEMAS = [
             },
             roles: {
               type: "array",
-              description: "Enabled reviewer roles (default: all twelve).",
+              description: "Enabled reviewer roles (default: all thirteen).",
               items: { type: "string", enum: [...REVIEWER_ROLES] },
             },
             models: {

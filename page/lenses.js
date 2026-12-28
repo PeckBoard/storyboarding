@@ -981,6 +981,31 @@ function lensScale(ctx) {
   ];
 }
 
+// ── 13 Emotion ───────────────────────────────────────────────────────────────
+
+const FACE = { fits: ["ok", "Fits"], "too-strong": ["bad", "Overdone"], "too-weak": ["warn", "Too flat"], "wrong-emotion": ["bad", "Wrong emotion"], "no-face": ["pend", "No face"] };
+
+function lensEmotion(ctx) {
+  const faces = rows(rep(ctx, "emotion").panes);
+  const off = faces.filter((f) => f.verdict && f.verdict !== "fits" && f.verdict !== "no-face");
+  const doneN = ctx.scope.filter((i) => reached(ctx, "emotion", i)).length;
+  return [
+    lensHead(ctx, "emotion", "Every face against what the moment calls for: no overdone or out-of-place expressions"),
+    h(
+      "div",
+      { class: "kv" },
+      h("div", {}, h("b", { text: String(faces.length) }), h("span", { text: "Faces read" })),
+      h("div", {}, h("b", { class: off.length ? "red" : "", text: String(off.length) }), h("span", { text: "Out of place" })),
+      h("div", {}, h("b", { text: ctx.scope.length ? Math.round((doneN / ctx.scope.length) * 100) + "%" : "—" }), h("span", { text: "Panes checked" })),
+    ),
+    lc(
+      "Faces",
+      "what each shows, and what the moment calls for",
+      faces.length ? table(["Pane", "Who", "Shows", "Called for", "Verdict"], faces.map((f) => tr([ctx.label(f.pane), f.character || "—", f.shown || "", f.called_for || "", f.verdict && FACE[f.verdict] ? K(...FACE[f.verdict]) : K("pend", "—")]))) : muted("No face read yet."),
+    ),
+  ];
+}
+
 // ── environment builder (not a reviewer: a summary of the model) ────────────
 
 function lensBuilder(ctx) {
@@ -1084,6 +1109,7 @@ const LENSES = {
   framing: lensFraming,
   inventory: lensInventory,
   scale: lensScale,
+  emotion: lensEmotion,
   environment_builder: lensBuilder,
 };
 

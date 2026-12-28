@@ -42,7 +42,7 @@ export interface Example {
 }
 
 /// Roles whose findings are about text, order or sound: words can be their example.
-const WORD_ROLES: readonly ReviewerRole[] = ["dialogue", "coverage", "timing_sound", "cold_read"];
+const WORD_ROLES: readonly ReviewerRole[] = ["dialogue", "coverage", "timing_sound", "cold_read", "emotion"];
 
 const HOW =
   'example shows what is right, as a picture: { kind: "set", note, camera?, positions? } the set plan as this camera sees it, with your correction; ' +

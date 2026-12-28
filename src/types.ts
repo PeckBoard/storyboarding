@@ -3,8 +3,8 @@
 
 // ── Roles ───────────────────────────────────────────────────────────────────
 
-/// The twelve reviewer roles, in the plan's and the design's order (`scale`
-/// came with 1.16.0).
+/// The thirteen reviewer roles, in the plan's and the design's order (`scale`
+/// came with 1.16.0, `emotion` with 1.18.0).
 export const REVIEWER_ROLES = [
   "dialogue",
   "anatomy",
@@ -18,6 +18,7 @@ export const REVIEWER_ROLES = [
   "framing",
   "inventory",
   "scale",
+  "emotion",
 ] as const;
 
 export type ReviewerRole = (typeof REVIEWER_ROLES)[number];
@@ -79,6 +80,7 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   framing: { name: "Framing · 3D", initials: "3D", colour: "#ff7ad9" },
   inventory: { name: "Inventory", initials: "IN", colour: "#b6e36b" },
   scale: { name: "Scale", initials: "SL", colour: "#e0a3ff" },
+  emotion: { name: "Emotion", initials: "EM", colour: "#ff9f7a" },
   environment_builder: { name: "Environment builder", initials: "EB", colour: "#8be3ff" },
   findings_reviewer: { name: "Findings reviewer", initials: "FR", colour: "#c0c6d4" },
   artist: { name: "Artist", initials: "AR", colour: "#ffb86b" },
