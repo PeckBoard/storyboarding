@@ -132,9 +132,10 @@ describe("a silent session is replaced, at most twice a round", () => {
       sids.add(desk());
       ended(desk());
     }
-    expect(sids.size).toBe(3);
+    // 1.19.3: a second session that hands nothing in either gives up the TICKET, not the round.
+    expect(sids.size).toBe(2);
     expect(run(s.runId).status).toBe("closed");
-    expect(get("/run", `id=${s.runId}&part=report`).rows[0].why_open).toContain("the fix desk could not be kept running");
+    expect(get("/run", `id=${s.runId}&part=report`).rows[0].why_open).toContain("No image was handed in");
   });
 });
 

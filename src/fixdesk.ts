@@ -96,6 +96,8 @@ export const FIX_PAD = 0.04;
 /// Silent fix-desk turns before the desk stops (the first after a brief is
 /// the image turn, as for the artist).
 export const FIX_IDLE_ENDS = LIMITS.artistIdleEnds;
+/// Tickets in a row a desk may hand nothing in for before its round stops.
+export const GIVE_UP_ROW = 3;
 
 export interface FixAsk {
   ledger_id: string;
@@ -163,6 +165,8 @@ export interface FixTicket {
   start?: { ticket: string; path: string; sha: string; why: string };
   /// The pose of the last try, to start from.
   hint?: PoseGuide;
+  /// Sessions that stopped on this ticket without handing anything in.
+  stalls?: number;
   /// The version of the pane's target picture the reviewers agreed on
   /// (target.ts): `points` and `hint` are its.
   target?: number;
@@ -183,6 +187,9 @@ export interface FixRound {
   notes: string[];
   /// The change the accepted tickets were recorded in, while its review batches.
   change_id: string | null;
+  /// Tickets in a row the desk handed nothing in for (1.19.3): each is skipped,
+  /// and only after GIVE_UP_ROW of them does the round stop.
+  gave_up?: number;
   created_at: string;
   updated_at: string;
 }
@@ -551,6 +558,8 @@ export function fixDeskPrompt(run: Run): string {
       : "sbr_fix_conflict({ ticket_id, ledger_ids, note }) for the ones only the owner can decide.",
     "Do not change other panes, the shot plan, the ledger or the environment. One ticket per turn.",
     ...coverLines(fixModelOf(run)),
+    "  For a ticket that means: when the tool refused it twice, hand THAT in with",
+    "  sbr_fix_proposed({ ticket_id, refused: \"<what the tool said>\" }), not a room note. Its findings stay open and the next ticket comes.",
     `You never resolve a finding: an accepted fix is the ${auto ? "ARBITER's" : "OWNER's"} decision, and anything else only`,
     "proposes a resolution its originating reviewer must agree to. The run room (sbr_room_read /",
     "sbr_room_post) is where findings are discussed; post a note or evidence there when you are mentioned.",
@@ -1127,8 +1136,26 @@ export function checkProposal(run: Run, t: FixTicket, rawPath: unknown): FixProp
 }
 
 export function toolFixProposed(args: any, context: any): unknown {
-  const a = argsOf(args, ["ticket_id", "path", "generated"]);
+  const a = argsOf(args, ["ticket_id", "path", "generated", "refused"]);
   const { run, sid, round, ticket } = deskContext(context, a, "propose a fix");
+  // The image tool refused the picture: the ticket leaves the queue and the next
+  // one comes. One refused pane must not cost the round its other panes.
+  const refused = optString(a, "refused", 400);
+  if (refused) {
+    if (ticket.status !== "queued" && ticket.status !== "briefed") throw new Error(`ticket ${ticket.id} is ${ticket.status}; nothing more to hand in for it`);
+    ticket.status = "rejected";
+    ticket.decided = { by: "the image tool", at: nowIso(), note: clip(`REFUSED by the image tool, no image was made: ${refused}`, LIMITS.note) };
+    clearSessionIdle(sid);
+    const next = advance(run, round);
+    putRound(round);
+    appendActivity(run.id, clip(`The image tool refused ${ticket.label} (${ticket.id}): ${refused}. Its findings stay open; the fix desk goes on`, LIMITS.activityLine), "failed");
+    return {
+      ticket_id: ticket.id,
+      status: "refused",
+      next_ticket: next?.id ?? null,
+      next: next ? `Recorded; its findings stay open. End this turn now; ticket ${next.id}'s brief comes as the next message.` : "Recorded; its findings stay open. Every ticket of this round is handled. End your turn.",
+    };
+  }
   if (ticket.kind === "limb" && !ticket.pose) throw new Error(`ticket ${ticket.id} has no pose yet: sbr_pose first, then paint from its plate`);
   if (isBlockTicket(ticket) && !ticket.pose) throw new Error(`ticket ${ticket.id} is painted over its block picture: sbr_pose first (figures: [] when nobody is in the shot), then paint over the base it answers`);
   const made = optString(a, "generated", 300);
@@ -1149,6 +1176,7 @@ export function toolFixProposed(args: any, context: any): unknown {
     throw new Error(`ticket ${ticket.id} is ${ticket.status}; nothing more to hand in for it`);
   }
   ticket.proposal = checkProposal(run, ticket, a.path);
+  round.gave_up = 0;
   ticket.status = "proposed";
   ticket.guide_env = Number(run.env_rev) || 0;
   clearSessionIdle(sid);
@@ -1527,6 +1555,25 @@ function deskEnded(run: Run, sid: string, reviewId: string | null, how: string, 
   if (!isLive(run)) return send(run, round, sid, fixDeskNudge(run, current), { ok: true, paused: true });
   const idle = (Number(entry.idle_ends) || 0) + 1;
   putSessionIndex(sid, { ...entry, idle_ends: idle, seq_at_last_end: seq });
+  if (idle >= FIX_IDLE_ENDS) current.stalls = (Number(current.stalls) || 0) + 1;
+  if (idle >= FIX_IDLE_ENDS && auto && current.stalls! >= 2 && (Number(round.gave_up) || 0) < GIVE_UP_ROW - 1) {
+    // A second session handed nothing in for this ticket either: IT is given
+    // up, not the round (1.19.3). The live run lost 32 panes of a round to one
+    // pane its image tool refused.
+    round.gave_up = (Number(round.gave_up) || 0) + 1;
+    current.status = "rejected";
+    current.decided = { by: "the plugin", at: nowIso(), note: "No image was handed in for this ticket; it was skipped so that the round goes on." };
+    const next = advance(run, round);
+    putSessionIndex(sid, { ...entry, idle_ends: 0, seq_at_last_end: seq });
+    appendActivity(run.id, `The fix desk handed nothing in for ${current.id} (${how}); skipped, the round goes on`, "failed");
+    if (!next) {
+      putRound(round);
+      return { ok: true, skipped: current.id };
+    }
+    next.status = "briefed";
+    putRound(round);
+    return send(run, round, sid, ticketBrief(run, next), { ok: true, skipped: current.id, briefed: next.id });
+  }
   if (idle >= FIX_IDLE_ENDS) {
     round.status = "stalled";
     putRound(round);
@@ -1598,6 +1645,7 @@ export const FIXDESK_TOOL_SCHEMAS = [
         ticket_id: { type: "string", description: "The ticket id from the brief." },
         path: { type: "string", description: "Folder-relative path of the composited image." },
         generated: { type: "string", description: "Body-part tickets, before path: the file your image tool made. The answer is the command that puts it back into the pane." },
+        refused: { type: "string", description: "Instead of path: your image tool refused this picture twice, also with plainer cover in it. What it said, max 400 characters. The ticket leaves the queue, its findings stay open, and the next ticket comes." },
       },
       required: ["ticket_id"],
       additionalProperties: false,
