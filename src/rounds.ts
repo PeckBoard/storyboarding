@@ -607,7 +607,12 @@ export function routeRound(run: Run): boolean {
   x.routed = [...x.routed, review.id];
   putRun(run);
   if (!open) return false;
-  if (before !== undefined && left > before * PROGRESS_SHARE) {
+  // A round whose fix desk broke off says nothing about whether fixing helps
+  // (1.19.4): the live run closed with two rounds unused after one in which 32
+  // of 45 tickets were never painted.
+  const last = x.routed.length > 1 ? getRound(run.id, x.routed[x.routed.length - 2]) : null;
+  const broke = !!last && last.tickets.length > 0 && last.tickets.filter((t) => !!t.proposal).length < last.tickets.length / 2;
+  if (before !== undefined && left > before * PROGRESS_SHARE && !broke) {
     startClosing(run, `the last fix round hardly helped: ${before} findings were open before it, and ${left} of those or like them still are`);
     return false;
   }
