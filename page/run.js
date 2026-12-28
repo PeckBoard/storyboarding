@@ -20,6 +20,7 @@ import { renderLens, K } from "./lenses.js";
 import { changeDialog } from "./forms.js";
 import { fixView, ticketFor } from "./fixes.js";
 import { createHistoryView } from "./history.js";
+import { createInputView } from "./input.js";
 import { looksView } from "./looks.js";
 import { threadsView } from "./threads.js";
 import { roomView } from "./room.js";
@@ -172,14 +173,14 @@ export function createRunView(actions) {
   );
 
   const viewT = h("h2", { testid: "sb-view-title" });
-  const segBtns = ["pane", "history", "page", "2d", "3d", "plan", "looks", "threads", "room", "sessions"].map((v) =>
+  const segBtns = ["pane", "history", "input", "page", "2d", "3d", "plan", "looks", "threads", "room", "sessions"].map((v) =>
     h("button", { type: "button", "data-v": v, testid: "sb-tab-" + v, onclick: () => {
       ui.view = v;
       ui.sel = null;
       // The history stays on the pane it was opened for.
       if (v === "history") ui.follow = false;
       render();
-    } }, { pane: "Pane", history: "Pane history", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads", room: "Room", sessions: "Sessions" }[v]),
+    } }, { pane: "Pane", history: "Pane history", input: "Your input", page: "Page", "2d": "2D map", "3d": "3D map", plan: "Shot plan", looks: "Looks", threads: "Threads", room: "Room", sessions: "Sessions" }[v]),
   );
   const seg = h("div", { class: "seg", role: "tablist" }, segBtns);
   // The live Sessions tab (sessions.js): one tile per run session, with its
@@ -207,6 +208,15 @@ export function createRunView(actions) {
       ui.follow = false;
       render();
     },
+  });
+  // The Your input tab (input.js), the same way.
+  const inputView = createInputView({
+    images: actions.images,
+    load: () => (actions.onInput ? actions.onInput() : Promise.reject(new Error("Your input is not available here."))),
+    context: (p) => actions.onInputContext(p),
+    guide: (q) => actions.onGuide(q),
+    answer: (b) => actions.onInputAnswer(b),
+    add: (b) => actions.onInputAdd(b),
   });
   const followBtn = h("button", { class: "tg", type: "button", "aria-label": "Follow live", "aria-pressed": "true", testid: "sb-follow", onclick: () => {
     ui.follow = !ui.follow;
@@ -660,6 +670,7 @@ export function createRunView(actions) {
     else if (ui.view === "threads") stageThreads();
     else if (ui.view === "room") stageRoom();
     else if (ui.view === "sessions") stageSessions();
+    else if (ui.view === "input") stageInput();
     else if (!ctx.panes.length) {
       viewEl.append(empty("No panes yet", noPanesText()));
       viewT.textContent = "Storyboard";
@@ -671,7 +682,7 @@ export function createRunView(actions) {
     restoreScroll(viewEl, keep);
     // The Sessions tab takes the whole width and polls only while shown.
     const svOn = ui.sel === null && ui.view === "sessions";
-    el.classList.toggle("sv-on", svOn || (ui.sel === null && ui.view === "history" && ctx.panes.length > 0));
+    el.classList.toggle("sv-on", svOn || (ui.sel === null && ui.view === "input") || (ui.sel === null && ui.view === "history" && ctx.panes.length > 0));
     if (svOn) sessionsView.start();
     else sessionsView.stop();
   }
@@ -713,6 +724,11 @@ export function createRunView(actions) {
     viewT.textContent = "Sessions";
     viewEl.append(sessionsView.el);
     sessionsView.pin();
+  }
+  function stageInput() {
+    viewT.textContent = "Your input";
+    viewEl.append(inputView.el);
+    inputView.show(api.live);
   }
   function stageHistory() {
     viewT.textContent = "Pane history";
@@ -1552,6 +1568,7 @@ export function createRunView(actions) {
     imagesChanged() {
       if (!data) return;
       if (ui.view === "history") historyView.imagesChanged();
+      if (ui.view === "input") inputView.imagesChanged();
       render();
     },
     redraw: render,

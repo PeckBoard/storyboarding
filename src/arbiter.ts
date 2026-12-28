@@ -37,6 +37,7 @@ import { checksOf, paneCamera } from "./guides";
 import { decideSide, decideWords, planCases, wordCases } from "./rounds";
 import { decideTarget, targetCase, targetCases, targetEvidence } from "./target";
 import { similarFinder } from "./similar";
+import { STORY_LINES, storyLines } from "./story";
 import { arbiterApply, channelPosts, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
 import { callerOf } from "./sessionTools";
@@ -294,6 +295,8 @@ export function arbiterPrompt(run: Run): string {
     "  target: the reviewers could not agree on what the next image of a pane must show. LOOK at each version with",
     "    sbr_target({ pane, version }) next to the drawing, then \"choose\" with version: the one the new image is painted",
     "    from. must_change may add points of your own to it, one per line;",
+    ...STORY_LINES,
+    "  A case that turns on such a question: record the decision FIRST, then decide the case by it.",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
     `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
     `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,
@@ -559,6 +562,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
     references: run.references,
     looks: looksForPanes(run, at),
     environment: at.slice(0, 3).map((i) => ({ pane: i, facts: environmentFacts(run, i) })),
+    ...(storyLines(run, at).length ? { story_decisions: storyLines(run, at) } : {}),
   };
   if (c.kind === "words") {
     base.question =

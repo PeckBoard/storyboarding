@@ -19,6 +19,7 @@
 // `envScope` in flow.ts (scope persistence from the model) and `geoBrief`
 // below (the computed results a brief carries).
 
+import { storyLines } from "./story";
 import { exampleAnswer, exampleArg, exampleOp, saveExample } from "./examples";
 import { EXAMPLE_SCHEMA } from "./exampleSchema";
 import { findTicket } from "./fixdesk";
@@ -824,6 +825,8 @@ export function toolBrief(args: any, context: any): unknown {
     // agreed or the owner decided about the findings on these panes, shown
     // late like the ledger so the first look stays this reviewer's own.
     settled_rationales: !cold && state.reports >= 1 ? settledRationales(fresh, review.scope) : [],
+    // What the run decided where the sources were silent (story.ts): not findings.
+    ...(cold || !storyLines(fresh, review.scope).length ? {} : { story_decisions: storyLines(fresh, review.scope, 40) }),
     ledger_note: cold
       ? "A cold reader is never shown earlier findings."
       : showLedger

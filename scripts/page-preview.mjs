@@ -102,6 +102,8 @@ const b64 = (s) => Buffer.from(s, "utf8").toString("base64");
 /// A pane that was tried four times (the Pane history tab). `used`: the version
 /// chosen on it.
 let used = null;
+/// Decisions the owner answered on the Your input tab.
+const inputAnswered = new Map();
 function historyOf(data, pane) {
   const p = data.panes[pane];
   const label = p ? p.label : `S4-0${pane + 1}`;
@@ -230,9 +232,27 @@ function answer(at, method, p, body) {
     if (!c) return [400, { error: `channel '${ch}' is not "general" or a ledger id` }];
     return { channel: ch, header: c.header, posts: r.posts[ch] || [] };
   }
+  if (route === "GET /input") {
+    const pane = u.searchParams.get("pane");
+    if (pane !== null) {
+      const n = Number(pane);
+      const one = (i) => ({ pane: i, label: data.panes[i].label, sha: `fixpane${i}` });
+      return { ...one(n), before: [n - 3, n - 2, n - 1].filter((i) => i >= 0).map(one), after: [n + 1].filter((i) => i < data.panes.length).map(one), has_set: true, row: { beat: "The seal", action: "Mara pulls along the rail toward the chair.", shot: "MS", room: "Ops Room", dialogue: [{ speaker: "ILO", line: "The console still has power." }] } };
+    }
+    const lab = (i) => ({ pane: i, label: data.panes[i].label });
+    const items = [
+      { id: "SD-3", question: "Which way does the command chair face?", answer: "Toward the console.", why: "S4-08 shows the seat back toward the hatch; the console is the only thing to operate from it.", options: ["Toward the hatch."], panes: [lab(5), lab(6), lab(7)], by: "Arbiter", at: "2026-12-28T09:10:00Z", status: inputAnswered.has("SD-3") ? "overruled" : "open", yours: inputAnswered.get("SD-3") || null, answered_at: null, findings: inputAnswered.has("SD-3") ? ["SB-F020", "SB-F021", "SB-F022"] : [] },
+      { id: "SD-2", question: "Locker A: a hinged or a sliding door?", answer: "Sliding, as the set plan has it.", why: "The plan's item says sliding; one pane drew a hinge.", options: ["Hinged."], panes: [lab(2)], by: "Environment", at: "2026-12-28T08:40:00Z", status: "kept", yours: null, answered_at: "2026-12-28T09:00:00Z", findings: [] },
+      { id: "SD-1", question: "Your note on S4-02", answer: "Mara's left hand has six fingers.", why: "", options: [], panes: [lab(1)], by: "You", at: "2026-12-27T19:00:00Z", status: "yours", yours: "Mara's left hand has six fingers.", answered_at: "2026-12-27T19:00:00Z", findings: ["SB-F019"] },
+    ];
+    return { run_id: "sb18", live: true, open: items.filter((x) => x.status === "open").length, items, panes: data.panes.map((p, i) => ({ pane: i, label: p.label })), roles: ROLES.filter((r) => r.reviewer && r.id !== "cold_read").map((r) => ({ id: r.id, name: r.name })) };
+  }
   if (route === "GET /history") return historyOf(data, Number(u.searchParams.get("pane")));
   if (route === "GET /guide") {
     const lid = u.searchParams.get("ledger");
+    if (u.searchParams.get("mock") !== null) {
+      return { base64: b64('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 225"><rect width="400" height="225" fill="#868c96"/><rect width="400" height="120" fill="#b0b6c0"/><rect x="250" y="80" width="60" height="90" fill="#5aaf96" stroke="#1a1c20"/><rect x="40" y="140" width="170" height="8" fill="#c49860" stroke="#1a1c20"/><rect x="120" y="70" width="26" height="120" fill="#61b6e4" stroke="#1a1c20"/></svg>'), mime: "image/svg+xml", note: "set" };
+    }
     if (u.searchParams.get("target") !== null) {
       const v = Number(u.searchParams.get("v")) || 3;
       const bench = `<rect x="40" y="${v === 1 ? 110 : 140}" width="210" height="${v === 1 ? 90 : 60}" fill="#c89b62" stroke="#1a1c20"/>`;
@@ -276,6 +296,13 @@ function answer(at, method, p, body) {
       used = b.version;
       return { pane: b.pane, label: "x", version: b.version, sb_rev: 14, fixed: ["SB-F002"], reopened: [], open_findings: 1 };
     }
+    if (route === "POST /input/answer") {
+      if (b.answer === "fail") return [400, { error: "answer is 401 characters, over the limit of 400" }];
+      if (b.keep) return { item: b.item, kept: true, holds: "x" };
+      inputAnswered.set(b.item, b.answer);
+      return { item: b.item, kept: false, holds: b.answer, findings: ["SB-F020", "SB-F021", "SB-F022"], next: "Saved. 3 panes got your finding. It is worked on in the next fix round, if the run has one left." };
+    }
+    if (route === "POST /input/add") return { item: "SD-4", finding: "SB-F023", next: "Saved as your finding SB-F023. It is worked on in the next fix round, if the run has one left." };
     if (route === "POST /ask") return b.question === "fail" ? [400, { error: "the folder is gone" }] : { session_id: "guide-1", created: true };
     if (route === "POST /resume") {
       if (b.note === "fail") return [400, { error: `run ${data.run.id} cannot be resumed: storyboard r13 is missing` }];

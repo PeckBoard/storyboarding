@@ -19,6 +19,8 @@ import { resumeRun } from "./resume";
 import { sessionsRoute } from "./sessionsView";
 import { askRoute } from "./ask";
 import { guideRoute, historyRoute } from "./history";
+import { addRoute, answerRoute, inputRoute, setPicture } from "./story";
+import { requireRun } from "./store";
 import { migrateReportRoute, migrateRoute } from "./migrate";
 import { restoreOriginRoute } from "./restore";
 import { getRun } from "./store";
@@ -110,7 +112,21 @@ const ROUTES: Record<string, Handler> = {
   // (history.ts); and a guide picture drawn now: what a fix image was compared
   // with (`ticket=`) or a finding's example (`ledger=`).
   [`GET ${API}/history`]: (_body, query) => historyRoute(queryParam(query, "id") ?? "", queryParam(query, "pane")),
-  [`GET ${API}/guide`]: (_body, query) => guideRoute(queryParam(query, "id") ?? "", queryParam(query, "ticket"), queryParam(query, "ledger"), queryParam(query, "target"), queryParam(query, "v")),
+  [`GET ${API}/guide`]: (_body, query) => {
+    // `mock=<pane>`: the set around a pane (the Your input tab).
+    const mock = queryParam(query, "mock");
+    if (mock !== undefined && mock !== "") {
+      const pane = Number(mock);
+      if (!Number.isInteger(pane) || pane < 0) throw new Error("mock must be a pane index");
+      return { ...setPicture(requireRun(queryParam(query, "id") ?? ""), pane), mime: "image/png" };
+    }
+    return guideRoute(queryParam(query, "id") ?? "", queryParam(query, "ticket"), queryParam(query, "ledger"), queryParam(query, "target"), queryParam(query, "v"));
+  },
+  // Story decisions and the owner's word on them (story.ts): the list, or what
+  // is around one pane (`pane=`); keeping or overruling one; a note of the owner's own.
+  [`GET ${API}/input`]: (_body, query) => inputRoute(queryParam(query, "id") ?? "", queryParam(query, "item"), queryParam(query, "pane")),
+  [`POST ${API}/input/answer`]: (body, _q, payload) => answerRoute(body ?? {}, userOf(payload)),
+  [`POST ${API}/input/add`]: (body, _q, payload) => addRoute(body ?? {}, userOf(payload)),
   // The owner's chat about the run (ask.ts): opens it, or asks in it.
   [`POST ${API}/ask`]: (body, _q, payload) => askRoute(body ?? {}, userOf(payload)),
   // The owner makes a version of a pane its drawing (userActions.ts).
@@ -177,6 +193,8 @@ const OWNER_ONLY = new Set([
   `GET ${API}/sessions`,
   `POST ${API}/ask`,
   `POST ${API}/version/use`,
+  `POST ${API}/input/answer`,
+  `POST ${API}/input/add`,
   `POST ${API}/migrate`,
   `GET ${API}/migrate-report`,
   `POST ${API}/restore-origin`,

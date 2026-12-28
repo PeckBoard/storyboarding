@@ -21,6 +21,7 @@ import { LOCK_MS, beginLockScope, endLockScope, isBusyError, runLocked, takeNeed
 import { ARBITER_TOOLS } from "./arbiter";
 import { ASK_TOOLS } from "./ask";
 import { TARGET_TOOLS } from "./target";
+import { STORY_TOOLS } from "./story";
 import { recordToolCall } from "./sessionsView";
 import { beginStorageScope, endStorageScope, payDigestDebt } from "./records";
 import { getRun, getSessionIndex, isStorageError, listRuns } from "./store";
@@ -108,6 +109,7 @@ export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
   ...ARBITER_TOOLS,
   ...ASK_TOOLS,
   ...TARGET_TOOLS,
+  ...STORY_TOOLS,
 };
 
 export function dispatch(hook: string, payload: any): string {

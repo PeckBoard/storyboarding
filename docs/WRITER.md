@@ -1771,3 +1771,26 @@ must show. The run needs a set plan, and gets a `scale` reviewer from then on.
   any version, the points, who agrees, who is waited for), `GET history`
   carries `target`, and `GET guide?target=<pane>&v=<n>` the picture. The activity
   log names every new version with its reason.
+
+## Story Decisions
+
+**1.17.0** (`src/story.ts`). A run never waits for its owner. Where the
+manuscript, the shot plan and the set plan do not answer something a drawing
+needs, or contradict each other, a session of the run decides it on the most
+plausible reading and records it: `sbr_story_decision({ question, answer, why,
+panes, options? })`. It is kept in `guide/<run>:story`.
+
+- **It holds for everybody.** A reviewer's brief (`story_decisions`), a fix
+  ticket's pane facts, an arbiter case and a target picture list the decisions
+  of their panes; a decided question is not a finding. The same question on one
+  of its panes is not recorded twice: the first answer stands, the arbiter may
+  replace a reviewer's, and nobody replaces the owner's.
+- **Your input** (`page/input.js`, `GET input`): every decision made without
+  the owner, each with the pane as drawn, the three panes before and the one
+  after, the set around it (`GET guide?mock=<pane>`), and the scene, shot and
+  dialogue of its row. `POST input/answer` keeps it or puts the owner's answer
+  in its place: then it is FINAL, and each of its panes gets a finding of the
+  owner's (MAJOR, no triage) that the next fix round works on. `POST input/add`
+  is a note of the owner's own on any pane, filed the same way.
+- Nothing here pauses or wakes the run.
+

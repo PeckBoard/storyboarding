@@ -21,6 +21,7 @@ import { orchestrateCreateSession, orchestrateSend } from "./host";
 import type { Pose } from "./mannequin";
 import { AUTONOMOUS_LINE } from "./prompt";
 import { ledgerLite } from "./records";
+import { storyLines } from "./story";
 import { type Side, roundPanes } from "./rounds";
 import { callerOf } from "./sessionTools";
 import type { MockObject } from "./setMock";
@@ -538,6 +539,7 @@ function answer(run: Run, t: Target, v: TargetVersion, next: string): Record<str
     agreed: Object.fromEntries(t.asked.map((r) => [roleName(r), t.agreed[r]?.v ?? null])),
     settled: t.settled,
     findings: open.slice(0, 20).map((e) => ({ ledger_id: e.id, by: roleName(e.role), severity: e.severity, message: e.message.slice(0, 220) })),
+    ...(storyLines(run, [t.pane]).length ? { story_decisions: storyLines(run, [t.pane]) } : {}),
     ...(pic.problems.length ? { problems: pic.problems } : {}),
     left_to_right: pic.objects,
     note:

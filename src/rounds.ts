@@ -27,6 +27,7 @@ import { insideShare } from "./image";
 import { lookLine } from "./looks";
 import { arbiterApply } from "./room";
 import { pointLines, settledTarget } from "./target";
+import { storyLines } from "./story";
 import { AUTONOMOUS_LINE, onModelLine, paneRowLines } from "./prompt";
 import { findingsById, findingsLite, getLedgerEntry, ledgerLite, shortHash } from "./records";
 import { ARBITER } from "./report";
@@ -520,7 +521,8 @@ export function paneFacts(run: Run, label: string): string[] {
   const row = placedPlan(run, plan)[i];
   const onModel = onModelLine(run, row.cast, firstDrawnByCast(plan, getDrawing(run.id), label));
   const look = lookLine(run, i, row.cast);
-  return ["", "The shot row:", ...paneRowLines(row), ...(onModel ? [onModel] : []), ...(look ? [look] : []), ...(run.references.length ? [`- References: ${run.references.join(", ")}`] : [])];
+  const at = getPanes(run.id, run.sb_rev).findIndex((p) => p.label === label);
+  return ["", "The shot row:", ...paneRowLines(row), ...(onModel ? [onModel] : []), ...(look ? [look] : []), ...(run.references.length ? [`- References: ${run.references.join(", ")}`] : []), ...(at >= 0 ? storyLines(run, [at]) : [])];
 }
 /// RESTAGE findings change their pane's row in the shot plan too, in the
 /// reviewer's own words, as a redraw does (writeTools.ts `redrawLedger`).

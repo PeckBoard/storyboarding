@@ -5,6 +5,7 @@
 // and no store access, so each string is testable on its own.
 
 import { exampleBrief } from "./examples";
+import { STORY_LINES } from "./story";
 import { MAX_UNMOTIVATED_TIGHT_RUN, MAX_UNMOTIVATED_TIGHT_SHARE } from "./framing";
 import { describeSchema } from "./schemas";
 import {
@@ -959,6 +960,7 @@ export function reviewerInstructions(
   out.push(
     ...(role === "cold_read" ? [] : threadLines(auto)),
     ...(role === "cold_read" ? [] : roomLines(auto)),
+    ...(role === "cold_read" || !auto ? [] : STORY_LINES),
     "- Do not change the storyboard, the manuscript or the environment. Do not start or cancel runs.",
     "- Ending a turn without calling any sbr_* tool counts as no progress: after two such turns your",
     auto ? "  part of this review goes to a fresh session." : "  part of this review is failed.",

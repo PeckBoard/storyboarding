@@ -11,6 +11,7 @@
 // All user and agent strings are rendered with textContent.
 
 import { HISTORY_CSS } from "./history.js";
+import { INPUT_CSS } from "./input.js";
 import { CSS } from "./style.js";
 import { LOOKS_CSS } from "./looks.js";
 import { THREADS_CSS } from "./threads.js";
@@ -127,7 +128,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS + RESTORE_CSS + HISTORY_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS + RESTORE_CSS + HISTORY_CSS + INPUT_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");
@@ -322,9 +323,22 @@ function runActions() {
     // file path and the JSON (the plugin keeps it; it cannot write files).
     // The Pane history tab (history.js) and the owner's chat about the run.
     onHistory: (pane) => api("GET", P + "/history?id=" + encodeURIComponent(id) + "&pane=" + pane),
-    onGuide: (q) => api("GET", P + "/guide?id=" + encodeURIComponent(id) + (q.target !== undefined ? "&target=" + encodeURIComponent(q.target) + (q.v ? "&v=" + encodeURIComponent(q.v) : "") : q.ticket ? "&ticket=" + encodeURIComponent(q.ticket) : "&ledger=" + encodeURIComponent(q.ledger))),
+    onGuide: (q) => api("GET", P + "/guide?id=" + encodeURIComponent(id) + (q.mock !== undefined ? "&mock=" + encodeURIComponent(q.mock) : q.target !== undefined ? "&target=" + encodeURIComponent(q.target) + (q.v ? "&v=" + encodeURIComponent(q.v) : "") : q.ticket ? "&ticket=" + encodeURIComponent(q.ticket) : "&ledger=" + encodeURIComponent(q.ledger))),
     onUseVersion: async (pane, v) => {
       const res = await api("POST", P + "/version/use", { id, pane, version: v.n, sha: v.sha }, MIGRATE_TIMEOUT_MS);
+      throttle.trigger();
+      return res;
+    },
+    // The Your input tab (input.js): story decisions and the owner's word on them.
+    onInput: () => api("GET", P + "/input?id=" + encodeURIComponent(id)),
+    onInputContext: (pane) => api("GET", P + "/input?id=" + encodeURIComponent(id) + "&pane=" + pane),
+    onInputAnswer: async (body) => {
+      const res = await api("POST", P + "/input/answer", { id, ...body }, MIGRATE_TIMEOUT_MS);
+      throttle.trigger();
+      return res;
+    },
+    onInputAdd: async (body) => {
+      const res = await api("POST", P + "/input/add", { id, ...body }, MIGRATE_TIMEOUT_MS);
       throttle.trigger();
       return res;
     },

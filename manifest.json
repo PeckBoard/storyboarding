@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -3224,6 +3224,74 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "sbr_story_decision",
+      "description": "Record a STORY DECISION: something a drawing needs that the manuscript, the shot plan and the set plan do not answer, or answer two ways. The run does not wait for anybody: decide it on the most plausible reading, say why, and name the panes. It then holds for every session of the run, and is shown with those panes so it can be overruled later. A question that is decided already answers what holds instead.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "question": {
+            "type": "string",
+            "description": "What was open, as one question (max 300 characters)."
+          },
+          "answer": {
+            "type": "string",
+            "description": "What holds from now on (max 400 characters)."
+          },
+          "why": {
+            "type": "string",
+            "description": "What in the story or the panes makes this the most plausible answer (max 400 characters)."
+          },
+          "panes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 1,
+            "maxItems": 12,
+            "description": "The pane indexes it is about."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "description": "The other answers it could have had."
+          },
+          "about": {
+            "type": "string",
+            "enum": [
+              "dialogue",
+              "anatomy",
+              "character",
+              "environment",
+              "shot_grammar",
+              "coverage",
+              "cold_read",
+              "timing_sound",
+              "geospatial",
+              "framing",
+              "inventory",
+              "scale"
+            ],
+            "description": "Whose subject it is (default: your own role, else environment)."
+          }
+        },
+        "required": [
+          "question",
+          "answer",
+          "why",
+          "panes"
+        ],
+        "additionalProperties": false
+      }
     }
   ],
   "routes": {
@@ -3269,6 +3337,18 @@
       {
         "method": "GET",
         "path": "/api/plugin-ui/storyboarding/guide"
+      },
+      {
+        "method": "GET",
+        "path": "/api/plugin-ui/storyboarding/input"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/input/answer"
+      },
+      {
+        "method": "POST",
+        "path": "/api/plugin-ui/storyboarding/input/add"
       },
       {
         "method": "POST",
