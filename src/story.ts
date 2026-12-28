@@ -110,8 +110,10 @@ export function toolStoryDecision(args: any, context: any): unknown {
     return { id: same.id, recorded: false, holds: holds(same), next: "This was decided for good already: work by what `holds` says." };
   }
   if (same) {
-    // The arbiter's word replaces a reviewer's; otherwise the first one stands.
-    if (entry.role !== "arbiter" || same.by === "arbiter") return { id: same.id, recorded: false, holds: holds(same), next: "This question is decided already: work by what `holds` says." };
+    // The arbiter's word replaces anybody's in the run, its own earlier one too
+    // (1.19.5: a decision that turns out to have no route, such as an extra pane,
+    // must be replaceable); otherwise the first one stands.
+    if (entry.role !== "arbiter") return { id: same.id, recorded: false, holds: holds(same), next: "This question is decided already: work by what `holds` says." };
     Object.assign(same, { answer, why, options, panes: [...new Set([...same.panes, ...panes])].sort((x, y) => x - y).slice(0, STORY_LIMITS.panes), by: "arbiter", by_session: sid, at: nowIso(), owner: null });
     save(run.id, doc);
     appendActivity(run.id, clip(`Story decision ${same.id} changed by the arbiter: ${question} → ${answer}`, LIMITS.activityLine), "info");

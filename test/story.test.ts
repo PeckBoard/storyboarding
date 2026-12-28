@@ -23,6 +23,8 @@ describe("a story decision", () => {
     expect(brief.story_decisions).toEqual([expect.stringContaining("STORY DECISIONS that hold here"), "- SD-1 (panes 3, 4): Which way does the command chair face? → Toward the console."]);
     expect(brief.instructions).toContain("sbr_story_decision({ question, answer, why, panes, options? })");
     expect(storyLines(run(s.runId), [0])).toEqual([]);
+    // Only the arbiter replaces a decision of the run, its own earlier one too.
+    expect(err("sbr_story_decision", { run_id: s.runId, ...CHAIR }, { sessionId: "nobody" })).toContain("only a session that works");
     expect(ok("sbr_brief", { review_id: s.reviewId, role: "anatomy" }, { sessionId: "r-a" }).story_decisions).toHaveLength(2);
   });
 });
