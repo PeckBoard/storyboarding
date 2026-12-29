@@ -14,7 +14,7 @@ import { exampleOp, type Example } from "./examples";
 import { type FindingInput, activeReview, recordFinding } from "./flow";
 import { noteTriaged } from "./fixdesk";
 import { GUIDE, paneCamera, setMockOf } from "./guides";
-import { commitWrites, getLedgerEntry, ledgerEntryPut } from "./records";
+import { commitWrites, getLedgerEntry, ledgerEntryPut, ledgerLite } from "./records";
 import { sameSaid } from "./room";
 import { callerOf } from "./sessionTools";
 import { appendActivity, clearSessionIdle, clip, getDoc, getEnv, getPanes, getReview, getShotPlan, nowIso, putDoc, requireRun } from "./store";
@@ -117,7 +117,9 @@ export function toolStoryDecision(args: any, context: any): unknown {
     // The arbiter's word replaces anybody's in the run, its own earlier one too
     // (1.19.5: a decision that turns out to have no route, such as an extra pane,
     // must be replaceable); otherwise the first one stands.
-    if (entry.role !== "arbiter") return { id: same.id, recorded: false, holds: holds(same), next: "This question is decided already: work by what `holds` says." };
+    // Anybody may still ask for the drawings it changes: a decision recorded
+    // without redraw left its pane without a ticket (1.20.2).
+    if (entry.role !== "arbiter") return { id: same.id, recorded: false, holds: holds(same), ...fileRedraws(run.id, same, redraw.filter((p) => same.panes.includes(p))), next: "This question is decided already: work by what `holds` says." };
     Object.assign(same, { answer, why, options, panes: [...new Set([...same.panes, ...panes])].sort((x, y) => x - y).slice(0, STORY_LIMITS.panes), by: "arbiter", by_session: sid, at: nowIso(), owner: null });
     save(run.id, doc);
     appendActivity(run.id, clip(`Story decision ${same.id} changed by the arbiter: ${question} → ${answer}`, LIMITS.activityLine), "info");
@@ -137,10 +139,13 @@ export function toolStoryDecision(args: any, context: any): unknown {
 function fileRedraws(runId: string, d: StoryDecision, panes: number[]): Record<string, unknown> {
   const findings: string[] = [];
   for (const pane of panes) {
+    // Asked for once: the same decision on the same pane is not filed again.
+    const text = clip(`Story decision ${d.id}: ${d.answer}`, LIMITS.message);
+    if (ledgerLite(runId).some((e) => e.pane === pane && e.message === text)) continue;
     const run = requireRun(runId);
     const review = filingReview(run);
     if (!review) break;
-    const input: FindingInput = { role: d.about, pane, severity: "MAJOR", message: clip(`Story decision ${d.id}: ${d.answer}`, LIMITS.message), evidence: clip(`${d.question} ${d.why}`, LIMITS.evidence), fix: clip(d.answer, LIMITS.fix), box: null, decision: true };
+    const input: FindingInput = { role: d.about, pane, severity: "MAJOR", message: text, evidence: clip(`${d.question} ${d.why}`, LIMITS.evidence), fix: clip(d.answer, LIMITS.fix), box: null, decision: true };
     const ex: Example = { kind: "words", pane, note: "what was decided", sha: getPanes(run.id, run.sb_rev)[pane]?.image ?? null, env_rev: Number(run.env_rev) || 0, words: clip(d.answer, LIMITS.fix), by_session: "", at: nowIso() };
     const f = recordFinding(run, review, input, (x) => [exampleOp(run.id, x.ledger_id, ex)]);
     noteTriaged(requireRun(run.id), f.ledger_id);

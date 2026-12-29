@@ -48,6 +48,18 @@ describe("a pane a story decision names", () => {
   });
 });
 
+describe("a decision recorded without a redraw", () => {
+  it("can still be given one by any session of the run, once", () => {
+    const s = seedAuto({ roles: ["coverage"] });
+    ok("sbr_story_decision", CHAIR, ORC);
+    const again = ok("sbr_story_decision", { ...CHAIR, redraw: [4] }, ORC);
+    expect(again).toMatchObject({ id: "SD-1", recorded: false, findings: [expect.stringMatching(/^SB-F/)] });
+    expect(ledgerLite(s.runId)).toMatchObject([{ pane: 4, status: "open", message: "Story decision SD-1: Toward the console." }]);
+    expect(ok("sbr_story_decision", { ...CHAIR, redraw: [4] }, ORC).findings).toBeUndefined();
+    expect(ledgerLite(s.runId)).toHaveLength(1);
+  });
+});
+
 describe("the owner's input", () => {
   it("lists what was decided without them, with the pane and what is around it", () => {
     const s = seedAuto({ roles: ["anatomy", "environment"] });
