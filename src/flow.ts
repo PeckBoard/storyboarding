@@ -399,6 +399,7 @@ export function recordFinding(
       existing.severity = input.severity;
       existing.message = clip(input.message, LIMITS.message);
       existing.last_review = review.id;
+      existing.found_review = review.id;
       existing.updated_at = ts;
     }
     if (!existing.uid) existing.uid = resolveUid(run.id, existing.id) ?? undefined;
@@ -417,6 +418,7 @@ export function recordFinding(
       fingerprint: fp,
       first_review: review.id,
       last_review: review.id,
+      found_review: review.id,
       regressions: 0,
       waiver: null,
       note: "",
@@ -562,8 +564,17 @@ export function recordComputedFindings(run: Run, review: Review): Finding[] {
       .filter((id): id is string => !!id),
   );
   const written: Finding[] = [];
+  // A computed fact somebody LOOKED at and found to be no problem says the same
+  // thing again in every review (1.21.0): word for word the same (it names the
+  // distance, the lens and the shot size), it is not opened again.
+  const settled = new Set(
+    ledgerLite(run.id)
+      .filter((e) => e.provenance === "computed" && e.status === "resolved-by-evidence")
+      .map((e) => `${e.role}:${e.pane}:${e.message}`),
+  );
   for (const input of computedFindings(out, Object.keys(review.roles))) {
     if (have.has(input.computed_id)) continue;
+    if (settled.has(`${input.role}:${input.pane}:${clip(input.message, LIMITS.message)}`)) continue;
     have.add(input.computed_id);
     try {
       written.push(recordFinding(run, review, input));

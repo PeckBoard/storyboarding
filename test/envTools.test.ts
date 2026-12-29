@@ -11,6 +11,8 @@ import { err, ok, ORC, run, setPanes, seedRun, type Seeded } from "./seed";
 import { emptyEnv, type EnvItem, type Finding } from "../src/types";
 import { getEnv, getFindings, getLedger, getReview, getSessionIndex, putEnv, putRun, putSessionIndex } from "../src/store";
 import { dispatch } from "../src/lib";
+import { recordComputedFindings } from "../src/flow";
+import { saveLedgerEntry } from "../src/records";
 import { API } from "../src/http";
 
 /// The environment builder's session, and a timestamp for a planted model.
@@ -431,6 +433,17 @@ describe("the computed findings", () => {
     expect(review.roles.geospatial.findings).toBe(3);
     expect(review.roles.geospatial.panes["7"]).toBe("pending");
     expect(review.roles.framing.findings).toBe(0);
+  });
+
+  it("are not opened again once somebody found one to be no problem and the plan says the same", () => {
+    const seeded = seedPanes(["geospatial", "framing"]);
+    buildMock(seeded);
+    const review = getReview(seeded.runId, ok("sbr_phase", { phase: "review" }).review.id)!;
+    const e = Object.values(getLedger(seeded.runId).entries).find((x) => x.pane === 6)!;
+    saveLedgerEntry(seeded.runId, { ...e, status: "resolved-by-evidence" });
+    const again = recordComputedFindings(run(seeded.runId), { ...review, id: "rvsecond" });
+    expect(again.map((f) => f.pane).sort()).toEqual([1, 7]);
+    expect(getLedger(seeded.runId).entries[e.id].status).toBe("resolved-by-evidence");
   });
 
   it("leaves every pane pending, so a role cannot finish without checking", () => {

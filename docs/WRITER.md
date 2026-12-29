@@ -1823,3 +1823,19 @@ percent off, while the old drawing with twenty findings stayed.
 - The second try of a round keeps the agreed `target` (it was dropped before).
 - `sbr_story_decision({ ..., redraw: [pane] })` files a finding on each pane whose
   drawing has to change, so that it gets a ticket.
+
+## Environment and Geospatial Findings Are Never Excused Either
+
+**1.21.0** (`src/room.ts` `excuseRefused`). The rule of 1.19.0 holds for the
+reviewers' environment and geospatial findings too, with one more way to settle
+them: the set plan of their pane was corrected. A computed finding falls under it
+once its reviewer confirmed it. In a conflict such a finding stays open when the
+arbiter keeps the other one.
+
+- `fixed` is measured against the review that last FILED the finding
+  (`found_review`), not the one that last looked: a review that saw the new image
+  and did not find it again had moved `last_review` on, so no anatomy or owner
+  finding could be settled that way (1.19.0 to 1.20.2). What the originator or the
+  arbiter called not fixed on a drawing stays so on that drawing.
+- A computed finding set `resolved-by-evidence` is not opened again while the
+  engine says word for word the same.

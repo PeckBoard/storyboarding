@@ -38,7 +38,7 @@ import { decideSide, decideWords, planCases, wordCases } from "./rounds";
 import { decideTarget, targetCase, targetCases, targetEvidence } from "./target";
 import { similarFinder } from "./similar";
 import { STORY_LINES, storyLines } from "./story";
-import { arbiterApply, channelPosts, originatorOf, sameEvidence } from "./room";
+import { arbiterApply, channelPosts, excuseRefused, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
 import { callerOf } from "./sessionTools";
 import {
@@ -305,8 +305,9 @@ export function arbiterPrompt(run: Run): string {
     "    from. must_change may add points of your own to it, one per line;",
     ...STORY_LINES,
     "  A case that turns on such a question: record the decision FIRST, then decide the case by it.",
-    "- An ANATOMY finding is never excused: not \"resolved-by-evidence\", and not \"fixed\" on the drawing it was found on",
-    "  (both are refused). It is \"open\" with must_change until a new image no longer has it.",
+    "- An ANATOMY, ENVIRONMENT or GEOSPATIAL finding is never excused: not \"resolved-by-evidence\", and not \"fixed\" on the",
+    "  drawing it was found on (both are refused). It is \"open\" with must_change until a new image no longer has it. When the",
+    "  SET PLAN is what is wrong for an environment or geospatial one, say so in must_change: correcting the plan settles it too.",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
     `- You cannot waive a finding, change its severity or decide anything that is not the case you were given.`,
     `- Work up to ${ARBITER_LIMITS.batch} such groups in a turn, then end it; you are messaged while more wait.`,
@@ -844,14 +845,20 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     const keep = Array.isArray(a.keep) ? [...new Set((a.keep as unknown[]).map(str))] : [];
     const bad = keep.find((id) => !c.ledger_ids.includes(id));
     if (!keep.length || bad !== undefined) throw new Error(`keep is required: the ledger ids to do, from ${c.ledger_ids.join(", ")}${bad ? ` ('${bad}' is not one)` : ""}`);
+    const stays: string[] = [];
     for (const id of c.ledger_ids) {
+      // What is never excused is not settled by losing a conflict: it stays open.
+      if (!keep.includes(id) && excuseRefused(run, getLedgerEntry(run.id, id)!, "resolved-by-evidence")) {
+        stays.push(id);
+        continue;
+      }
       if (keep.includes(id)) arbiterApply(run, id, "open", sid, reason, `${latestFinding(run, id)?.fix || getLedgerEntry(run.id, id)!.message}`);
       else arbiterApply(run, id, "resolved-by-evidence", sid, `${reason} (it contradicts ${keep.join(", ")}, which is done instead)`, null);
     }
     const round = getRound(run.id, c.round!)!;
     round.tickets.find((t) => t.id === c.ref)!.conflicts[c.index!].decided = { by, keep, note: reason, at: nowIso() };
     putRound(round);
-    return { keep, settled: c.ledger_ids.filter((id) => !keep.includes(id)) };
+    return { keep, settled: c.ledger_ids.filter((id) => !keep.includes(id) && !stays.includes(id)), ...(stays.length ? { still_open: stays } : {}) };
   }
   const t = getRound(run.id, c.round!)!.tickets.find((x) => x.id === c.ref)!;
   const pane = panes.find((p) => p.label === t.label);

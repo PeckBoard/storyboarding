@@ -1,10 +1,12 @@
-// An anatomy finding is never excused (src/room.ts `excuseRefused`, 1.19.0): no
+// An anatomy finding is never excused (src/room.ts `excuseRefused`, 1.19.0), nor
+// an environment or geospatial one (1.21.0): no
 // session, not the plugin and not the arbiter can argue it away or call it
 // fixed on the drawing it was found on. Only a new image settles it.
 
 import { describe, expect, it } from "vitest";
 import { getLedgerEntry, ledgerLite } from "../src/records";
 import { excuseRefused } from "../src/room";
+import { getPanes, getReview, putPanes, putReview, putRun } from "../src/store";
 import { BOX, ended, err, ok, post, reviewAs, run, seedAuto } from "./autoSeed";
 
 describe("an anatomy finding", () => {
@@ -40,5 +42,44 @@ describe("an anatomy finding", () => {
     expect(mine).toMatchObject({ role: "environment", provenance: "owner" });
     expect(excuseRefused(run(s.runId), mine, "resolved-by-evidence")).toContain("the owner's own finding");
     expect(excuseRefused(run(s.runId), mine, "fixed")).toContain("very drawing it was found on");
+  });
+
+  it("is settled by the new image a later review no longer found it on, unless somebody said it is still there", () => {
+    const s = seedAuto({ fixModel: null, roles: ["anatomy", "character"] });
+    reviewAs(s.reviewId, "anatomy", { sessionId: "r-a" }, { 1: [{ message: "Six fingers on the left hand", box: BOX }] });
+    reviewAs(s.reviewId, "character", { sessionId: "r-c" });
+    const e = getLedgerEntry(s.runId, ledgerLite(s.runId)[0].id)!;
+    // A new image of pane 1, and a review of it that did not file the finding again.
+    const r = run(s.runId);
+    const next = getPanes(r.id, r.sb_rev).map((p) => (p.index === 1 ? { ...p, image: "new-hand" } : p));
+    putPanes(r.id, r.sb_rev + 1, next);
+    putRun({ ...r, sb_rev: r.sb_rev + 1, review_ids: [...r.review_ids, "rvlater"] });
+    putReview({ ...getReview(r.id, s.reviewId)!, id: "rvlater", sb_rev: r.sb_rev + 1 });
+    const looked = { ...e, last_review: "rvlater" };
+    expect(excuseRefused(run(s.runId), looked, "fixed")).toBeNull();
+    // An entry from before 1.21.0 has no found_review: it is looked up.
+    expect(excuseRefused(run(s.runId), { ...looked, found_review: undefined }, "fixed")).toBeNull();
+    expect(excuseRefused(run(s.runId), { ...looked, found_review: "rvlater" }, "fixed")).toContain("very drawing it was found on");
+    const refused = { sb_rev: r.sb_rev + 1, env_rev: 0, looks_rev: 0, pane_sha: "new-hand" } as any;
+    expect(excuseRefused(run(s.runId), { ...looked, refused }, "fixed")).toContain("already found NOT to be fixed");
+    expect(excuseRefused(run(s.runId), looked, "resolved-by-evidence")).toContain(e.id);
+  });
+
+  it("holds for environment and geospatial findings too, but not for a computed one no reviewer confirmed", () => {
+    const s = seedAuto({ fixModel: null, roles: ["environment", "geospatial"] });
+    reviewAs(s.reviewId, "environment", { sessionId: "r-e" }, { 1: [{ message: "The hatch is on the wrong wall", box: BOX }] });
+    reviewAs(s.reviewId, "geospatial", { sessionId: "r-g" }, { 2: [{ message: "Mara stands on the wrong side of the console", box: BOX }] });
+    const fr = { sessionId: "fr-1" };
+    ok("sbr_brief", { review_id: s.reviewId, role: "findings_reviewer" }, fr);
+    for (const role of ["environment", "geospatial"]) {
+      const e = getLedgerEntry(s.runId, ledgerLite(s.runId).find((x) => x.role === role)!.id)!;
+      expect(err("sbr_ledger_update", { ledger_id: e.id, status: "resolved-by-evidence", note: "Reads well enough." }, fr)).toContain("the set plan of the pane is corrected");
+      expect(err("sbr_ledger_update", { ledger_id: e.id, status: "fixed", note: "Reads well enough." }, fr)).toContain("very drawing it was found on");
+      expect(getLedgerEntry(s.runId, e.id)).toMatchObject({ status: "open", pending_resolution: null });
+      const computed = { ...e, provenance: "computed" as const };
+      expect(excuseRefused(run(s.runId), computed, "resolved-by-evidence")).toBeNull();
+      const at = { session_id: "r", role, review_id: s.reviewId, at: "" };
+      expect(excuseRefused(run(s.runId), { ...computed, confirmed_by: at }, "resolved-by-evidence")).toContain(e.id);
+    }
   });
 });

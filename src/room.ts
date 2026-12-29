@@ -38,7 +38,7 @@
 import { storeGetFresh, storeList } from "./host";
 import { tick, writeLedgerStatus } from "./flow";
 import { triagePending } from "./autopilot";
-import { type Op, batchDigests, commitOrdered, getLedgerEntry, ledgerLite, resolveUid, saveLedgerEntry } from "./records";
+import { type Op, batchDigests, commitOrdered, findingsLite, getLedgerEntry, ledgerLite, resolveUid, saveLedgerEntry } from "./records";
 import { callerOf } from "./sessionTools";
 import {
   SESSION_INDEX,
@@ -46,10 +46,12 @@ import {
   clearSessionIdle,
   clip,
   getDoc,
+  getEnv,
   getPanes,
   getReview,
   getRun,
   getSessionIndex,
+  listReviews,
   nowIso,
   putDoc,
   putRun,
@@ -62,6 +64,7 @@ import {
   type LedgerStatus,
   type Originator,
   type PendingResolution,
+  type Review,
   type RoomPostKind,
   type Run,
   LIMITS,
@@ -456,18 +459,48 @@ function saveEntry(runId: string, id: string, mutate: (e: LedgerEntry) => void):
 /// settled by an image of the pane that no longer has it, and by nothing else.
 /// Why `status` is refused for this entry, or null. The owner's own decision on
 /// the page is not a session's and stays theirs.
+/// The same holds for ENVIRONMENT and GEOSPATIAL findings (1.21.0), with one more
+/// way to settle them: the set plan of their pane was corrected. What the
+/// geometry engine computed is a reviewer's finding only once its reviewer
+/// confirmed it on the drawing.
+const NEVER_EXCUSED: Record<string, string> = { anatomy: "an anatomy finding", environment: "an environment finding", geospatial: "a geospatial finding" };
+
+/// What the set plan says of one pane: its camera, who stands where, the set.
+function planOf(run: Run, envRev: number, pane: number): string {
+  const env = envRev > 0 ? getEnv(run.id, envRev) : null;
+  return env ? JSON.stringify([env.cameras[String(pane)] ?? null, env.positions[String(pane)] ?? null, env.rooms, env.walls, env.doors, env.items]) : "";
+}
+
+/// The review that last FILED a finding. A later one that looked at a new image
+/// and no longer found it moved `last_review` on: measured against that one, no
+/// finding could ever be settled by the image that fixed it (1.19.0 to 1.20.2).
+function filedIn(run: Run, entry: LedgerEntry): Review | null {
+  if (entry.found_review) return getReview(run.id, entry.found_review);
+  if (entry.last_review === entry.first_review) return getReview(run.id, entry.first_review);
+  for (const r of [...listReviews(run)].reverse()) if (findingsLite(run.id, r.id).some((f) => f.ledger_id === entry.id)) return r;
+  return getReview(run.id, entry.first_review);
+}
+
 export function excuseRefused(run: Run, entry: LedgerEntry, status: string): string | null {
   // What the owner reported themselves (1.19.1) is no session's to excuse either.
   const owners = entry.provenance === "owner";
-  if (entry.role !== "anatomy" && !owners) return null;
-  const what = owners ? "the owner's own finding" : "an anatomy finding";
+  const unconfirmed = entry.provenance === "computed" && !entry.confirmed_by;
+  if (!owners && (!NEVER_EXCUSED[entry.role] || unconfirmed)) return null;
+  const what = owners ? "the owner's own finding" : NEVER_EXCUSED[entry.role];
+  const bySet = !owners && entry.role !== "anatomy";
   if (status === "resolved-by-evidence") {
-    return `${entry.id} is ${what}: it cannot be excused, argued away or called no problem. It stays open until a new image of the pane no longer has it`;
+    return `${entry.id} is ${what}: it cannot be excused, argued away or called no problem. It stays open until a new image of the pane no longer has it${bySet ? ", or the set plan of the pane is corrected" : ""}`;
   }
   if (status !== "fixed") return null;
-  const seen = getReview(run.id, entry.last_review);
+  const seen = filedIn(run, entry);
   const then = seen && seen.sb_rev > 0 ? (getPanes(run.id, seen.sb_rev)[entry.pane]?.image ?? null) : null;
   const now = getPanes(run.id, run.sb_rev)[entry.pane]?.image ?? null;
+  const plan = bySet ? planOf(run, Number(run.env_rev) || 0, entry.pane) : "";
+  const samePlan = (rev: number | null | undefined): boolean => !bySet || planOf(run, Number(rev) || 0, entry.pane) === plan;
+  // Its originator or the arbiter already said of this very drawing that it is not fixed.
+  const no = entry.refused;
+  if (now && no?.pane_sha === now && samePlan(no.env_rev)) return `${entry.id} is ${what}, and it was already found NOT to be fixed on the very drawing pane ${entry.pane} has now: it is fixed by a new image, never by a second look`;
+  if (seen && !samePlan(seen.env_rev)) return null;
   return then && now && then === now ? `${entry.id} is ${what}, and pane ${entry.pane} still has the very drawing it was found on: it is fixed by a new image, never by a second look` : null;
 }
 

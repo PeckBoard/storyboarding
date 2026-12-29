@@ -668,6 +668,8 @@ export function findingsReviewerInstructions(run: Run, review: Review, write: bo
     "  may disagree with a counterargument on the finding's room channel, and you answer there. The fix",
     "  desk waits until every open entry of this review is set, then paints fixes for the ones still",
     "  open with no pending resolution.",
+    "- An anatomy, environment or geospatial finding is NEVER excused: resolved-by-evidence is refused, and fixed too",
+    "  while the pane still has the drawing it was found on. Set it open, with what has to change in the note.",
     `- Add the cold-read comparison rows with sbr_report({ review_id: "${review.id}", role: "cold_read",`,
     "  data: { comparison: [...] } }).",
     ...(write

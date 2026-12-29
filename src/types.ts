@@ -872,6 +872,10 @@ export interface LedgerEntry {
   fingerprint: string;
   first_review: string;
   last_review: string;
+  /// The review that last FILED it (1.21.0). `last_review` also moves on when a
+  /// review looked and did not find it. Absent on older entries: excuseRefused
+  /// (room.ts) looks it up in the findings.
+  found_review?: string | null;
   /// Times the entry went from fixed back to found. Two pauses the run
   /// (PLAN.md, Round cap).
   regressions: number;

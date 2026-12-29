@@ -38,13 +38,13 @@ function paint(s: Auto, reviewId: string, conflict?: (t: any) => string[] | null
 
 describe("an autonomous run from start to finish", () => {
   it("settles a dispute, a silent and a gone originator, a tied thread, conflicting asks and a fix image, replaces a silent reviewer, reaches its round cap and closes with a report", () => {
-    // Environment, not anatomy: an anatomy finding is never argued away or
-    // called fixed on its own drawing, and this run does both.
-    const s = seedAuto({ roles: ["dialogue", "environment", "character"], roundCap: 1 });
+    // Shot grammar, not anatomy, environment or geospatial: those findings are
+    // never argued away or called fixed on their own drawing, and this run does both.
+    const s = seedAuto({ roles: ["dialogue", "shot_grammar", "character"], roundCap: 1 });
     const statuses = new Set<string>();
     const saw = () => statuses.add(run(s.runId).status);
     const DIA = { sessionId: "rev-dialogue" };
-    const ENV = { sessionId: "rev-environment" };
+    const SG = { sessionId: "rev-shot_grammar" };
     const CHA = { sessionId: "rev-character" };
 
     // The dialogue reviewer looks at one pane and goes silent: replaced.
@@ -60,7 +60,7 @@ describe("an autonomous run from start to finish", () => {
     expect(err("sbr_pane_done", { pane: 1, result: "clear" }, DIA)).toContain("a fresh session took over");
     const DIA2 = { sessionId: dia.session_id! };
 
-    reviewAs(s.reviewId, "environment", ENV, {
+    reviewAs(s.reviewId, "shot_grammar", SG, {
       1: [{ message: "Thumb on the wrong side", box: BOX }],
       4: [{ message: "Glove must be blue", box: BOX, severity: "BLOCKER" }],
       6: [{ message: "Tied framing question" }],
@@ -73,15 +73,15 @@ describe("an autonomous run from start to finish", () => {
     expect(getReview(s.runId, s.reviewId)!.status).toBe("done");
     saw();
 
-    // The environment and character reviewers debate pane 6; character goes
+    // The shot-grammar and character reviewers debate pane 6; character goes
     // silent, the findings reviewer cannot rule: the arbiter's.
     const thumb = byMsg(s, "Thumb").id;
     const scar = byMsg(s, "Scar").id;
     const line = byMsg(s, "Line 3").id;
     const tied = byMsg(s, "Tied").id;
     ok("sbr_brief", { review_id: s.reviewId, role: "findings_reviewer" }, FR);
-    const t = ok("sbr_thread_open", { ledger_ids: [tied], topic: "art", question: "Wider or closer?", invite: ["character"] }, ENV);
-    ok("sbr_thread_post", { thread_id: t.thread_id, stance: "propose", text: "Pull back.", evidence: "pane 6", proposal: { kind: "art", ledger_ids: [tied], text: "Show both characters full height." } }, ENV);
+    const t = ok("sbr_thread_open", { ledger_ids: [tied], topic: "art", question: "Wider or closer?", invite: ["character"] }, SG);
+    ok("sbr_thread_post", { thread_id: t.thread_id, stance: "propose", text: "Pull back.", evidence: "pane 6", proposal: { kind: "art", ledger_ids: [tied], text: "Show both characters full height." } }, SG);
     ended(CHA);
     ended(CHA);
     ok("sbr_thread_rule", { thread_id: t.thread_id, proposal_id: null, reason: "The drawing supports both." }, FR);
@@ -95,10 +95,10 @@ describe("an autonomous run from start to finish", () => {
     // The originators are asked once the triage is done, in one message each;
     // the one that is gone sends its finding to the arbiter then.
     const to = s.host.sent.slice(asked).map((m) => m.session_id);
-    for (const id of ["rev-environment", "rev-character"]) expect(to.filter((x) => x === id)).toHaveLength(1);
+    for (const id of ["rev-shot_grammar", "rev-character"]) expect(to.filter((x) => x === id)).toHaveLength(1);
     expect(getLedger(s.runId).entries[line].status).toBe("needs-decision");
-    ok("sbr_room_post", { channel: thumb, kind: "disagree", proposal: getLedger(s.runId).entries[thumb].pending_resolution!.id, text: "The thumb joint is on the palm side." }, ENV);
-    ended(ENV);
+    ok("sbr_room_post", { channel: thumb, kind: "disagree", proposal: getLedger(s.runId).entries[thumb].pending_resolution!.id, text: "The thumb joint is on the palm side." }, SG);
+    ended(SG);
     ended(FR);
     ended(FR);
     ended(CHA);
@@ -155,10 +155,10 @@ describe("an autonomous run from start to finish", () => {
     expect(run(s.runId)).toMatchObject({ sb_rev: 3, change_ids: [expect.any(String)] });
     expireWindow(s, change.id);
 
-    // The change review: environment still sees a blocker, so the cap is reached.
+    // The change review: shot grammar still sees a blocker, so the cap is reached.
     expect(getReview(s.runId, change.id)!.status).toBe("running");
     const again = { 1: [{ message: "Thumb is now missing a joint", severity: "BLOCKER" }] };
-    for (const role of ["dialogue", "environment", "character"]) reviewAs(change.id, role, { sessionId: `c1-${role}` }, role === "environment" ? again : {});
+    for (const role of ["dialogue", "shot_grammar", "character"]) reviewAs(change.id, role, { sessionId: `c1-${role}` }, role === "shot_grammar" ? again : {});
     let r = run(s.runId);
     expect(r.closing?.reason).toContain("round cap 1");
     expect(r.status).toBe("reviewing");
@@ -175,7 +175,7 @@ describe("an autonomous run from start to finish", () => {
     const last = listReviews(r).find((x) => x.kind === "final")!;
     expect(last).toMatchObject({ status: "running", scope: LABELS.map((_, i) => i) });
     expect(err("sbr_submit_change", { summary: "late", panes: [0] })).toContain("in its last review");
-    for (const role of ["dialogue", "environment", "character"]) reviewAs(last.id, role, { sessionId: `f1-${role}` }, role === "character" ? { 3: [{ message: "Belt buckle flipped" }] } : {});
+    for (const role of ["dialogue", "shot_grammar", "character"]) reviewAs(last.id, role, { sessionId: `f1-${role}` }, role === "character" ? { 3: [{ message: "Belt buckle flipped" }] } : {});
 
     r = run(s.runId);
     saw();
@@ -202,7 +202,7 @@ describe("an autonomous run from start to finish", () => {
     expect(everySaid(s).flatMap(personWords)).toEqual([]);
     // Nothing starts it again.
     timer();
-    for (const id of ["s1", "rev-environment", first]) ended(id);
+    for (const id of ["s1", "rev-shot_grammar", first]) ended(id);
     expect(run(s.runId).status).toBe("closed");
     expect(listReviews(run(s.runId))).toHaveLength(3);
   });
