@@ -162,7 +162,8 @@ export interface FixTicket {
   /// Why the images before that one were rejected, newest first.
   before?: string[];
   /// A rejected image that was nearly right: this ticket edits it.
-  start?: { ticket: string; path: string; sha: string; why: string };
+  /// `current`: the image is the pane's own drawing (`editOfCurrent`).
+  start?: { ticket: string; path: string; sha: string; why: string; current?: true };
   /// The pose of the last try, to start from.
   hint?: PoseGuide;
   /// An accepted drawing of the same room, for how the set looks (rounds.ts).
@@ -596,8 +597,8 @@ function blockAsks(t: FixTicket): string[] {
 }
 
 /// The camera of a pane and who stands where, as one key.
-function viewKey(run: Run, pane: number): string {
-  const env = Number(run.env_rev) > 0 ? getEnv(run.id, Number(run.env_rev)) : null;
+function viewKey(run: Run, pane: number, envRev = Number(run.env_rev) || 0): string {
+  const env = envRev > 0 ? getEnv(run.id, envRev) : null;
   return `v_${shortHash(JSON.stringify([env?.cameras[String(pane)] ?? null, env?.positions[String(pane)] ?? null]))}`;
 }
 
@@ -629,6 +630,29 @@ export function learned(run: Run, rounds: FixRound[], label: string, pane: numbe
   };
 }
 
+/// Asks an edit cannot carry: another pose or another camera is a new picture.
+const NEW_PICTURE = ["anatomy", "framing"];
+
+/// A pane whose drawing was already painted over the set plan and ACCEPTED is
+/// EDITED, not painted again from its blocks (1.22.0). To make a ring and a chair
+/// a little larger S9-01 was painted anew: its handrail came back doubled, its
+/// lamps and its door handle were others, and the better drawing was gone. Not
+/// when the plan of the pane changed since, and not after two failed edits.
+export function editOfCurrent(run: Run, rounds: FixRound[], label: string, pane: number, image: { sha: string; path: string }, asks: FixAsk[]): Pick<FixTicket, "start" | "pose" | "absent"> {
+  if (!asks.length || asks.some((a) => NEW_PICTURE.includes(a.role) || isRestage(a.message))) return {};
+  const tickets = rounds.flatMap((r) => r.tickets.filter((t) => t.label === label).map((t) => ({ t, review: r.review_id })));
+  const base = tickets.find(({ t }) => t.status === "accepted" && !!t.whole && !!t.mock && !!t.pose && t.proposal?.sha === image.sha);
+  if (!base) return {};
+  const now = viewKey(run, pane);
+  // Before 1.22.0 the view was not kept: the review after it froze the same plan.
+  const reviews = listReviews(run);
+  const after = reviews[reviews.findIndex((r) => r.id === base.review) + 1];
+  if ((base.t.decided?.near ?? viewKey(run, pane, Number(after?.env_rev) || Number(run.env_rev) || 0)) !== now) return {};
+  if (tickets.filter(({ t }) => t.orig_sha === image.sha && t.start?.current && t.status === "rejected").length >= START_TRIES) return {};
+  const why = clip(asks.map((a) => `${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`).join(" | "), LIMITS.note);
+  return { start: { ticket: base.t.id, path: image.path, sha: image.sha, why, current: true }, pose: base.t.pose, ...(base.t.absent ? { absent: base.t.absent } : {}) };
+}
+
 /// Why the images before were rejected.
 export function pastLines(t: FixTicket): string[] {
   return [
@@ -643,7 +667,9 @@ function startBrief(run: Run, t: FixTicket, cmd: string, others: string[], out: 
   const past = [t.again, ...(t.before ?? [])].filter((x): x is string => !!x && x !== s.why);
   return [
     `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · start from ${s.path}`,
-    "NEARLY RIGHT ALREADY: the image made before has the right layout. EDIT THAT IMAGE; do not start over.",
+    s.current
+      ? "THE PANE'S OWN DRAWING IS GOOD: it was painted over the set plan and accepted. EDIT THAT IMAGE; do not start over. Its objects, their design and number, and its light stay as they are."
+      : "NEARLY RIGHT ALREADY: the image made before has the right layout. EDIT THAT IMAGE; do not start over.",
     `Change ONLY what was wrong with it: ${s.why}`,
     ...(past.length ? ["Other images of this pane were rejected for this; none of it may come back:", ...past.map((x) => `- ${x}`)] : []),
     "",
@@ -1343,7 +1369,7 @@ export function acceptTicket(runId: string, ticketId: string, by: string, arb?: 
     appendActivity(after.id, `Fix ${ticket.id} accepted by ${by}`, "info");
   }
   ticket.status = "accepted";
-  ticket.decided = { by, at: nowIso(), note: arb?.reason ?? "" };
+  ticket.decided = { by, at: nowIso(), note: arb?.reason ?? "", ...(ticket.whole ? { near: viewKey(after, ticket.pane) } : {}) };
   putRound(round);
   const later = [...(ticket.rest ?? []), ...ticket.asks.filter((k) => keep.includes(k.ledger_id) && ticket.kind !== "limb" && isLimbAsk(k))];
   // Accepting a fix is the OWNER's decision (the page's route) or, in an
@@ -1384,6 +1410,8 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
   const meta = pane?.image && pane.image_path ? getImageMeta(pane.image) : null;
   if (!pane?.image || !pane.image_path || !meta || !(meta.width > 0) || !(meta.height > 0)) return null;
   const limb = open.every(isLimbAsk) && (!again || t.kind === "limb" || !!t.rest?.length);
+  const past = learned(run, listRounds(run.id), t.label, pane.index, pane.image, limb);
+  const edit = !limb && t.whole && t.mock && !past.start ? editOfCurrent(run, listRounds(run.id), t.label, pane.index, { sha: pane.image, path: pane.image_path }, open) : {};
   let id = "";
   for (let k = 2; !id || round.tickets.some((x) => x.id === id); k++) id = `${t.id.replace(/-r\d+$/, "")}-r${k}`;
   round.tickets.push({
@@ -1399,7 +1427,8 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
     rects: open.map((a) => (t.whole && !limb ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
     ...(limb ? { kind: "limb" as const } : { ...(t.whole ? { whole: true } : {}), ...(t.mock ? { mock: true } : {}) }),
     ...(again && t.pose && !limb ? { pose: t.pose, ...(t.absent ? { absent: t.absent } : {}) } : {}),
-    ...learned(run, listRounds(run.id), t.label, pane.index, pane.image, limb),
+    ...past,
+    ...edit,
     ...(again ? { again: clip(again, LIMITS.note) } : {}),
     ...(t.ext ? { ext: t.ext } : {}),
     ...(t.points && !limb ? { points: t.points } : {}),

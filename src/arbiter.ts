@@ -293,6 +293,9 @@ export function arbiterPrompt(run: Run): string {
     "    right and is clearly the better drawing, but something of the set is still off, ACCEPT it: say ok: false on that check and",
     "    name in keep every ask it does not fix. They stay open and the next fix starts from the better drawing. A reject throws",
     "    the image away and keeps the old drawing with all its faults;",
+    "    NOTHING GOOD IS LOST: a size put right is not worth a doubled rail, another chair or missing lamps. Put the pane as it is",
+    "    now beside the image: when something that was right there is gone or has become another thing, say ok: false on `kept` and",
+    "    reject, naming what has to come back;",
     "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
     "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
     "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
@@ -629,7 +632,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
         ...(t.whole && hasGuide(run, t) ? { how_exact: "Within about 8% of the frame, and within about 15% in size, counts as where the expected picture has it. Clearly better than the pane now, figures right, but the set not all right yet: accept, with ok: false on that check and keep naming what is not fixed." } : {}),
         ...(t.anchor ? { set_reference: `The set in it was to look like pane ${t.anchor.pane} (${t.anchor.label}), an accepted drawing of the same room. A pane next to it that still has open findings on the set is no measure: where the two differ, the set plan and this reference decide.` } : {}),
         ...(showsPatch(t) ? { taken_whole: "this image was not patched in: LOOK at the whole pane, and reject it when anything the asks do not name has changed or moved" } : {}),
-        ...(t.start ? { edit_of: `an edit of the nearly right image ${t.start.ticket}, to change only this: ${t.start.why}` } : {}),
+        ...(t.start ? { edit_of: t.start.current ? `an edit of the pane's own drawing, to change only this: ${t.start.why}` : `an edit of the nearly right image ${t.start.ticket}, to change only this: ${t.start.why}` } : {}),
         ...(now?.image !== t.orig_sha ? { stale: "the pane was redrawn since this image was made: reject it" } : {}),
       };
     }
@@ -875,7 +878,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     // The next image is an edit of this one: a wrong layout would stay.
     if (near && guided) {
       const given = a.checks && typeof a.checks === "object" ? (a.checks as Record<string, any>) : {};
-      const off = checksOf(t).filter((q) => q.key !== "figure").find((q) => given[q.key]?.ok !== true || str(given[q.key]?.saw).length < 8);
+      const off = checksOf(t).filter((q) => q.key !== "figure" && q.key !== "kept").find((q) => given[q.key]?.ok !== true || str(given[q.key]?.saw).length < 8);
       if (off) throw new Error(`nearly_right means the layout is right, so checks.${off.key} must be ok: true with what you saw. ${off.ask} If it is not, reject without nearly_right`);
     }
     return rejectTicket(run.id, t.id, by, reason, near);

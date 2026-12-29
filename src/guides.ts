@@ -588,6 +588,7 @@ export function checksOf(t: FixTicket): Check[] {
     { key: "sides", ask: "is every named object of the mock that the drawing shows on the same side of the frame and in the same left-to-right order?" },
     { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock (within about 15%)?" },
     { key: "set", ask: "does the drawing add no large object or opening that the mock does not have?" },
+    { key: "kept", ask: "LOOK at the pane as it is now next to it: is everything that was right there, and that no ask names, still so? Each object the same design and number (chair, rail, posts, lamps, doors, handles, screens, wreck pieces), nothing doubled, lost or turned into another thing, no passage longer or shorter, the light and the style the same." },
     ...(t.target ? [{ key: "target", ask: `is every point of the agreed target picture right in the image (sbr_target({ pane: ${t.pane} }) lists them), each thing about the size it has there against the people (within about 15%)?` }] : []),
   ];
 }

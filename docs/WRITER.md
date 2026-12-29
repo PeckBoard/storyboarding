@@ -1839,3 +1839,15 @@ arbiter keeps the other one.
   arbiter called not fixed on a drawing stays so on that drawing.
 - A computed finding set `resolved-by-evidence` is not opened again while the
   engine says word for word the same.
+
+## A Good Drawing Is Edited, Not Painted Again
+
+**1.22.0** (`src/fixdesk.ts` `editOfCurrent`). A pane whose drawing was painted
+over the set plan and accepted is EDITED when something in it is still off: the
+ticket starts from the drawing itself (`start.current`) and changes only what its
+asks name. It is painted over its blocks again when an ask wants another pose or
+camera (anatomy, framing, RESTAGE), when the plan of the pane changed since, or
+after two rejected edits. The arbiter's check `kept` must be ok to accept a
+whole-pane image: what was right in the pane and no ask names is still there, the
+same design and number. Before, a size put right cost S9-01 its single handrail
+and its lamps, and S9-33 its chair.

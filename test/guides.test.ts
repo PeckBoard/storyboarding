@@ -8,14 +8,14 @@ import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks } from "../src/autopilot";
-import { getRound, learned, listRounds } from "../src/fixdesk";
+import { editOfCurrent, getRound, learned, listRounds, ticketBrief } from "../src/fixdesk";
 import { type PoseGuide, REACH, drawPose, figureIn } from "../src/mannequin";
 import { Canvas, grow, maskXpm } from "../src/raster";
 import { getLedgerEntry, ledgerLite } from "../src/records";
 import { decideWords, wordCases } from "../src/rounds";
 import { postureIn } from "../src/guides";
 import { drawSetMock, mockLabel, restingOf, standingHeight } from "../src/setMock";
-import { getPanes, getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
+import { getEnv, getPanes, getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
 import { type EnvModel, emptyEnv } from "../src/types";
 import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, ok, png, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 
@@ -378,7 +378,7 @@ describe("a round of guided fixes", () => {
     const points = "- One raised rail in front of Alex, past the chair.";
     arbitrate(s, () => ({ decision: "drawing", must_change: points }));
     const brief = () => s.host.sent[s.host.sent.length - 1].text;
-    const checks = (off: string[] = []) => Object.fromEntries(["figure", "rests", "sides", "depth", "set"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
+    const checks = (off: string[] = []) => Object.fromEntries(["figure", "rests", "sides", "depth", "set", "kept"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
     const judge = (extra: { reason: string } & Record<string, unknown>) => {
       const me = arb(s);
       const c = ok("sbr_arbiter_next", {}, me).case;
@@ -463,6 +463,22 @@ describe("a round of guided fixes", () => {
     const past = (sha: string) => learned(run(s.runId), listRounds(s.runId), first.label, 3, sha, false);
     expect(past(first.orig_sha).again).toBe("The chair is still at the left edge.");
     expect(past(now)).toEqual({});
+
+    // That drawing is good: what is still off in it is EDITED, never painted anew from the blocks.
+    const edit3 = (asks: any[]) => editOfCurrent(run(s.runId), listRounds(s.runId), first.label, 3, { sha: now, path: "now.png" }, asks);
+    const scale = { ledger_id: "SB-F900", role: "scale", severity: "MAJOR", message: "The ring is too small.", fix: "A fifth larger.", box: BOX } as any;
+    expect(edit3([scale])).toMatchObject({ start: { current: true, sha: now, path: "now.png", why: "The ring is too small. FIX: A fifth larger." }, pose: { figures: [expect.objectContaining({ name: "Alex" })] } });
+    // Another pose or camera is another picture, and the first drawing had no such base.
+    expect(edit3([scale, { ...scale, role: "anatomy" }])).toEqual({});
+    expect(editOfCurrent(run(s.runId), listRounds(s.runId), first.label, 3, { sha: first.orig_sha, path: "old.png" }, [scale])).toEqual({});
+    const t = { ...listRounds(s.runId).flatMap((r) => r.tickets).find((x) => x.proposal?.sha === now)!, ...edit3([scale]), asks: [scale] };
+    expect(ticketBrief(run(s.runId), t)).toContain("THE PANE'S OWN DRAWING IS GOOD");
+    expect(ticketBrief(run(s.runId), t)).not.toContain("PAINT OVER THE SET PLAN");
+    // Not when the plan of the pane changed since.
+    const env = getEnv(s.runId, run(s.runId).env_rev)!;
+    putEnv({ ...env, env_rev: env.env_rev + 1, cameras: { ...env.cameras, "3": { ...env.cameras["3"], yawDeg: 12 } } } as any);
+    putRun({ ...run(s.runId), env_rev: env.env_rev + 1 });
+    expect(edit3([scale])).toEqual({});
   });
 
   it("takes a pane with nobody in the shot, however dark its set is", () => {

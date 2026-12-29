@@ -227,7 +227,7 @@ describe("the target picture of a pane", () => {
     ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
     ended(sid);
     const c = ok("sbr_arbiter_next", {}, arb(s)).case;
-    expect(c.fix_image.checks.map((q: any) => q.key)).toEqual(["figure", "rests", "sides", "depth", "set", "target"]);
+    expect(c.fix_image.checks.map((q: any) => q.key)).toEqual(["figure", "rests", "sides", "depth", "set", "kept", "target"]);
 
     // The owner sees all of it in the pane's history.
     const h = get("/history", `id=${s.runId}&pane=3`);
@@ -274,7 +274,7 @@ describe("the target picture of a pane", () => {
       for (const x of [{ pane: 3 }, { pane: 3, fix: c.fix_image.ticket }, { pane: 3, guide: c.fix_image.ticket }]) ok("sbr_pane_image", x, me);
       return { me, c, say: { case_id: c.case_id, evidence: c.evidence } };
     };
-    const checks = (off: string[] = []) => Object.fromEntries(["figure", "rests", "sides", "depth", "set", "target"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
+    const checks = (off: string[] = []) => Object.fromEntries(["figure", "rests", "sides", "depth", "set", "kept", "target"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
     hand("one");
     const a = judge();
     expect(a.c.fix_image.how_exact).toContain("8% of the frame");
@@ -287,6 +287,8 @@ describe("the target picture of a pane", () => {
     const yes = { ...b.say, decision: "accept", reason: "The figure is right and the room reads far better than before." };
     // Never with a wrong body, and never without keeping what is off open.
     expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["figure"]), keep: [oven] }, b.me)).toContain("checks.figure is not ok");
+    // Nor when something that was right in the pane got lost.
+    expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["kept"]), keep: [oven] }, b.me)).toContain("checks.kept is not ok");
     expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["depth"]) }, b.me)).toContain("accept it and name in keep every ask it does not fix");
     const old = getPanes(s.runId, run(s.runId).sb_rev)[3].image;
     ok("sbr_arbiter_decide", { ...yes, checks: checks(["depth"]), keep: [oven] }, b.me);

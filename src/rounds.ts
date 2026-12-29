@@ -18,7 +18,7 @@
 //   arbiter/<run>:sides:<review>   { rows: { [pane]: Side }, planned }
 
 import { startClosing, triagePending } from "./autopilot";
-import { type FixAsk, type FixTicket, fixSeveritiesOf, getRound, isRestage, learned, listRounds, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
+import { type FixAsk, type FixTicket, editOfCurrent, fixSeveritiesOf, getRound, isRestage, learned, listRounds, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
 import { submitChange } from "./flow";
 import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
@@ -506,8 +506,9 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     const whole = !!tg || layout || mine.length > AREA_ASKS || others.some((e) => !found.get(e.id)?.box || found.get(e.id)!.computed || isRestage(e.message) || isRestage(found.get(e.id)!.message));
     const rest = whole || !others.length ? [] : asks.filter((a) => limb.has(a.ledger_id));
     const own = asks.filter((a) => !rest.includes(a));
-    const past = learned(run, rounds, pane.label, index, pane.image, !whole && !others.length);
     const mock = whole && (!!tg || others.some((e) => isGeo(e) || SET_ROLES.includes(e.role))) && !!paneCamera(run, index);
+    const tries = learned(run, rounds, pane.label, index, pane.image, !whole && !others.length);
+    const past = { ...tries, ...(mock && !tries.start ? editOfCurrent(run, rounds, pane.label, index, { sha: pane.image, path: pane.image_path }, own) : {}) };
     const anchor = mock ? anchorOf(index) : null;
     tickets.push({
       id: `FX-${review.id.slice(-6)}-${index}`,
