@@ -6,13 +6,15 @@
 import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks } from "../src/autopilot";
-import { getRound } from "../src/fixdesk";
+import { getRound, ticketBrief } from "../src/fixdesk";
 import { ledgerLite } from "../src/records";
 import { drawSetMock } from "../src/setMock";
-import { putEnv, putRun } from "../src/store";
+import { getEnv, getPanes, getReview, putEnv, putRun, putShotPlan } from "../src/store";
+import { buildPaneTickets } from "../src/rounds";
+import { ORC } from "./seed";
 import { TARGET_LIMITS, getTarget } from "../src/target";
 import { type EnvModel, REVIEWER_ROLES, emptyEnv } from "../src/types";
-import { type Auto, BOX, FIX_MODEL, USER, arb, arbitrate, ended, err, get, ok, png, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
+import { type Auto, BOX, FIX_MODEL, USER, arb, arbitrate, ended, err, get, ok, png, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 
 function size(b64: string): [number, number] {
   const b = Buffer.from(b64, "base64");
@@ -247,6 +249,69 @@ describe("the target picture of a pane", () => {
     expect(size(get("/guide", `id=${s.runId}&target=3&v=2`).base64)).toEqual([800, 450]);
     expect(get("/history", `id=${s.runId}&pane=1`).target).toBeNull();
     expect(ledgerLite(s.runId).filter((e) => e.status === "open")).toHaveLength(2);
+  });
+
+  it("lets a clearly better drawing replace a worse one while what is still off stays open, and is what other panes of the room take their set from", () => {
+    // The live run's S9-07 and S9-08: right figure, right chair, a console a few percent off,
+    // rejected four times, and the old drawing with 23 findings stayed.
+    const s = closed();
+    const job = begin(s);
+    vi.setSystemTime(Date.now() + TARGET_LIMITS.passMs + 1000);
+    timer();
+    expect(job.panes).toEqual([3]);
+    const hand = (salt: string) => {
+      const { t, sid } = desk(s);
+      ok("sbr_pose", { ticket_id: t.id, figures: [STANDS] }, sid);
+      const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
+      s.host.files[path] = png(100, 80, salt);
+      ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
+      ended(sid);
+      return t;
+    };
+    const judge = () => {
+      const me = arb(s);
+      const c = ok("sbr_arbiter_next", {}, me).case;
+      for (const x of [{ pane: 3 }, { pane: 3, fix: c.fix_image.ticket }, { pane: 3, guide: c.fix_image.ticket }]) ok("sbr_pane_image", x, me);
+      return { me, c, say: { case_id: c.case_id, evidence: c.evidence } };
+    };
+    const checks = (off: string[] = []) => Object.fromEntries(["figure", "rests", "sides", "depth", "set", "target"].map((k) => [k, { ok: !off.includes(k), saw: "as in the block picture" }]));
+    hand("one");
+    const a = judge();
+    expect(a.c.fix_image.how_exact).toContain("8% of the frame");
+    ok("sbr_arbiter_decide", { ...a.say, decision: "reject", reason: "POSE: her arms are on the wrong shoulders." }, a.me);
+    // The next try is made from the same agreed target.
+    expect(desk(s).t).toMatchObject({ target: 1, again: expect.stringContaining("wrong shoulders") });
+    hand("two");
+    const b = judge();
+    const [hands, oven] = ["Six fingers", "Oven is on"].map((m) => ledgerLite(s.runId).find((e) => e.message.includes(m))!.id);
+    const yes = { ...b.say, decision: "accept", reason: "The figure is right and the room reads far better than before." };
+    // Never with a wrong body, and never without keeping what is off open.
+    expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["figure"]), keep: [oven] }, b.me)).toContain("checks.figure is not ok");
+    expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["depth"]) }, b.me)).toContain("accept it and name in keep every ask it does not fix");
+    const old = getPanes(s.runId, run(s.runId).sb_rev)[3].image;
+    ok("sbr_arbiter_decide", { ...yes, checks: checks(["depth"]), keep: [oven] }, b.me);
+    expect(getPanes(s.runId, run(s.runId).sb_rev)[3].image).not.toBe(old);
+    const status = (id: string) => ledgerLite(s.runId).find((e) => e.id === id)!.status;
+    expect([status(hands), status(oven)]).toEqual(["fixed", "open"]);
+
+    // A decision that changes the pane next to it gives that pane a finding.
+    expect(err("sbr_story_decision", { question: "Is the oven door open?", answer: "Open.", why: "She takes the tray out.", panes: [4], redraw: [5] }, ORC)).toContain("redraw names panes the decision is about");
+    const d = ok("sbr_story_decision", { question: "Is the oven door open?", answer: "Open, the tray half out.", why: "She takes the tray out in the next pane.", panes: [3, 4], redraw: [4] }, ORC);
+    expect(d.findings).toHaveLength(1);
+    expect(ledgerLite(s.runId).find((e) => e.id === d.findings[0])).toMatchObject({ pane: 4, role: "environment", status: "open", provenance: "reviewer", originator: { session_id: null } });
+    // Its ticket takes the look of the set from the accepted drawing of the same room, once
+    // nothing about the set is open there any more.
+    const env = getEnv(s.runId, 1)!;
+    putEnv({ ...env, cameras: { ...env.cameras, "4": env.cameras["3"] }, positions: { ...env.positions, "4": env.positions["3"] } });
+    putShotPlan(s.runId, 1, getPanes(s.runId, run(s.runId).sb_rev).map((p) => ({ id: p.label, room_id: "GALLEY", cast: [], action: "", dialogue: [] })) as any);
+    putRun({ ...run(s.runId), shot_plan_rev: 1, trial: null } as any);
+    const four = () => buildPaneTickets(run(s.runId), getReview(s.runId, s.reviewId)!).tickets.find((t) => t.pane === 4)!;
+    expect(four()).toMatchObject({ whole: true, mock: true });
+    expect(four().anchor).toBeUndefined();
+    post("/room/decide", { id: s.runId, ledger_id: oven, status: "fixed", note: "Fine by me." });
+    expect(status(oven)).toBe("fixed");
+    expect(four().anchor).toMatchObject({ pane: 3, label: "S4-04", path: expect.stringContaining("/fixes/") });
+    expect(ticketBrief(run(s.runId), four())).toContain("SET REFERENCE: pane 3 (S4-04) is an ACCEPTED drawing of this room");
   });
 
   it("goes to the arbiter when the reviewers are still split after two passes", () => {

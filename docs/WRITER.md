@@ -1804,3 +1804,22 @@ image of the pane no longer has it. The owner's own decision on the page is the
 owner's. `sbr_measure` takes no lock and a look at a target picture takes it
 only for the line it writes: a dozen reviewers measure and look at once.
 
+## Better Replaces Worse
+
+**1.20.0.** Panes of one room were rejected round after round for a console a few
+percent off, while the old drawing with twenty findings stayed.
+
+- **How exact** (`arbiter.ts`): within about 8% of the frame, and within about 15%
+  in size, counts as where the expected picture has a thing. Bodies, hands, faces,
+  contacts, facing, side and order are not rounded.
+- **A better drawing is taken although the set in it is not all right yet**: a
+  whole-pane image may be accepted with `ok: false` on a set check (`sides`,
+  `depth`, `set`, `target`) when `keep` names what it does not fix. Those asks
+  stay open. `figure` and `rests` must be ok.
+- **Set reference** (`rounds.ts` `anchorFinder`): a ticket painted over its blocks
+  names the nearest ACCEPTED drawing of the same room (shot plan `room_id`) with no
+  open finding on its set. Design, proportions and facing come from it, places and
+  camera from the blocks.
+- The second try of a round keeps the agreed `target` (it was dropped before).
+- `sbr_story_decision({ ..., redraw: [pane] })` files a finding on each pane whose
+  drawing has to change, so that it gets a ticket.

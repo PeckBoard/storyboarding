@@ -79,6 +79,7 @@ export const STORY_LINES: string[] = [
   "  faces, how a door opens, what somebody holds), or contradict each other, nobody waits: decide it on the most plausible reading of",
   "  the story and the panes around it, and record it with sbr_story_decision({ question, answer, why, panes, options? }). It then holds",
   "  for every session of the run. Look for one before you file or decide: a decision that is listed for a pane is not a finding.",
+  "  When a pane has to be DRAWN differently because of it, name that pane in redraw: [pane]; it gets a finding, and so a new image.",
 ];
 
 function paneList(a: Record<string, any>, count: number): number[] {
@@ -91,7 +92,7 @@ function paneList(a: Record<string, any>, count: number): number[] {
 }
 
 export function toolStoryDecision(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "question", "answer", "why", "panes", "options", "about"]);
+  const a = argsOf(args, ["run_id", "question", "answer", "why", "panes", "options", "about", "redraw"]);
   const { sid, entry } = callerOf(context);
   if (!entry || entry.role === "cold_read" || entry.role === "guide") throw new Error("only a session that works in a storyboarding run records a story decision");
   const run = requireRun(entry.run_id);
@@ -103,6 +104,9 @@ export function toolStoryDecision(args: any, context: any): unknown {
   const given = str(a.about);
   if (given && !(REVIEWER_ROLES as readonly string[]).includes(given)) throw new Error(`about must be one of ${REVIEWER_ROLES.join(", ")}`);
   const about = (given || ((REVIEWER_ROLES as readonly string[]).includes(entry.role) ? entry.role : "environment")) as ReviewerRole;
+  const redraw = a.redraw === undefined || a.redraw === null || (Array.isArray(a.redraw) && !a.redraw.length) ? [] : paneList({ panes: a.redraw }, Math.max(1, run.pane_count));
+  const outside = redraw.find((p) => !panes.includes(p));
+  if (outside !== undefined) throw new Error(`redraw names panes the decision is about: ${outside} is not in panes (${panes.join(", ")})`);
   const doc = load(run.id);
   const same = doc.items.find((d) => sameSaid(d.question, question) && d.panes.some((p) => panes.includes(p)));
   clearSessionIdle(sid);
@@ -117,14 +121,32 @@ export function toolStoryDecision(args: any, context: any): unknown {
     Object.assign(same, { answer, why, options, panes: [...new Set([...same.panes, ...panes])].sort((x, y) => x - y).slice(0, STORY_LIMITS.panes), by: "arbiter", by_session: sid, at: nowIso(), owner: null });
     save(run.id, doc);
     appendActivity(run.id, clip(`Story decision ${same.id} changed by the arbiter: ${question} → ${answer}`, LIMITS.activityLine), "info");
-    return { id: same.id, recorded: true, holds: answer, next: "Recorded: it holds for every session of the run from now on." };
+    return { id: same.id, recorded: true, holds: answer, ...fileRedraws(run.id, same, redraw), next: "Recorded: it holds for every session of the run from now on." };
   }
   doc.n++;
   const d: StoryDecision = { id: `SD-${doc.n}`, question, answer, why, options, panes, about, by: entry.role, by_session: sid, at: nowIso(), owner: null };
   doc.items.push(d);
   save(run.id, doc);
   appendActivity(run.id, clip(`Story decision ${d.id} by ${roleName(entry.role)}: ${question} → ${answer}`, LIMITS.activityLine), "info");
-  return { id: d.id, recorded: true, holds: answer, next: "Recorded: it holds for every session of the run from now on. Go on with your work by it." };
+  return { id: d.id, recorded: true, holds: answer, ...fileRedraws(run.id, d, redraw), next: "Recorded: it holds for every session of the run from now on. Go on with your work by it." };
+}
+
+/// A finding on each pane that has to be drawn differently: a decision that
+/// moved something to another pane left that pane without an entry, and so
+/// without a ticket (the live run's SD-17).
+function fileRedraws(runId: string, d: StoryDecision, panes: number[]): Record<string, unknown> {
+  const findings: string[] = [];
+  for (const pane of panes) {
+    const run = requireRun(runId);
+    const review = filingReview(run);
+    if (!review) break;
+    const input: FindingInput = { role: d.about, pane, severity: "MAJOR", message: clip(`Story decision ${d.id}: ${d.answer}`, LIMITS.message), evidence: clip(`${d.question} ${d.why}`, LIMITS.evidence), fix: clip(d.answer, LIMITS.fix), box: null, decision: true };
+    const ex: Example = { kind: "words", pane, note: "what was decided", sha: getPanes(run.id, run.sb_rev)[pane]?.image ?? null, env_rev: Number(run.env_rev) || 0, words: clip(d.answer, LIMITS.fix), by_session: "", at: nowIso() };
+    const f = recordFinding(run, review, input, (x) => [exampleOp(run.id, x.ledger_id, ex)]);
+    noteTriaged(requireRun(run.id), f.ledger_id);
+    findings.push(f.ledger_id);
+  }
+  return findings.length ? { findings } : {};
 }
 
 // ── The owner's side ────────────────────────────────────────────────────────
@@ -284,6 +306,7 @@ export const STORY_TOOL_SCHEMAS = [
         why: { type: "string", description: `What in the story or the panes makes this the most plausible answer (max ${STORY_LIMITS.why} characters).` },
         panes: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 1, maxItems: STORY_LIMITS.panes, description: "The pane indexes it is about." },
         options: { type: "array", items: { type: "string" }, maxItems: STORY_LIMITS.options, description: "The other answers it could have had." },
+        redraw: { type: "array", items: { type: "integer", minimum: 0 }, maxItems: STORY_LIMITS.panes, description: "Of panes, those whose DRAWING has to change because of it: each gets a finding, and so a new image in the next fix round." },
         about: { type: "string", enum: [...REVIEWER_ROLES], description: "Whose subject it is (default: your own role, else environment)." },
       },
       required: ["question", "answer", "why", "panes"],

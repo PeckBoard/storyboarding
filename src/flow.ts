@@ -307,6 +307,9 @@ export interface FindingInput {
   /// Reported by the owner (ask.ts): no reviewer's work, and no session of the
   /// run is its originator.
   owner?: boolean;
+  /// Filed by the plugin for a story decision that changes a pane (story.ts): no
+  /// reviewer's work either, but any session may settle it the usual way.
+  decision?: boolean;
   /// The geometry engine's stable id for the fact behind a computed finding,
   /// so one fact is recorded once per review.
   computed_id?: string | null;
@@ -424,7 +427,7 @@ export function recordFinding(
       // meanwhile. Never assigned by role name.
       originator: {
         role: input.role,
-        session_id: input.computed || input.owner ? null : (review.roles[input.role]?.session_id ?? null),
+        session_id: input.computed || input.owner || input.decision ? null : (review.roles[input.role]?.session_id ?? null),
         review_id: review.id,
       },
       pending_resolution: null,
@@ -458,7 +461,7 @@ export function recordFinding(
   const ops: Op[] = [...findingOps(run.id, review.id, finding, rk), ledgerEntryPut(run.id, entry)];
   if (extra) ops.push(...extra(finding));
   const role = review.roles[input.role];
-  if (role && !input.owner) {
+  if (role && !input.owner && !input.decision) {
     role.findings = (Number(role.findings) || 0) + 1;
     // A COMPUTED finding is not a pane RESULT: the engine records it before
     // the reviewer has looked at the pane, and a pane that already had a

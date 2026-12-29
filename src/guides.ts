@@ -476,6 +476,13 @@ export function blockSteps(run: Run, t: FixTicket, convert: string[]): string[] 
   const [cmd, ...others] = convert;
   return [
     "PAINT OVER THE SET PLAN. Do not edit the old drawing: it has the wrong layout, and an edit of it keeps that layout.",
+    ...(t.anchor
+      ? [
+          `SET REFERENCE: pane ${t.anchor.pane} (${t.anchor.label}) is an ACCEPTED drawing of this room: ${t.anchor.path}. LOOK at sbr_pane_image({ pane: ${t.anchor.pane} }).`,
+          "   Every object of the set that both panes show has the same design, material, colours and proportions as there, and faces the same way in the room.",
+          "   Take NOT its camera, its composition or its people: where each thing stands in THIS frame comes from the base alone.",
+        ]
+      : []),
     `1. LOOK at sbr_pane_image({ pane: ${t.pane} }) for who is there, their costume state, the light, the materials and the style; at the panes next to it; and at sbr_set_mock({ pane: ${t.pane} }) for what every block is.`,
     `2. sbr_pose({ ticket_id: "${t.id}", figures: [{ name, joints, depth, hands, face, parts }], absent? }) puts each character into the block picture as a mannequin.`,
     "   - Pose what the shot row says: standing, leaning, floating, reaching. parts: everything of the body that is in the frame.",
@@ -485,7 +492,7 @@ export function blockSteps(run: Run, t: FixTicket, convert: string[]): string[] 
     "   - depth.<joint> says \"front\" or \"back\" for a limb pointing toward or away from the viewer; hands as { r: { dir, palm, curl }, l: … }.",
     ...(t.pose ?? t.hint ? [`   ${t.target && !t.pose ? "The pose the reviewers AGREED on. Use it as it is; change a joint only where sbr_pose names a problem" : "Your last pose, to start from"}: ${JSON.stringify((t.pose ?? t.hint)!.figures)}`] : []),
     "3. Make the base with the command it answers and look at it.",
-    "4. Generate ONE image with the BASE as the picture to edit (open it last) and the old drawing and the character sheets as references only:",
+    `4. Generate ONE image with the BASE as the picture to edit (open it last) and the old drawing${t.anchor ? ", the set reference" : ""} and the character sheets as references only:`,
     "   \"Turn this block-out into the finished storyboard frame. Every block becomes the real object it stands for, at exactly this place and size,",
     "   with the same edges, overlaps and camera. The mannequin becomes the character: same pose, same head size, same hands on the same things;",
     "   red is their own right side, blue their left. Dark blue surfaces are openings into space. Materials, light, costume and style as in the",
@@ -579,9 +586,9 @@ export function checksOf(t: FixTicket): Check[] {
   return [
     ...(t.pose?.figures.length ? [{ key: "figure", ask: "does every character follow the mannequin: same place, same head height and size, limbs the same way, each hand on the same thing, red strip side = red side?" }, { key: "rests", ask: "what carries each body: does it rest ON the bed, seat, floor or rail, with no part of it sunk into or passing through something solid?" }] : []),
     { key: "sides", ask: "is every named object of the mock that the drawing shows on the same side of the frame and in the same left-to-right order?" },
-    { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock?" },
+    { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock (within about 15%)?" },
     { key: "set", ask: "does the drawing add no large object or opening that the mock does not have?" },
-    ...(t.target ? [{ key: "target", ask: `is every point of the agreed target picture right in the image (sbr_target({ pane: ${t.pane} }) lists them), each thing at the size it has there against the people?` }] : []),
+    ...(t.target ? [{ key: "target", ask: `is every point of the agreed target picture right in the image (sbr_target({ pane: ${t.pane} }) lists them), each thing about the size it has there against the people (within about 15%)?` }] : []),
   ];
 }
 

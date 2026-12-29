@@ -280,11 +280,19 @@ export function arbiterPrompt(run: Run): string {
     "  fix_image: \"accept\" when it is better than the pane now and breaks nothing, naming in keep every ask",
     "    it does NOT fix (those stay open for the next fix), or \"reject\" saying what is off: it is painted once more;",
     "    BETTER IS NOT FIXED: an ask that is only closer goes in keep. When the case has `expected`, look at that",
-    "    picture too and answer every one of its `checks` with { ok, saw }: ok false means reject. A reject may not ask for",
+    "    picture too and answer every one of its `checks` with { ok, saw }. A reject may not ask for",
     "    anything the expected picture contradicts: the image is made from it. When the figure in it is posed wrong, start",
     "    the reason with POSE: and say how it must be posed. When the layout of a rejected whole-pane image is right and only a",
     "    few things in it are wrong, add nearly_right: true (with the layout checks): the next try EDITS that image and changes only",
     "    what your reason names, so name every wrong thing and nothing else;",
+    "    HOW EXACT: an image model does not place things to the percent. A thing is where the expected picture has it when it is",
+    "    within about 8% of the frame, and as large when it is within about 15%, on the right side, in the right order and",
+    "    in front of the right things. Never reject for less than that. What is NOT to be rounded: bodies, hands, faces, what",
+    "    touches what, which way a thing faces, which side and which order.",
+    "    BETTER REPLACES WORSE: judge the new image against the pane AS IT IS NOW too. When the whole-pane image has the figures",
+    "    right and is clearly the better drawing, but something of the set is still off, ACCEPT it: say ok: false on that check and",
+    "    name in keep every ask it does not fix. They stay open and the next fix starts from the better drawing. A reject throws",
+    "    the image away and keeps the old drawing with all its faults;",
     "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
     "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
     "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
@@ -617,6 +625,8 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
         before: `sbr_pane_image({ pane: ${now?.index ?? t.pane} })`,
         after: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, fix: "${t.id}" })`,
         ...(hasGuide(run, t) ? { expected: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, guide: "${t.id}" })`, checks: checksOf(t) } : {}),
+        ...(t.whole && hasGuide(run, t) ? { how_exact: "Within about 8% of the frame, and within about 15% in size, counts as where the expected picture has it. Clearly better than the pane now, figures right, but the set not all right yet: accept, with ok: false on that check and keep naming what is not fixed." } : {}),
+        ...(t.anchor ? { set_reference: `The set in it was to look like pane ${t.anchor.pane} (${t.anchor.label}), an accepted drawing of the same room. A pane next to it that still has open findings on the set is no measure: where the two differ, the set plan and this reference decide.` } : {}),
         ...(showsPatch(t) ? { taken_whole: "this image was not patched in: LOOK at the whole pane, and reject it when anything the asks do not name has changed or moved" } : {}),
         ...(t.start ? { edit_of: `an edit of the nearly right image ${t.start.ticket}, to change only this: ${t.start.why}` } : {}),
         ...(now?.image !== t.orig_sha ? { stale: "the pane was redrawn since this image was made: reject it" } : {}),
@@ -625,6 +635,10 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
   }
   return base;
 }
+
+/// Checks on the set alone: one of them may be off in an accepted image when the
+/// asks about it are kept open.
+const SET_CHECKS: readonly string[] = ["sides", "depth", "set", "target"];
 
 /// Was the image made from a picture of what is expected?
 function hasGuide(run: Run, t: FixTicket): boolean {
@@ -864,7 +878,12 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     for (const q of checksOf(t)) {
       const x = given[q.key];
       if (!x || typeof x.ok !== "boolean" || str(x.saw).length < 8) throw new Error(`checks.${q.key} is required to accept: { ok, saw }. ${q.ask}`);
-      if (!x.ok) throw new Error(`checks.${q.key} is not ok (${str(x.saw).slice(0, 120)}), so the image is a reject: better is not fixed`);
+      // A better drawing replaces a worse one although the set in it is not all
+      // right yet, as long as what is off stays open (1.20.0). Bodies never pass so.
+      const mayStay = !!t.whole && SET_CHECKS.includes(q.key);
+      if (!x.ok && !(mayStay && Array.isArray(a.keep) && a.keep.length)) {
+        throw new Error(`checks.${q.key} is not ok (${str(x.saw).slice(0, 120)}), so the image is a reject: better is not fixed${mayStay ? ". When it is clearly better than the pane as it is now, accept it and name in keep every ask it does not fix" : ""}`);
+      }
     }
   }
   const asks = t.asks.map((x) => x.ledger_id);

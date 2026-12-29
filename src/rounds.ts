@@ -432,6 +432,28 @@ export function roundPanes(run: Run): { review: Review; panes: Map<number, Ledge
   return { review, panes, sides: carrySides(run, review).rows };
 }
 
+/// How far from its pane a set reference may be.
+const ANCHOR_REACH = 12;
+
+/// For each pane, an ACCEPTED drawing of the same room, the nearest one: what
+/// the set looks like is taken from it. Panes of one room were redrawn side by
+/// side, each from its own blocks, and rejected for not matching each other.
+function anchorFinder(run: Run, rounds: ReturnType<typeof listRounds>): (pane: number) => { pane: number; label: string; path: string } | null {
+  const panes = getPanes(run.id, run.sb_rev);
+  const plan = getShotPlan(run.id, Number(run.shot_plan_rev) || 0) ?? [];
+  const roomOf = new Map(plan.map((r) => [r.id, r.room_id ?? null]));
+  const good = new Set(rounds.flatMap((r) => r.tickets).filter((t) => t.status === "accepted" && t.whole && t.mock && t.proposal).map((t) => t.proposal!.sha));
+  // Not one whose set is still found wrong.
+  const bad = new Set(openEntries(ledgerLite(run.id)).filter((e) => isGeo(e) || SET_ROLES.includes(e.role)).map((e) => e.pane));
+  const usable = panes.map((p, i) => ({ p, i })).filter(({ p, i }) => !!p.image && !!p.image_path && good.has(p.image) && !bad.has(i) && !!roomOf.get(p.label));
+  return (pane) => {
+    const room = roomOf.get(panes[pane]?.label ?? "");
+    if (!room) return null;
+    const near = usable.filter((x) => x.i !== pane && Math.abs(x.i - pane) <= ANCHOR_REACH && roomOf.get(x.p.label) === room).sort((a, b) => Math.abs(a.i - pane) - Math.abs(b.i - pane) || a.i - b.i)[0];
+    return near ? { pane: near.i, label: near.p.label, path: near.p.image_path! } : null;
+  };
+}
+
 /// Every open entry of the run as one ticket per pane.
 export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket[]; notes: string[] } {
   const severities = fixSeveritiesOf(run);
@@ -452,6 +474,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
   for (const e of entries) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e]);
   const tickets: FixTicket[] = [];
   const rounds = listRounds(run.id);
+  const anchorOf = anchorFinder(run, rounds);
   const later: string[] = [];
   const unsized: string[] = [];
   for (const [index, all] of [...byPane].sort((a, b) => a[0] - b[0])) {
@@ -484,6 +507,8 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     const rest = whole || !others.length ? [] : asks.filter((a) => limb.has(a.ledger_id));
     const own = asks.filter((a) => !rest.includes(a));
     const past = learned(run, rounds, pane.label, index, pane.image, !whole && !others.length);
+    const mock = whole && (!!tg || others.some((e) => isGeo(e) || SET_ROLES.includes(e.role))) && !!paneCamera(run, index);
+    const anchor = mock ? anchorOf(index) : null;
     tickets.push({
       id: `FX-${review.id.slice(-6)}-${index}`,
       pane: index,
@@ -496,7 +521,8 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       asks: own,
       rects: own.map((a) => (whole ? [0, 0, meta.width, meta.height] : paddedRect(a.box, meta.width, meta.height))),
       ...(whole ? { whole: true } : {}),
-      ...(whole && (!!tg || others.some((e) => isGeo(e) || SET_ROLES.includes(e.role))) && paneCamera(run, index) ? { mock: true } : {}),
+      ...(mock ? { mock: true } : {}),
+      ...(anchor ? { anchor } : {}),
       ...(run.extension ? { ext: run.extension.at } : {}),
       ...(whole && points ? { points } : {}),
       ...(whole || others.length ? {} : { kind: "limb" as const }),

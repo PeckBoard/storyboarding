@@ -165,6 +165,8 @@ export interface FixTicket {
   start?: { ticket: string; path: string; sha: string; why: string };
   /// The pose of the last try, to start from.
   hint?: PoseGuide;
+  /// An accepted drawing of the same room, for how the set looks (rounds.ts).
+  anchor?: { pane: number; label: string; path: string };
   /// Sessions that stopped on this ticket without handing anything in.
   stalls?: number;
   /// The version of the pane's target picture the reviewers agreed on
@@ -1401,6 +1403,9 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
     ...(again ? { again: clip(again, LIMITS.note) } : {}),
     ...(t.ext ? { ext: t.ext } : {}),
     ...(t.points && !limb ? { points: t.points } : {}),
+    // The next try is made from the same agreed target and set reference.
+    ...(t.target && !limb ? { target: t.target } : {}),
+    ...(t.anchor && !limb ? { anchor: t.anchor } : {}),
     status: "queued",
     proposal: null,
     conflicts: [],
