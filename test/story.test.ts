@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import { ledgerLite } from "../src/records";
+import { getReview, putReview } from "../src/store";
 import { storyLines } from "../src/story";
 import { BOX, ORC, USER, err, get, ok, post, reviewAs, run, seedAuto } from "./autoSeed";
 
@@ -26,6 +27,24 @@ describe("a story decision", () => {
     // Only the arbiter replaces a decision of the run, its own earlier one too.
     expect(err("sbr_story_decision", { run_id: s.runId, ...CHAIR }, { sessionId: "nobody" })).toContain("only a session that works");
     expect(ok("sbr_brief", { review_id: s.reviewId, role: "anatomy" }, { sessionId: "r-a" }).story_decisions).toHaveLength(2);
+  });
+});
+
+describe("a pane a story decision names", () => {
+  it("can be reported on from a review that does not have it in scope, and no other pane can", () => {
+    // The live run's SD-17: the roll was moved to pane 2, which no review had in scope.
+    const s = seedAuto({ roles: ["coverage", "cold_read"] });
+    const me = { sessionId: "r-c" };
+    ok("sbr_brief", { review_id: s.reviewId, role: "coverage" }, me);
+    ok("sbr_brief", { review_id: s.reviewId, role: "cold_read" }, { sessionId: "r-r" });
+    putReview({ ...getReview(s.runId, s.reviewId)!, scope: [0, 1] });
+    const f = { pane: 4, severity: "MAJOR", message: "The chair faces the hatch.", fix: "Turn it to the console.", example: { kind: "words", note: "as decided", words: "The chair faces the console." } };
+    expect(err("sbr_finding", f, me)).toContain("pane 4 is not in");
+    ok("sbr_story_decision", CHAIR, ORC);
+    expect(err("sbr_finding", { ...f, pane: 5 }, me)).toContain("pane 5 is not in");
+    expect(err("sbr_finding", { ...f, example: undefined }, { sessionId: "r-r" })).toContain("pane 4 is not in");
+    ok("sbr_finding", f, me);
+    expect(ledgerLite(s.runId).filter((e) => e.pane === 4)).toMatchObject([{ role: "coverage", status: "open" }]);
   });
 });
 

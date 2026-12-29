@@ -1010,7 +1010,9 @@ export function toolFinding(args: any, context: any): unknown {
   const { run, review, role, sid } = reviewerContext(context, "report a finding");
   const a = argsOf(args, FINDING_FIELDS);
   const pane = paneArg(a, "pane", run.pane_count);
-  requireInScope(review, pane);
+  // A pane a story decision names may be reported on from any review: what was
+  // decided has to reach its drawing, wherever this review looks (1.20.1).
+  if (role.role === "cold_read" || !storyLines(run, [pane]).length) requireInScope(review, pane);
   const input: FindingInput = {
     role: role.role,
     pane,
