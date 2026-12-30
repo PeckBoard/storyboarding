@@ -17,7 +17,7 @@ A Peckboard plugin that reviews a storyboard against its manuscript with one Pec
 
 ## Roles
 
-Thirteen reviewer roles plus the orchestrator (`scale` came with 1.16.0, `emotion` with 1.18.0). Role ids are fixed and used everywhere (store, tools, page):
+Fourteen reviewer roles plus the orchestrator (`scale` came with 1.16.0, `emotion` with 1.18.0, `objects` with 1.24.0). Role ids are fixed and used everywhere (store, tools, page):
 
 | Role id | Name | Checks |
 | --- | --- | --- |
@@ -33,6 +33,7 @@ Thirteen reviewer roles plus the orchestrator (`scale` came with 1.16.0, `emotio
 | `geospatial` | Geospatial · 2D | Routes, positions, sightlines on the 2D plan |
 | `framing` | Framing · 3D | Drawn pane vs the pane camera in the 3D model |
 | `inventory` | Inventory | Every required item present, in the right room, at the right size |
+| `objects` | Objects | Every object against its own reference picture: the same look in every pane |
 | `scale` | Scale | Everything at the size it has: measured against the set plan, the people beside it and the panes around it |
 | `emotion` | Emotion | Every face against what the moment calls for: overdone, too flat or the wrong emotion |
 

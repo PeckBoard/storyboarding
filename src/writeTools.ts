@@ -29,6 +29,7 @@ import { findingsById, findingsLite, getLedgerEntry, ledgerLiteMap } from "./rec
 import { wakeAfterPause } from "./room";
 import { ingest, registerPanes, runOfSession } from "./sessionTools";
 import { isRestage } from "./fixdesk";
+import { objectLines, objectsBusy } from "./objects";
 import { markThreadApplied } from "./threads";
 import {
   appendActivity,
@@ -206,7 +207,7 @@ function paneBrief(run: Run, plan: ShotPane[], doc: DrawingDoc | null, index: nu
     prev,
     envSummary(run, index),
     firstDrawnByCast(plan, doc, pane.id),
-    lookLine(run, index, pane.cast),
+    [lookLine(run, index, pane.cast), ...objectLines(run, index)].filter(Boolean).join("\n") || null,
   );
 }
 
@@ -430,6 +431,7 @@ export function toolDrawStart(args: any, context: any): unknown {
   if (run.artist_session_id) {
     throw new Error(`drawing already started: the artist session is ${run.artist_session_id}`);
   }
+  if (run.object_job) throw new Error("the object sheets are being made; the plugin starts the artist by itself when they are done. End your turn and wait");
   requirePhase(run, ["environment"], "sbr_draw_start");
   if (!(Number(run.env_rev) >= 1)) {
     throw new Error("commit the environment model first (sbr_env_commit); the artist draws from it");
@@ -443,7 +445,24 @@ export function toolDrawStart(args: any, context: any): unknown {
       : reqEnum(a, "converter", CONVERTERS);
   // Before the artist prompt is written: its convert step leads with it.
   run.converter = converter;
+  // Every pane is drawn from the object sheets, so they come first (objects.ts).
+  if (objectsBusy(run, true)) {
+    bumpRunProgress(run);
+    putRun(run);
+    return {
+      artist_session_id: null,
+      panes: plan.length,
+      phase: run.phase,
+      next: "One reference picture per object is made first, so that each looks the same in every pane. The plugin starts the artist by itself after that. End your turn and wait.",
+    };
+  }
+  return beginDrawing(run);
+}
 
+/// Create the artist and brief its first pane.
+export function beginDrawing(run: Run): Record<string, unknown> {
+  const plan = currentShotPlan(run);
+  if (run.artist_session_id || !run.artist_model) return { artist_session_id: run.artist_session_id ?? null, panes: plan.length, phase: run.phase, next: "The artist is at work. End your turn and wait." };
   let sid: string;
   try {
     sid = orchestrateCreateSession({
@@ -858,7 +877,10 @@ export function redrawLedger(
         notes,
         (p) => firstDrawnByCast(plan, doc, p.id),
         restaged ? { before: oldPlan, restage: restageMap } : undefined,
-        (p) => lookLine(run, plan.findIndex((x) => x.id === p.id), p.cast),
+        (p) => {
+          const i = plan.findIndex((x) => x.id === p.id);
+          return [lookLine(run, i, p.cast), ...objectLines(run, i)].filter(Boolean).join("\n") || null;
+        },
       ),
     );
   } catch (e) {

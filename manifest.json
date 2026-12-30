@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.23.0",
+  "version": "1.24.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -108,7 +108,7 @@
               },
               "core_first": {
                 "type": "boolean",
-                "description": "Default true (autonomous runs): anatomy, environment and geospatial review first, and only what they find is fixed until none of it is open on any pane; then the other reviewers look. false: every reviewer looks at once."
+                "description": "Default true (autonomous runs): anatomy, environment, geospatial and objects review first, and only what they find is fixed until none of it is open on any pane; then the other reviewers look. false: every reviewer looks at once."
               },
               "arbiter_model": {
                 "type": "string",
@@ -116,7 +116,7 @@
               },
               "roles": {
                 "type": "array",
-                "description": "Enabled reviewer roles (default: all thirteen).",
+                "description": "Enabled reviewer roles (default: all fourteen).",
                 "items": {
                   "type": "string",
                   "enum": [
@@ -132,7 +132,8 @@
                     "framing",
                     "inventory",
                     "scale",
-                    "emotion"
+                    "emotion",
+                    "objects"
                   ]
                 }
               },
@@ -634,6 +635,7 @@
               "inventory",
               "scale",
               "emotion",
+              "objects",
               "findings_reviewer"
             ],
             "description": "Your role, from that prompt. `findings_reviewer` is the session the orchestrator spawns to triage a finished review's findings: its brief registers it, so it can look at panes (sbr_pane_image), set ledger entries and add the cold-read comparison."
@@ -894,7 +896,8 @@
               "framing",
               "inventory",
               "scale",
-              "emotion"
+              "emotion",
+              "objects"
             ],
             "description": "Whose report this is. A reviewer may only send its own; the findings reviewer may amend another role's (the cold-read comparison rows). The orchestrator is refused."
           },
@@ -2534,7 +2537,8 @@
                 "framing",
                 "inventory",
                 "scale",
-                "emotion"
+                "emotion",
+                "objects"
               ]
             },
             "description": "Roles present on the run to invite (never the orchestrator)."
@@ -2998,7 +3002,8 @@
               "framing",
               "inventory",
               "scale",
-              "emotion"
+              "emotion",
+              "objects"
             ],
             "description": "Which reviewer's subject it is: anatomy for bodies and hands, environment for the set, character for looks, and so on."
           },
@@ -3302,7 +3307,8 @@
               "framing",
               "inventory",
               "scale",
-              "emotion"
+              "emotion",
+              "objects"
             ],
             "description": "Whose subject it is (default: your own role, else environment)."
           }
@@ -3312,6 +3318,131 @@
           "answer",
           "why",
           "panes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_object",
+      "description": "The OBJECT SHEETS of a run: one reference picture per object that is seen again, which every pane is painted from and judged by. Without id the list; with id the object's picture, what makes it that object, and the panes and items it stands for. Reads only.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "description": "The run (optional inside a run's own session)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The object."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "An earlier sheet of it (default: the newest)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_object_set",
+      "description": "Object curator and objects reviewer only: name the objects that need one look in every pane (objects), the items of the set plan that need none (not_needed), or, as the curator, accept or reject a painted sheet (object_id, accept, why).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "objects": {
+            "type": "array",
+            "maxItems": 80,
+            "description": "Things of one design are ONE object. An id that exists gets the items and panes added.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "A short id: LOCKER, PILOT-CHAIR."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "What it is."
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The set plan's items that are it, or copies of it."
+                },
+                "looks": {
+                  "type": "string",
+                  "description": "Shape, parts and how many, material, tone, markings (max 600 characters)."
+                },
+                "best_pane": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The pane that shows it right, which its sheet is painted from."
+                },
+                "panes": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "description": "Panes it is in although the set plan has no such item: something carried."
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "looks"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "not_needed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Items with no design of their own: openings, plain walls."
+          },
+          "object_id": {
+            "type": "string",
+            "description": "The object whose painted sheet you looked at."
+          },
+          "accept": {
+            "type": "boolean",
+            "description": "true: every pane may be painted from it."
+          },
+          "why": {
+            "type": "string",
+            "description": "What you saw; with accept false, exactly what is wrong."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_object_image",
+      "description": "Object artist only: hand in the reference sheet of the object you were briefed on (path), or say that the image tool refused it (refused).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "description": "The object of your brief."
+          },
+          "path": {
+            "type": "string",
+            "description": "The converted picture, as the brief names it."
+          },
+          "refused": {
+            "type": "string",
+            "description": "Instead of path: what the image tool said when it refused."
+          }
+        },
+        "required": [
+          "object_id"
         ],
         "additionalProperties": false
       }

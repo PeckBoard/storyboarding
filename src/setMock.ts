@@ -86,7 +86,7 @@ function slab(x1: number, y1: number, x2: number, y2: number, thick: number, z0:
 }
 
 /// The value a per-pane record has at a pane: the last one set up to it.
-function atPane<T>(byPane: Record<string, T> | null | undefined, pane: number): T | null {
+export function atPane<T>(byPane: Record<string, T> | null | undefined, pane: number): T | null {
   let best = -1;
   for (const k of Object.keys(byPane ?? {})) {
     const n = Number(k);

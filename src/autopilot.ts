@@ -21,7 +21,8 @@
 import { arbiterBusy, arbiterDoc, pumpArbiter, roundOf } from "./arbiter";
 import { fixDeskBusy, getRound, routeOpen, untriaged } from "./fixdesk";
 import { changesDone, laterPanes, staged } from "./core";
-import { createReview, newId, startOthers, supersede, tick } from "./flow";
+import { createReview, newId, startObjectReview, startOthers, supersede, tick } from "./flow";
+import { objectSessions, objectsBusy } from "./objects";
 import { listSessionsBrief, orchestrateSend, sessionEvents, storeDelete, storeGetFresh, storeList, storePut } from "./host";
 import { LOCK_MS, isBusyError, runLocked } from "./lock";
 import { isFrozen } from "./legacy";
@@ -328,7 +329,7 @@ export function finishRun(run: Run, outcome: RunOutcome, reason: string, open: n
   putRun(run);
   appendActivity(run.id, run.now, "done");
   const owed = staged(run) ? laterPanes(run).length : 0;
-  if (owed) appendActivity(run.id, `The other reviewers did not see ${owed} pane${owed === 1 ? "" : "s"} as they are now: anatomy, environment or geospatial still had findings open`, "info");
+  if (owed) appendActivity(run.id, `The other reviewers did not see ${owed} pane${owed === 1 ? "" : "s"} as they are now: the core reviewers still had findings open`, "info");
   writeReport(run, { outcome, reason });
   // The room was for getting here; the ledger and the report keep what was decided.
   clearRoomFrom(run, true);
@@ -345,7 +346,7 @@ function roomWaits(run: Run): boolean {
 /// made: the fix desk paints, the arbiter judges images, the artist redraws.
 export function holdsBatch(run: Run): boolean {
   if (!isAutonomous(run)) return false;
-  return !!run.closing || !!run.plan_job || !!run.target_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
+  return !!run.closing || !!run.plan_job || !!run.target_job || !!run.object_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
 }
 
 let advancing = false;
@@ -407,7 +408,11 @@ function step(first: Run): void {
   if (!run.closing && startOthers(run)) return;
   if (!run.closing) {
     // Before a waiting change review starts, so its fixes join it.
+    if (objectsBusy(run)) return;
+    run = requireRun(run.id);
     if (extended(run)) {
+      if (startObjectReview(run)) return;
+      run = requireRun(run.id);
       if (planBusy(run)) return;
       run = requireRun(run.id);
       // One agreed picture per pane before any of them is painted (target.ts).
@@ -492,6 +497,7 @@ function awaited(run: Run): Set<string> {
   if (doc.status === "working") add(doc.session_id);
   if (threadsAwaitingCommit(run.id).length || (run.phase === "environment" && !run.env_rev)) add(run.env_session_id);
   add(run.plan_job?.session_id);
+  for (const s of objectSessions(run)) add(s);
   for (const e of ledgerLite(run.id)) add(owedBy(run, e));
   for (const t of listThreads(run.id)) {
     if (t.status !== "open") continue;

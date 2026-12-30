@@ -373,7 +373,7 @@ export const RUN_TOOL_SCHEMAS = [
             core_first: {
               type: "boolean",
               description:
-                "Default true (autonomous runs): anatomy, environment and geospatial review first, and only what they find is " +
+                "Default true (autonomous runs): anatomy, environment, geospatial and objects review first, and only what they find is " +
                 "fixed until none of it is open on any pane; then the other reviewers look. false: every reviewer looks at once.",
             },
             arbiter_model: {
@@ -382,7 +382,7 @@ export const RUN_TOOL_SCHEMAS = [
             },
             roles: {
               type: "array",
-              description: "Enabled reviewer roles (default: all thirteen).",
+              description: "Enabled reviewer roles (default: all fourteen).",
               items: { type: "string", enum: [...REVIEWER_ROLES] },
             },
             models: {

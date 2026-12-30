@@ -20,6 +20,7 @@
 // below (the computed results a brief carries).
 
 import { storyLines } from "./story";
+import { objectsBrief } from "./objects";
 import { exampleAnswer, exampleArg, exampleOp, saveExample } from "./examples";
 import { EXAMPLE_SCHEMA } from "./exampleSchema";
 import { findTicket } from "./fixdesk";
@@ -809,6 +810,7 @@ export function toolBrief(args: any, context: any): unknown {
     ].join("\n"),
     panes: inScope,
     geo: geoBrief(fresh, review, role),
+    ...(role === "objects" ? objectsBrief(fresh, review.scope) : {}),
     ...(role === "character" ? { looks: looksForPanes(fresh, review.scope) } : {}),
     report_shape: reportShape(role),
     ledger: showLedger

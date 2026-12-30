@@ -471,7 +471,7 @@ export interface Tile {
   links: { session: string; room: string | null };
 }
 
-const ROLE_ORDER: string[] = ["orchestrator", ...REVIEWER_ROLES, "findings_reviewer", "arbiter", "environment_builder", "artist", "fix_desk"];
+const ROLE_ORDER: string[] = ["orchestrator", ...REVIEWER_ROLES, "findings_reviewer", "arbiter", "environment_builder", "artist", "object_artist", "fix_desk"];
 
 /// Blocked first, then working, then waiting, then idle; within a group the
 /// run's role order, then newer reviews first.
@@ -644,6 +644,11 @@ function sources(run: Run, reviews: Review[], current: Review | null): Source[] 
       progress: fixProgress(round.tickets ?? []),
     });
   });
+
+  const job = run.object_job;
+  for (const [sid, role] of [[job?.curator, "objects"], [job?.painter, "object_artist"]] as const) {
+    if (sid) add({ sid, role, model: null, review: null, earlier: false, live: (job!.stage === "draw") === (role === "object_artist"), failed: false, progress: { text: `Object sheets: ${job!.stage}`, pct: null } });
+  }
 
   // Anything else the index ties to the run (a replaced reviewer session).
   for (const x of index) {

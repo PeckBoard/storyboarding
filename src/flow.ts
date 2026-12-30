@@ -48,6 +48,7 @@ import {
   saveLedgerEntry,
 } from "./records";
 import { isFrozen } from "./legacy";
+import { takeFreshPanes } from "./objects";
 import {
   REVIEWS,
   RUNS,
@@ -171,7 +172,7 @@ export function createReview(
   scope: number[],
   changeIds: string[],
   deadline: number | null,
-  stage?: "rest",
+  stage?: "rest" | "objects",
 ): Review {
   const reviews = listReviews(run);
   if (reviews.length >= LIMITS.reviews) {
@@ -185,7 +186,7 @@ export function createReview(
   // A run that is given more rounds with target pictures (1.16.0) takes the
   // reviewers that came after it was started: its next review has them.
   if (run.extension?.targets) {
-    const add = (["scale", "emotion"] as const).filter((r) => !run.settings.roles.includes(r));
+    const add = (["scale", "emotion", "objects"] as const).filter((r) => !run.settings.roles.includes(r));
     if (add.length) {
       const on = new Set<string>([...run.settings.roles, ...add]);
       run.settings.roles = REVIEWER_ROLES.filter((r) => on.has(r));
@@ -212,7 +213,7 @@ export function createReview(
     created_at: nowIso(),
     started_at: null,
     finished_at: null,
-    ...(stage ? { stage, label: `${reviewLabel(kind, round)} · the other reviewers` } : {}),
+    ...(stage ? { stage, label: `${reviewLabel(kind, round)} · ${stage === "rest" ? "the other reviewers" : "objects against their sheets"}` } : {}),
   };
   // A batching review has no frozen revisions and no role state yet: the
   // scope can still widen, so the per-role pane lists would be wrong.
@@ -235,7 +236,7 @@ function freezeAndStaff(run: Run, review: Review): void {
   review.env_rev = run.env_rev;
   if (isAutonomous(run)) review.looks_rev = Number(run.looks_rev) || 0;
   review.roles = {};
-  if (review.stage !== "rest") {
+  if (review.stage !== "rest" && review.stage !== "objects") {
     const stage = stageFor(run, review.kind);
     if (stage) review.stage = stage;
     // A new round: what was said in the last one is noise by now.
@@ -1160,7 +1161,21 @@ export function startOthers(run: Run): boolean {
   run.phase = "review";
   run.now = clip(`${review.label}: ${scope.length} pane${scope.length === 1 ? "" : "s"}, ${Object.keys(review.roles).length} reviewers`, LIMITS.activityLine);
   touchRun(run);
-  appendActivity(run.id, `Anatomy, environment and geospatial have nothing open; ${review.label} started on ${scope.length} panes`, "info");
+  appendActivity(run.id, `The core reviewers have nothing open; ${review.label} started on ${scope.length} panes`, "info");
+  tell(run, spawnMessage(run, review));
+  return true;
+}
+
+/// New object sheets were made for drawings that exist: the objects reviewer
+/// looks at every pane they are in before the round paints (objects.ts).
+export function startObjectReview(run: Run): boolean {
+  const scope = takeFreshPanes(run);
+  if (!scope.length) return false;
+  const review = createReview(run, "change", scope, [], null, "objects");
+  run.phase = "review";
+  run.now = clip(`${review.label}: ${scope.length} pane${scope.length === 1 ? "" : "s"}`, LIMITS.activityLine);
+  touchRun(run);
+  appendActivity(run.id, `${review.label} started on ${scope.length} panes`, "info");
   tell(run, spawnMessage(run, review));
   return true;
 }

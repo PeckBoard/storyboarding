@@ -189,6 +189,20 @@ function answer(at, method, p, body) {
       scope_folder: null,
     };
   }
+  // The Objects tab (page/objects.js).
+  if (route === "GET /run" && u.searchParams.get("part") === "objects") {
+    const labels = data.panes.map((p) => p.label);
+    return {
+      part: "objects",
+      working: { stage: "check", current: null },
+      objects: [
+        { id: "CHAIR", name: "Command chair", looks: "Slim curved shell on one round post, five bolts at the base plate, two armrests.", status: "approved", items: 1, sha: "fixpane2", panes: labels, versions: [{ v: 1, sha: "fixpane1", at: "", why: "The post is a thick drum; the panes have a slim one." }, { v: 2, sha: "fixpane2", at: "", why: "" }] },
+        { id: "LOCKER", name: "Locker", looks: "Tall narrow door with three vent slits and a recessed handle on the right.", status: "drawn", items: 12, sha: "fixpane3", panes: labels.slice(0, 3), versions: [{ v: 1, sha: "fixpane3", at: "", why: "" }] },
+        { id: "MUG", name: "Mara's mug", looks: "Straight steel mug, dent below the rim.", status: "wanted", items: 0, sha: null, panes: labels.slice(4, 5), versions: [] },
+        { id: "RAIL", name: "Hand rail", looks: "One round bar on eight posts.", status: "failed", items: 4, sha: null, panes: [], versions: [] },
+      ],
+    };
+  }
   if (route === "GET /run") {
     try {
       const d = airlockRun(at, u.searchParams.get("review"));

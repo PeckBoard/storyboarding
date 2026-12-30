@@ -492,11 +492,11 @@ export function blockSteps(run: Run, t: FixTicket, convert: string[]): string[] 
     "   - depth.<joint> says \"front\" or \"back\" for a limb pointing toward or away from the viewer; hands as { r: { dir, palm, curl }, l: … }.",
     ...(t.pose ?? t.hint ? [`   ${t.target && !t.pose ? "The pose the reviewers AGREED on. Use it as it is; change a joint only where sbr_pose names a problem" : "Your last pose, to start from"}: ${JSON.stringify((t.pose ?? t.hint)!.figures)}`] : []),
     "3. Make the base with the command it answers and look at it.",
-    `4. Generate ONE image with the BASE as the picture to edit (open it last) and the old drawing${t.anchor ? ", the set reference" : ""} and the character sheets as references only:`,
+    `4. Generate ONE image with the BASE as the picture to edit (open it last) and the old drawing${t.anchor ? ", the set reference" : ""} and the character and object sheets as references only:`,
     "   \"Turn this block-out into the finished storyboard frame. Every block becomes the real object it stands for, at exactly this place and size,",
     "   with the same edges, overlaps and camera. The mannequin becomes the character: same pose, same head size, same hands on the same things;",
     "   red is their own right side, blue their left. Dark blue surfaces are openings into space. Materials, light, costume and style as in the",
-    "   reference drawing. Do not move, resize, add or leave out any large object.\" Then end your turn.",
+    "   reference drawing; every object that has a sheet exactly as on its sheet. Do not move, resize, add or leave out any large object.\" Then end your turn.",
     `5. Next turn: if ${fixesDir(run.id)}/ does not exist yet, run_command \`mkdir -p ${fixesDir(run.id)}\` once. Convert it with run_command, <generated> = the file name your image tool reported:`,
     `   \`${cmd}\``,
     ...(others.length ? [`   If that converter is missing, in order: ${others.map((c) => `\`${c}\``).join(" , then ")}`] : []),
@@ -589,6 +589,7 @@ export function checksOf(t: FixTicket): Check[] {
     { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock (within about 15%)?" },
     { key: "set", ask: "does the drawing add no large object or opening that the mock does not have?" },
     { key: "kept", ask: "LOOK at the pane as it is now next to it: is everything that was right there, and that no ask names, still so? Each object the same design and number (chair, rail, posts, lamps, doors, handles, screens, wreck pieces), nothing doubled, lost or turned into another thing, no passage longer or shorter, the light and the style the same." },
+    ...(t.objects?.length ? [{ key: "objects", ask: `LOOK at the sheet of each object with sbr_object({ id }): does the image show it as THAT object, the same shape, parts, number of parts, material and markings: ${t.objects.map((o) => `${o.id} (${o.name})`).join(", ")}? One that is not in the picture or too small to tell is fine.` }] : []),
     ...(t.target ? [{ key: "target", ask: `is every point of the agreed target picture right in the image (sbr_target({ pane: ${t.pane} }) lists them), each thing about the size it has there against the people (within about 15%)?` }] : []),
   ];
 }

@@ -391,6 +391,18 @@ export const ROLE_SCHEMAS: Record<ReviewerRole, RoleSchema> = {
       },
     },
   },
+  /// Every object it compared with its sheet, and what deviates.
+  objects: {
+    objects: {
+      kind: "rows",
+      of: {
+        pane: { kind: "pane", req: true },
+        id: { kind: "string", max: 80, req: true },
+        verdict: { kind: "enum", values: ["same", "differs", "not-seen", "no-sheet"] },
+        note: { kind: "string", max: TEXT },
+      },
+    },
+  },
   /// What it measured with sbr_measure: one row per thing that is off.
   scale: {
     measures: {

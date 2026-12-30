@@ -1874,3 +1874,32 @@ one whose resolution is still argued. When the run closes, all of them are. What
 was decided stays with the finding (`settled`, `ruling`), the arbiter's decisions
 and the report. Deleting is done a few channels a tick. `general` no longer fills
 up within a round either: its oldest posts go.
+
+## Object Sheets
+
+**1.24.0** (`src/objects.ts`). Every object that is seen again has ONE reference
+picture, assigned to it: panes are painted from it and judged by it. The
+`objects` reviewer is a core reviewer (`core.ts`); its findings are never excused
+(`room.ts` `excuseRefused`) and are settled by a new image only.
+
+- **When.** Before the first pane is drawn (`sbr_draw_start` waits for it), else
+  before a fix round paints, for the items of the set plan nobody has looked at,
+  for what the objects reviewer named since, and for sheets that failed.
+  Autonomous runs with a set plan and a model that paints.
+- **`run.object_job`**: `list` (a curator, role `objects`, groups items of one
+  design into one object, says what it looks like and which pane has it right) →
+  `draw` (role `object_artist`, one object per message: three-quarter, front,
+  side and back on plain grey, in the plan's proportions) → `check` (the curator
+  accepts or rejects; three tries, then the object goes without until the next
+  round). Silent sessions are nudged, replaced once, then given up: a run never
+  stops for a sheet.
+- **Then** the objects reviewer alone looks at every pane the new sheets are in
+  (`review.stage` `objects`), so what deviates is painted in the same round.
+- **Where they are used**: every pane brief and fix ticket names the sheets of
+  the objects in view (`objectLines`); the arbiter's check `objects` on a new
+  image; `sbr_brief` of the reviewer (`object_sheets`, `objects_in_pane`); the
+  Objects tab (`GET run?part=objects`).
+- What a camera has in view is estimated from the items' middles and the walls
+  (`itemsInView`): the block picture is exact and too slow for every pane.
+- Tools: `sbr_object` (look), `sbr_object_set` (curator, objects reviewer),
+  `sbr_object_image` (object artist).

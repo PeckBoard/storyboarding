@@ -17,6 +17,7 @@ import type { Op } from "./records";
 import { getLedgerEntry } from "./records";
 import type { MockObject } from "./setMock";
 import { getDoc, getEnv, getImageMeta, getPanes, nowIso, putDoc, putImage, readImage, requireRun } from "./store";
+import { isObjectSheet } from "./objects";
 import { type EnvCamera, type EnvPosition, type ReviewerRole, type Run, LIMITS } from "./types";
 import { argsOf, boxArg, isObj, onlyKeys, optString, paneArg, reqEnum, reqString } from "./validate";
 
@@ -50,6 +51,7 @@ const HOW =
 
 function howFor(role: ReviewerRole): string {
   if (WORD_ROLES.includes(role)) return `${HOW}; or { kind: "words", note, words } the exact words, order or sound it should have`;
+  if (role === "objects") return 'example is the object\'s sheet: { kind: "picture", note, file: "<its sheet path>", box? }, or, for an object without one, the pane that has it right: { kind: "picture", note, pane, box }';
   if (role === "anatomy") return `${HOW}; or { kind: "pose", note, figures, cover?, move? } the right pose, as sbr_pose takes it (measure it first with sbr_pose({ pane, figures }))`;
   return HOW;
 }
@@ -100,7 +102,7 @@ export function exampleArg(run: Run, role: ReviewerRole, pane: number, sbRev: nu
     if (raw.pane !== undefined && raw.pane !== null) throw new Error("example takes pane or file, not both");
     if (role === "cold_read") throw new Error("the cold reader reads the boards only; name a pane");
     const ref = run.references.find((r) => r === file) ?? run.references.find((r) => file.startsWith(`${r.replace(/\/+$/, "")}/`));
-    if (!ref || file.includes("..")) throw new Error(`example.file must be a reference of the run: ${run.references.join(", ") || "it has none"}`);
+    if ((!ref && !isObjectSheet(run.id, file)) || file.includes("..")) throw new Error(`example.file must be a reference of the run: ${run.references.join(", ") || "it has none"}`);
     ex.of = { pane: null, label: file.split("/").pop()!, path: file, sha: storeReference(file), box };
     return ex;
   }

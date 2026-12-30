@@ -10,6 +10,7 @@
 // counter is reset instead.
 
 import { targetEnded } from "./target";
+import { objectSessions, objectsEnded } from "./objects";
 import { orchestrateSend } from "./host";
 import { failRun, pauseForOwner, resumeFromPause } from "./runs";
 import {
@@ -95,6 +96,7 @@ export function orchestratorHasWork(run: Run, reviews: Review[]): boolean {
   if (!isLive(run)) return false;
   if (reviews.some((r) => r.status === "batching" || r.status === "running")) return false;
   if (artistBusy(run)) return false;
+  if (run.object_job) return false;
   // The fix desk is painting: its proposals are the next move.
   if (fixDeskBusy(run)) return false;
   // An issue thread is debating or its decision is being applied.
@@ -149,6 +151,13 @@ function agentEnded(payload: any): Record<string, unknown> {
   threadsEnded(fresh, sid);
   // An originator that owed a pending resolution an answer: nudge, then the owner.
   roomEnded(getRun(fresh.id) ?? fresh, sid);
+  // A session that makes object sheets (objects.ts).
+  if (objectSessions(fresh).includes(sid)) {
+    const limit = limitReason(payload);
+    if (limit) return pauseForLimit(fresh, sid, entry.role, limit);
+    return objectsEnded(getRun(fresh.id) ?? fresh, sid) ?? { ok: true };
+  }
+  if (entry.role === "object_artist") return { ok: true };
   if (entry.role === "orchestrator") return orchestratorEnded(fresh, sid, payload);
   if (entry.role === "artist") return artistEnded(fresh, sid, payload);
   if (entry.role === "arbiter") return arbiterTurnEnded(fresh, sid, payload);

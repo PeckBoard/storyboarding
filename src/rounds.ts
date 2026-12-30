@@ -20,6 +20,7 @@
 import { startClosing, triagePending } from "./autopilot";
 import { type FixAsk, type FixTicket, editOfCurrent, fixSeveritiesOf, getRound, isRestage, learned, listRounds, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
 import { coreOnly, workable } from "./core";
+import { objectLines, objectsIn } from "./objects";
 import { submitChange } from "./flow";
 import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
@@ -67,7 +68,7 @@ export function capReason(run: Run, entries: LedgerLite[], changesDone: number):
 }
 
 /// The finished review the round works on; null while one runs.
-function workReview(run: Run): Review | null {
+export function workReview(run: Run): Review | null {
   const reviews = listReviews(run);
   if (reviews.some((r) => r.status === "running")) return null;
   return [...reviews].reverse().find((r) => r.status === "done") ?? null;
@@ -511,6 +512,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     const tries = learned(run, rounds, pane.label, index, pane.image, !whole && !others.length);
     const past = { ...tries, ...(mock && !tries.start ? editOfCurrent(run, rounds, pane.label, index, { sha: pane.image, path: pane.image_path }, own) : {}) };
     const anchor = mock ? anchorOf(index) : null;
+    const objects = whole ? objectsIn(run, index).map((o) => ({ id: o.id, name: o.name })) : [];
     tickets.push({
       id: `FX-${review.id.slice(-6)}-${index}`,
       pane: index,
@@ -525,6 +527,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       ...(whole ? { whole: true } : {}),
       ...(mock ? { mock: true } : {}),
       ...(anchor ? { anchor } : {}),
+      ...(objects.length ? { objects } : {}),
       ...(run.extension ? { ext: run.extension.at } : {}),
       ...(whole && points ? { points } : {}),
       ...(whole || others.length ? {} : { kind: "limb" as const }),
@@ -552,12 +555,15 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
 export function paneFacts(run: Run, label: string): string[] {
   const plan = run.mode === "write" ? getShotPlan(run.id, Number(run.shot_plan_rev) || 0) : null;
   const i = plan?.findIndex((p) => p.id === label) ?? -1;
-  if (!plan || i < 0) return run.references.length ? [`- References: ${run.references.join(", ")}`] : [];
+  if (!plan || i < 0) {
+    const pane = getPanes(run.id, run.sb_rev).findIndex((p) => p.label === label);
+    return [...(run.references.length ? [`- References: ${run.references.join(", ")}`] : []), ...(pane >= 0 ? objectLines(run, pane) : [])];
+  }
   const row = placedPlan(run, plan)[i];
   const onModel = onModelLine(run, row.cast, firstDrawnByCast(plan, getDrawing(run.id), label));
   const look = lookLine(run, i, row.cast);
   const at = getPanes(run.id, run.sb_rev).findIndex((p) => p.label === label);
-  return ["", "The shot row:", ...paneRowLines(row), ...(onModel ? [onModel] : []), ...(look ? [look] : []), ...(run.references.length ? [`- References: ${run.references.join(", ")}`] : []), ...(at >= 0 ? storyLines(run, [at]) : [])];
+  return ["", "The shot row:", ...paneRowLines(row), ...(onModel ? [onModel] : []), ...(look ? [look] : []), ...(run.references.length ? [`- References: ${run.references.join(", ")}`] : []), ...(at >= 0 ? [...storyLines(run, [at]), ...objectLines(run, at)] : [])];
 }
 /// RESTAGE findings change their pane's row in the shot plan too, in the
 /// reviewer's own words, as a redraw does (writeTools.ts `redrawLedger`).

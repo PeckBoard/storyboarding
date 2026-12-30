@@ -40,6 +40,7 @@ import { exampleLines } from "./examples";
 import { envScope, submitChange, tick } from "./flow";
 import { decidedArtFix } from "./threads";
 import { workable } from "./core";
+import { objectLines } from "./objects";
 import { autoRedrawRestage, latestFinding } from "./writeTools";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, readFileBase64 } from "./host";
 import { imageSize, contentId } from "./image";
@@ -121,6 +122,12 @@ export interface FixProposal {
   at: string;
 }
 
+/// An object with a sheet that the pane of a ticket shows (objects.ts).
+export interface TicketObject {
+  id: string;
+  name: string;
+}
+
 export type TicketStatus = "queued" | "briefed" | "proposed" | "accepted" | "rejected" | "conflict";
 
 export interface FixTicket {
@@ -169,6 +176,8 @@ export interface FixTicket {
   hint?: PoseGuide;
   /// An accepted drawing of the same room, for how the set looks (rounds.ts).
   anchor?: { pane: number; label: string; path: string };
+  /// The objects with a sheet that the pane shows (objects.ts).
+  objects?: TicketObject[];
   /// Sessions that stopped on this ticket without handing anything in.
   stalls?: number;
   /// The version of the pane's target picture the reviewers agreed on
@@ -678,7 +687,7 @@ function startBrief(run: Run, t: FixTicket, cmd: string, others: string[], out: 
     ...blockAsks(t),
     ...paneFacts(run, t.label),
     "",
-    `1. LOOK at ${s.path} with your image viewer${t.mock ? `, at sbr_set_mock({ pane: ${t.pane} }) for where everything belongs,` : ""} and at the character sheets named above.`,
+    `1. LOOK at ${s.path} with your image viewer${t.mock ? `, at sbr_set_mock({ pane: ${t.pane} }) for where everything belongs,` : ""} and at the character and object sheets named above.`,
     `2. Generate ONE image with ${s.path} as the picture to edit (open it last) and the sheets as references only:`,
     "   \"Change only this: <what was wrong, in one or two sentences>. Everything else stays exactly as it is: every object, edge, size and",
     "   place, the camera, the characters' pose, faces and costume where they are right, the light and the style.\" Then end your turn.",
@@ -716,6 +725,7 @@ function patchFreeBrief(run: Run, t: FixTicket, out: string): string {
     ...pastLines(t),
     ...exampleLines(run, t.asks, !!t.mock),
     ...mockLines(t),
+    ...objectLines(run, t.pane),
     "",
     `1. sbr_pane_image({ pane: ${t.pane} }) and LOOK at it: everything the asks do not name has to be the same in your image.`,
     `2. Generate ONE image with ${t.orig_path} as the picture to edit (open it last):`,
@@ -784,6 +794,7 @@ export function ticketBrief(run: Run, t: FixTicket): string {
     ...pastLines(t),
     ...exampleLines(run, t.asks, !!t.mock),
     ...mockLines(t),
+    ...objectLines(run, t.pane),
     "",
     `1. sbr_pane_image({ pane: ${t.pane} }) and look at it.`,
     "2. Generate ONE edited image of the whole pane fixing only these asks, then end your turn.",

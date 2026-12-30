@@ -3,8 +3,8 @@
 
 // ── Roles ───────────────────────────────────────────────────────────────────
 
-/// The thirteen reviewer roles, in the plan's and the design's order (`scale`
-/// came with 1.16.0, `emotion` with 1.18.0).
+/// The fourteen reviewer roles, in the plan's and the design's order (`scale`
+/// came with 1.16.0, `emotion` with 1.18.0, `objects` with 1.24.0).
 export const REVIEWER_ROLES = [
   "dialogue",
   "anatomy",
@@ -19,6 +19,7 @@ export const REVIEWER_ROLES = [
   "inventory",
   "scale",
   "emotion",
+  "objects",
 ] as const;
 
 export type ReviewerRole = (typeof REVIEWER_ROLES)[number];
@@ -37,6 +38,8 @@ export const ROLES = [
   /// The arbiter (docs/WRITER.md, Autonomous Runs): decides what the run's
   /// sessions could not settle. Created by the plugin, never by a session.
   "arbiter",
+  /// Paints the object sheets (objects.ts). Created by the plugin.
+  "object_artist",
   /// The storyboard guide (ask.ts): the owner's chat about the run. It has no
   /// part in it.
   "guide",
@@ -81,6 +84,8 @@ export const ROLE_INFO: Record<Role, { name: string; initials: string; colour: s
   inventory: { name: "Inventory", initials: "IN", colour: "#b6e36b" },
   scale: { name: "Scale", initials: "SL", colour: "#e0a3ff" },
   emotion: { name: "Emotion", initials: "EM", colour: "#ff9f7a" },
+  objects: { name: "Objects", initials: "OB", colour: "#6fd0ff" },
+  object_artist: { name: "Object artist", initials: "OA", colour: "#ffcf9e" },
   environment_builder: { name: "Environment builder", initials: "EB", colour: "#8be3ff" },
   findings_reviewer: { name: "Findings reviewer", initials: "FR", colour: "#c0c6d4" },
   artist: { name: "Artist", initials: "AR", colour: "#ffb86b" },
@@ -353,7 +358,7 @@ export interface RunSettings {
   autonomous?: boolean;
   /// The arbiter's model (it must read images); absent = a reviewer's.
   arbiter_model?: string;
-  /// Anatomy, environment and geospatial first, the others once those have
+  /// Anatomy, environment, geospatial and objects first, the others once those have
   /// nothing open (core.ts). Absent = true.
   core_first?: boolean;
 }
@@ -518,6 +523,9 @@ export interface Run {
   target_job?: { review_id: string; panes: number[]; pass: number; at: string; sessions: Record<string, string>; nudged?: string[]; silent?: string[] } | null;
   /// Panes the reviewers that come after the core ones still have to see (core.ts).
   later_panes?: number[];
+  /// The object sheets being made, and the round that was started for (objects.ts).
+  object_job?: import("./objects").ObjectJob | null;
+  object_round?: string;
   /// The run room is being emptied of what was posted before this (room.ts).
   room_clear?: { before: string; all: boolean } | null;
   created_at: string;
@@ -782,9 +790,10 @@ export interface Review {
   /// Its findings need an example picture (examples.ts): set when it starts, so
   /// a review under way when the plugin was updated goes on as it began.
   examples?: boolean;
-  /// `core`: anatomy, environment and geospatial only; `rest`: the others
-  /// (core.ts). Absent: everybody.
-  stage?: "core" | "rest";
+  /// `core`: the core reviewers only; `rest`: the others (core.ts);
+  /// `objects`: the objects reviewer alone, after new sheets (objects.ts).
+  /// Absent: everybody.
+  stage?: "core" | "rest" | "objects";
   created_at: string;
   started_at: string | null;
   finished_at: string | null;

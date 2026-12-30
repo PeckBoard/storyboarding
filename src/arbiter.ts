@@ -308,7 +308,8 @@ export function arbiterPrompt(run: Run): string {
     "    from. must_change may add points of your own to it, one per line;",
     ...STORY_LINES,
     "  A case that turns on such a question: record the decision FIRST, then decide the case by it.",
-    "- An ANATOMY, ENVIRONMENT or GEOSPATIAL finding is never excused: not \"resolved-by-evidence\", and not \"fixed\" on the",
+    "- Every object with a sheet looks as on that sheet: sbr_object({ id }) shows it. The sheet is right, whatever other panes show.",
+    "- An ANATOMY, ENVIRONMENT, GEOSPATIAL or OBJECTS finding is never excused: not \"resolved-by-evidence\", and not \"fixed\" on the",
     "  drawing it was found on (both are refused). It is \"open\" with must_change until a new image no longer has it. When the",
     "  SET PLAN is what is wrong for an environment or geospatial one, say so in must_change: correcting the plan settles it too.",
     "- When in doubt keep a finding open: a wrong \"fixed\" hides a problem for good.",
@@ -642,7 +643,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
 
 /// Checks on the set alone: one of them may be off in an accepted image when the
 /// asks about it are kept open.
-const SET_CHECKS: readonly string[] = ["sides", "depth", "set", "target"];
+const SET_CHECKS: readonly string[] = ["sides", "depth", "set", "target", "objects"];
 
 /// Was the image made from a picture of what is expected?
 function hasGuide(run: Run, t: FixTicket): boolean {
@@ -878,7 +879,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
     // The next image is an edit of this one: a wrong layout would stay.
     if (near && guided) {
       const given = a.checks && typeof a.checks === "object" ? (a.checks as Record<string, any>) : {};
-      const off = checksOf(t).filter((q) => q.key !== "figure" && q.key !== "kept").find((q) => given[q.key]?.ok !== true || str(given[q.key]?.saw).length < 8);
+      const off = checksOf(t).filter((q) => q.key !== "figure" && q.key !== "kept" && q.key !== "objects").find((q) => given[q.key]?.ok !== true || str(given[q.key]?.saw).length < 8);
       if (off) throw new Error(`nearly_right means the layout is right, so checks.${off.key} must be ok: true with what you saw. ${off.ask} If it is not, reject without nearly_right`);
     }
     return rejectTicket(run.id, t.id, by, reason, near);

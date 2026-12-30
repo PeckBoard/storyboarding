@@ -9,7 +9,7 @@ import { forgetChecks } from "../src/autopilot";
 import { getRound, ticketBrief } from "../src/fixdesk";
 import { ledgerLite } from "../src/records";
 import { drawSetMock } from "../src/setMock";
-import { getEnv, getPanes, getReview, putEnv, putRun, putShotPlan } from "../src/store";
+import { getEnv, getPanes, getReview, putDoc, putEnv, putRun, putShotPlan } from "../src/store";
 import { buildPaneTickets } from "../src/rounds";
 import { ORC } from "./seed";
 import { TARGET_LIMITS, getTarget } from "../src/target";
@@ -61,6 +61,8 @@ function closed(): Auto {
   ended("fr-1");
   expect(run(s.runId).status).toBe("closed");
   putEnv(galley(s.runId));
+  // No object needs a sheet here (objects.test.ts).
+  putDoc("objects", s.runId, { rows: [], skipped: ["TABLES", "OVEN", "CRATE"], fresh: [] });
   const r = run(s.runId);
   putRun({ ...r, env_rev: 1, converter: "ffmpeg", settings: { ...r.settings, fix_model: FIX_MODEL } } as any);
   vi.setSystemTime(Date.now() + 60_000);
@@ -142,7 +144,7 @@ describe("the target picture of a pane", () => {
     expect(dry).toMatchObject({ would_change: { targets: true }, notes: expect.stringContaining("TARGET PICTURES") });
     const r = run(s.runId);
     expect(r.extension).toMatchObject({ targets: true });
-    expect(r.settings.roles).toEqual(["anatomy", "environment", "scale"]);
+    expect(r.settings.roles).toEqual(["anatomy", "environment", "scale", "objects"]);
     expect(r.settings.models.scale).toBeTruthy();
     const bare = closed();
     putRun({ ...run(bare.runId), env_rev: 0 } as any);

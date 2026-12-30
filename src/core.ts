@@ -1,5 +1,5 @@
 // CORE REVIEWERS FIRST (1.23.0; docs/WRITER.md, Core Reviewers First). Anatomy,
-// environment and geospatial look before anybody else, and only what they find
+// environment, geospatial and (1.24.0) objects look before anybody else, and only what they find
 // is fixed until none of their findings is open on any pane. Then the other
 // reviewers look, in a review of their own, at every pane that changed since
 // they last did (`run.later_panes`). A drawing that changes after that goes
@@ -12,7 +12,7 @@ import { ledgerLite } from "./records";
 import { listReviews } from "./store";
 import { type LedgerLite, type Review, type ReviewKind, type ReviewerRole, type Run, isAutonomous, isLedgerSettled } from "./types";
 
-export const CORE_ROLES: readonly string[] = ["anatomy", "environment", "geospatial"];
+export const CORE_ROLES: readonly string[] = ["anatomy", "environment", "geospatial", "objects"];
 
 export function staged(run: Run): boolean {
   if (!isAutonomous(run) || run.settings.core_first === false) return false;
@@ -29,7 +29,7 @@ export function laterPanes(run: Run): number[] {
 /// the last review they were in?
 export function coreApproved(run: Run): boolean {
   if (ledgerLite(run.id).some((e) => CORE_ROLES.includes(e.role) && !isLedgerSettled(e.status))) return false;
-  const last = [...listReviews(run)].reverse().find((r) => r.status === "done" && r.stage !== "rest");
+  const last = [...listReviews(run)].reverse().find((r) => r.status === "done" && r.stage !== "rest" && r.stage !== "objects");
   return !!last && !Object.values(last.roles).some((r) => CORE_ROLES.includes(r.role) && r.status === "failed");
 }
 
@@ -57,11 +57,13 @@ export function stageFor(run: Run, kind: ReviewKind): "core" | null {
 
 export function rolesFor(run: Run, stage: Review["stage"]): ReviewerRole[] {
   if (!stage) return run.settings.roles;
+  if (stage === "objects") return ["objects"];
   return run.settings.roles.filter((r) => CORE_ROLES.includes(r) === (stage === "core"));
 }
 
 /// A review is done: which panes the other reviewers still have to see.
 export function noteSeen(run: Run, review: Review): void {
+  if (review.stage === "objects") return;
   if (review.stage === "core") run.later_panes = [...new Set([...laterPanes(run), ...review.scope])].sort((a, b) => a - b);
   else if (laterPanes(run).length) run.later_panes = laterPanes(run).filter((p) => !review.scope.includes(p));
 }
@@ -71,12 +73,12 @@ export function noteSeen(run: Run, review: Review): void {
 export function changesDone(run: Run): number {
   const reviews = listReviews(run);
   const first = reviews.findIndex((r) => r.stage === "rest" && r.status === "done");
-  return reviews.slice(first + 1).filter((r) => r.kind === "change" && r.status === "done" && r.stage !== "rest").length;
+  return reviews.slice(first + 1).filter((r) => r.kind === "change" && r.status === "done" && r.stage !== "rest" && r.stage !== "objects").length;
 }
 
 /// The changes the other reviewers have not seen yet.
 export function laterChanges(run: Run): string[] {
-  const reviews = listReviews(run).filter((r) => r.status === "done");
+  const reviews = listReviews(run).filter((r) => r.status === "done" && r.stage !== "objects");
   let from = 0;
   reviews.forEach((r, i) => {
     if (r.stage !== "core") from = i + 1;

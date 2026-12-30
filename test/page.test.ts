@@ -455,7 +455,7 @@ describe("reviewer views", () => {
 
   // The artist's view belongs to write runs: pageWriter.test.ts covers it.
   // The design's scenario (airlock.mjs) has the eleven reviewers of before 1.16.0: no scale session.
-  for (const role of (LENS_ROLES as string[]).filter((r) => r !== "artist" && r !== "scale" && r !== "emotion")) {
+  for (const role of (LENS_ROLES as string[]).filter((r) => r !== "artist" && r !== "scale" && r !== "emotion" && r !== "objects")) {
     it(`${role}: opens from its session, draws its view and returns with ← Overview`, () => {
       const { el, calls } = view();
       const row = qa(el, "sb-session").find((r) => r.dataset.role === role)!;

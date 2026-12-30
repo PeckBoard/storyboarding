@@ -1006,6 +1006,31 @@ function lensEmotion(ctx) {
   ];
 }
 
+// ── 14 Objects ───────────────────────────────────────────────────────────────
+
+const SAME = { same: ["ok", "Same"], differs: ["bad", "Differs"], "not-seen": ["pend", "Not seen"], "no-sheet": ["warn", "No sheet"] };
+
+function lensObjects(ctx) {
+  const all = rows(rep(ctx, "objects").objects);
+  const off = all.filter((o) => o.verdict === "differs");
+  const doneN = ctx.scope.filter((i) => reached(ctx, "objects", i)).length;
+  return [
+    lensHead(ctx, "objects", "Every object against its own reference picture: the same look in every pane"),
+    h(
+      "div",
+      { class: "kv" },
+      h("div", {}, h("b", { text: String(all.length) }), h("span", { text: "Compared" })),
+      h("div", {}, h("b", { class: off.length ? "red" : "", text: String(off.length) }), h("span", { text: "Differ" })),
+      h("div", {}, h("b", { text: ctx.scope.length ? Math.round((doneN / ctx.scope.length) * 100) + "%" : "—" }), h("span", { text: "Panes checked" })),
+    ),
+    lc(
+      "Objects",
+      "each pane against the object's sheet",
+      all.length ? table(["Pane", "Object", "Verdict", "Note"], [...off, ...all.filter((o) => o.verdict !== "differs")].map((o) => tr([ctx.label(o.pane), h("code", { text: o.id }), o.verdict && SAME[o.verdict] ? K(...SAME[o.verdict]) : K("pend", "—"), o.note || ""]))) : muted("No object compared yet."),
+    ),
+  ];
+}
+
 // ── environment builder (not a reviewer: a summary of the model) ────────────
 
 function lensBuilder(ctx) {
@@ -1110,6 +1135,7 @@ const LENSES = {
   inventory: lensInventory,
   scale: lensScale,
   emotion: lensEmotion,
+  objects: lensObjects,
   environment_builder: lensBuilder,
 };
 

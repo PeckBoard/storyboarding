@@ -514,7 +514,7 @@ function saveEntry(runId: string, id: string, mutate: (e: LedgerEntry) => void):
 /// way to settle them: the set plan of their pane was corrected. What the
 /// geometry engine computed is a reviewer's finding only once its reviewer
 /// confirmed it on the drawing.
-const NEVER_EXCUSED: Record<string, string> = { anatomy: "an anatomy finding", environment: "an environment finding", geospatial: "a geospatial finding" };
+const NEVER_EXCUSED: Record<string, string> = { anatomy: "an anatomy finding", environment: "an environment finding", geospatial: "a geospatial finding", objects: "an objects finding" };
 
 /// What the set plan says of one pane: its camera, who stands where, the set.
 function planOf(run: Run, envRev: number, pane: number): string {
@@ -538,7 +538,7 @@ export function excuseRefused(run: Run, entry: LedgerEntry, status: string): str
   const unconfirmed = entry.provenance === "computed" && !entry.confirmed_by;
   if (!owners && (!NEVER_EXCUSED[entry.role] || unconfirmed)) return null;
   const what = owners ? "the owner's own finding" : NEVER_EXCUSED[entry.role];
-  const bySet = !owners && entry.role !== "anatomy";
+  const bySet = !owners && entry.role !== "anatomy" && entry.role !== "objects";
   if (status === "resolved-by-evidence") {
     return `${entry.id} is ${what}: it cannot be excused, argued away or called no problem. It stays open until a new image of the pane no longer has it${bySet ? ", or the set plan of the pane is corrected" : ""}`;
   }

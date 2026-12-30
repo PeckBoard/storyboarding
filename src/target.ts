@@ -128,7 +128,7 @@ function draw(run: Run, t: Pick<Target, "pane" | "env_rev">, v: Pick<TargetVersi
 // ── Who is asked ────────────────────────────────────────────────────────────
 
 /// Roles that judge a drawing; the cold reader is never shown the set plan.
-const VISUAL: readonly string[] = REVIEWER_ROLES.filter((r) => !(TEXT_ONLY_ROLES as string[]).includes(r) && r !== "cold_read");
+const VISUAL: readonly string[] = REVIEWER_ROLES.filter((r) => !(TEXT_ONLY_ROLES as string[]).includes(r) && r !== "cold_read" && r !== "objects");
 
 function votersOf(run: Run, pane: number, entries: LedgerLite[]): string[] {
   const on = askable(run) as string[];

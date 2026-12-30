@@ -1037,13 +1037,15 @@ export function resumeRun(body: ResumeInput, by: string, guard?: (state: string)
     run.closing = null;
     run.plan_job = null;
     run.target_job = null;
+    run.object_job = null;
+    delete run.object_round;
     run.extension = { rounds, changes: reviews.filter((r) => r.kind === "change" && r.status === "done").length, reviews: reviews.length, counts: [], routed: [], by, at: nowIso(), ...(targets ? { targets: true } : {}) };
     if (targets) retireArbiter(run.id);
-    // Its reviews from here on have a scale reviewer.
-    if (targets && !run.settings.roles.includes("scale")) {
-      const on = new Set<string>([...run.settings.roles, "scale"]);
-      run.settings.roles = REVIEWER_ROLES.filter((r) => on.has(r));
-      run.settings.models = { ...run.settings.models, scale: drawingModel(run) ?? run.model };
+    // Its reviews from here on have a scale and an objects reviewer.
+    for (const role of targets ? (["scale", "objects"] as const) : []) {
+      if (run.settings.roles.includes(role)) continue;
+      run.settings.models = { ...run.settings.models, [role]: drawingModel(run) ?? run.model };
+      run.settings.roles = REVIEWER_ROLES.filter((r) => r === role || run.settings.roles.includes(r));
     }
   }
   run.trial = trial ? { panes: trial, review_id: null } : null;

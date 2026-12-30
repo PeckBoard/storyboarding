@@ -72,8 +72,8 @@ describe("page and routes", () => {
     expect(r.json.defaults).toEqual({ model: "claude:claude-opus-5", batchWindowSec: 60, roundCap: 3 });
     // The eleven reviewers plus the orchestrator, the environment builder,
     // the findings reviewer, the write-mode artist and the fix desk.
-    expect(r.json.roles.length).toBe(19); // 1.10.0: and the arbiter; 1.16.0: and the scale reviewer
-    expect(r.json.roles.filter((x: any) => x.reviewer).length).toBe(13);
+    expect(r.json.roles.length).toBe(21); // 1.10.0: and the arbiter; 1.16.0: and the scale reviewer; 1.24.0: and objects with its artist
+    expect(r.json.roles.filter((x: any) => x.reviewer).length).toBe(14);
     expect(r.json.roles.find((x: any) => x.id === "dialogue")).toMatchObject({ name: "Dialogue", text_only: true });
     expect(r.json.roles.find((x: any) => x.id === "anatomy")).toMatchObject({ text_only: false });
     expect(r.json.phases.map((p: any) => p.id)).toEqual([

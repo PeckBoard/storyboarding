@@ -391,7 +391,7 @@ export function toolResume(args: any, context: any): unknown {
           : p.more_rounds
             ? `Up to ${p.more_rounds} more fix rounds on every pane with open findings.`
             : "The round cap stays as it is; an autonomous run past its cap goes to its arbiter, one last review and its close.") +
-        (p.targets ? " TARGET PICTURES: before a pane is painted its reviewers agree on one picture of what it must show, and a scale reviewer joins the reviews." : ""),
+        (p.targets ? " TARGET PICTURES: before a pane is painted its reviewers agree on one picture of what it must show, and a scale reviewer and an objects reviewer join the reviews. OBJECT SHEETS: every object that is seen again gets one reference picture first, which the panes are painted from." : ""),
       confirm: token(state),
       next: APPLY_NEXT,
     };

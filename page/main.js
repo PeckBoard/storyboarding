@@ -12,6 +12,7 @@
 
 import { HISTORY_CSS } from "./history.js";
 import { INPUT_CSS } from "./input.js";
+import { OBJECTS_CSS } from "./objects.js";
 import { CSS } from "./style.js";
 import { LOOKS_CSS } from "./looks.js";
 import { THREADS_CSS } from "./threads.js";
@@ -128,7 +129,7 @@ const images = createImages(
 // ── routing and state ────────────────────────────────────────────────────────
 
 const style = document.createElement("style");
-style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS + RESTORE_CSS + HISTORY_CSS + INPUT_CSS;
+style.textContent = CSS + LOOKS_CSS + THREADS_CSS + ROOM_CSS + RESUME_CSS + SESSIONS_CSS + MIGRATE_CSS + RESTORE_CSS + HISTORY_CSS + INPUT_CSS + OBJECTS_CSS;
 document.head.appendChild(style);
 
 const app = document.getElementById("app");

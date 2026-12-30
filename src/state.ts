@@ -28,6 +28,7 @@ import { type GeoFact } from "./geometry";
 import { geoForReview, geoForRevision } from "./geo";
 import { isLegacyRun } from "./legacy";
 import { failedRoles, repairNeeded } from "./resume";
+import { objectsView } from "./objects";
 import { tick } from "./flow";
 import { fixDeskView } from "./fixdesk";
 import { arbiterView } from "./arbiter";
@@ -98,6 +99,7 @@ export function roleInfos(): RoleInfo[] {
     "artist",
     "fix_desk",
     "arbiter",
+    "object_artist",
   ];
   return ids.map((id) => ({
     id,
@@ -261,6 +263,7 @@ function threadList(run: Run): (Thread & { posts_cut?: number })[] {
 ///   findings&review=R&from=N    { findings, findings_total } (N from the oldest)
 ///   thread&thread=T             { thread }
 ///   report&from=N               { rows, unsettled } (the final report's open findings)
+///   objects                     { objects, working } (the object sheets)
 ///   decisions&from=N            { decisions, decisions_total } (the arbiter's, oldest first)
 export function runPart(id: unknown, part: string, q: { from?: string; review?: string; thread?: string }): Record<string, unknown> {
   const run = requireRun(id);
@@ -282,7 +285,8 @@ export function runPart(id: unknown, part: string, q: { from?: string; review?: 
   }
   if (part === "report") return { part, from, rows: reportRows(run.id, from), unsettled: getReportHead(run.id)?.unsettled ?? 0 };
   if (part === "decisions") return { part, from, decisions: decisionsFrom(run.id, from), decisions_total: decisionCount(run.id) };
-  throw new Error(`part must be one of ledger, channels, findings, thread, report, decisions; got '${part}'`);
+  if (part === "objects") return { part, ...objectsView(run) };
+  throw new Error(`part must be one of ledger, channels, findings, thread, report, decisions, objects; got '${part}'`);
 }
 /// The computed geometry of the revision the shown review froze, grouped by
 /// pane for the page's 2D and 3D views (PLAN.md, HTTP Routes).
