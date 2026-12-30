@@ -37,7 +37,7 @@ import { checksOf, paneCamera } from "./guides";
 import { decideSide, decideWords, planCases, wordCases } from "./rounds";
 import { decideTarget, targetCase, targetCases, targetEvidence } from "./target";
 import { similarFinder } from "./similar";
-import { STORY_LINES, storyLines } from "./story";
+import { STORY_LINES, fileFlaw, storyLines } from "./story";
 import { arbiterApply, channelPosts, excuseRefused, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
 import { callerOf } from "./sessionTools";
@@ -298,8 +298,9 @@ export function arbiterPrompt(run: Run): string {
     "    `kept` and reject, naming what has to come back;",
     "    BUT WEIGH IT: an image that puts right one or more MAJOR faults and lost only something SMALL (a canister on a counter, one lamp of",
     "    several, a reflection), or has one part too many or too few of something the pane now has worse, is ACCEPTED: checks: { kept: { ok: false,",
-    "    saw: \"<what is missing, and where it was>\" } } and keep with every ask it does not fix. What you name is brought back with the next",
-    "    image of the pane. Ask yourself which of the two drawings you would show; a reject keeps the old one with all its faults;",
+    "    saw: \"<what is missing, added or changed, and where>\" } } and keep with every ask it does not fix (none, when it fixes them all). What",
+    "    you name is put right with the next image of the pane. THE ASKS DECIDE: an image that fixes what it was asked is not rejected for",
+    "    a small point nobody filed (a gap, a shard, a lamp); name it in kept. Ask yourself which of the two drawings you would show; a reject keeps the old one with all its faults;",
     "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
     "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
     "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
@@ -897,7 +898,7 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
       // A better drawing replaces a worse one although the set in it is not all
       // right yet, as long as what is off stays open (1.20.0). Bodies never pass so.
       const mayStay = !!t.whole && SET_CHECKS.includes(q.key);
-      if (!x.ok && !(mayStay && Array.isArray(a.keep) && a.keep.length)) {
+      if (!x.ok && !(mayStay && (q.key === "kept" || (Array.isArray(a.keep) && a.keep.length)))) {
         throw new Error(`checks.${q.key} is not ok (${str(x.saw).slice(0, 120)}), so the image is a reject: better is not fixed${mayStay ? ". When it is clearly better than the pane as it is now, accept it and name in keep every ask it does not fix" : ""}`);
       }
     }
@@ -917,6 +918,8 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
       mine.lost = clip(str(kept.saw), LIMITS.note);
       putRound(round);
     }
+    // Nothing is left open on it: the flaw itself has to bring the next image.
+    if (!keep.length && pane) return { ...out, filed: fileFlaw(run.id, pane.index, clip(str(kept.saw), LIMITS.note)) };
   }
   return out;
 }

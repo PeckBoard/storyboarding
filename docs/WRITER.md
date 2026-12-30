@@ -1857,6 +1857,9 @@ something small is accepted with `kept` `ok: false`, as long as an ask stays ope
 (`keep`). What it lost is stored on the ticket (`lost`), and the next ticket of the
 pane brings it back (`restore`). S9-08 had kept a drawing with fourteen faults
 because the far better one had nine posts instead of eight and a lamp less.
+**1.24.3**: also when the image fixes every ask; what `kept` names then becomes a
+MINOR environment finding of its own (`story.ts` `fileFlaw`). S9-39 was rejected in
+three rounds, each time for another point nobody had filed.
 
 ## Core Reviewers First
 

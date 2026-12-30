@@ -289,8 +289,6 @@ describe("the target picture of a pane", () => {
     const yes = { ...b.say, decision: "accept", reason: "The figure is right and the room reads far better than before." };
     // Never with a wrong body, and never without keeping what is off open.
     expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["figure"]), keep: [oven] }, b.me)).toContain("checks.figure is not ok");
-    // Something small that got lost is no reason to keep the worse drawing, as long as an ask stays open to bring it back with.
-    expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["kept"]) }, b.me)).toContain("checks.kept is not ok");
     expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["depth"]) }, b.me)).toContain("accept it and name in keep every ask it does not fix");
     const old = getPanes(s.runId, run(s.runId).sb_rev)[3].image;
     ok("sbr_arbiter_decide", { ...yes, checks: { ...checks(["depth"]), kept: { ok: false, saw: "the canister on the left counter is gone" } }, keep: [oven] }, b.me);
@@ -319,6 +317,27 @@ describe("the target picture of a pane", () => {
     expect(status(oven)).toBe("fixed");
     expect(four().anchor).toMatchObject({ pane: 3, label: "S4-04", path: expect.stringContaining("/fixes/") });
     expect(ticketBrief(run(s.runId), four())).toContain("SET REFERENCE: pane 3 (S4-04) is an ACCEPTED drawing of this room");
+  });
+
+  it("accepts an image that fixes all it was asked although it has a small new flaw, which becomes a finding of its own", () => {
+    const s = closed();
+    begin(s);
+    vi.setSystemTime(Date.now() + TARGET_LIMITS.passMs + 1000);
+    timer();
+    const { t, sid } = desk(s);
+    ok("sbr_pose", { ticket_id: t.id, figures: [STANDS] }, sid);
+    const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
+    s.host.files[path] = png(100, 80, "fine");
+    ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
+    ended(sid);
+    const me = arb(s);
+    const c = ok("sbr_arbiter_next", {}, me).case;
+    for (const x of [{ pane: 3 }, { pane: 3, fix: c.fix_image.ticket }, { pane: 3, guide: c.fix_image.ticket }]) ok("sbr_pane_image", x, me);
+    const all = Object.fromEntries(c.fix_image.checks.map((q: any) => [q.key, { ok: true, saw: "as in the block picture" }]));
+    const out = ok("sbr_arbiter_decide", { case_id: c.case_id, evidence: c.evidence, decision: "accept", reason: "Hands and oven are right, one lamp too many.", checks: { ...all, kept: { ok: false, saw: "an extra lamp low on the left wall" } } }, me);
+    expect(out).toMatchObject({ status: "accepted", filed: expect.stringMatching(/^SB-F/) });
+    const open = ledgerLite(s.runId).filter((e) => e.status === "open");
+    expect(open).toMatchObject([{ id: out.filed, pane: 3, severity: "MINOR", role: "environment", message: expect.stringContaining("an extra lamp low on the left wall") }]);
   });
 
   it("goes to the arbiter when the reviewers are still split after two passes", () => {

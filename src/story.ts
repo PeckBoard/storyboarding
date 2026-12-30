@@ -154,6 +154,20 @@ function fileRedraws(runId: string, d: StoryDecision, panes: number[]): Record<s
   return findings.length ? { findings } : {};
 }
 
+/// A small flaw an accepted image has although it fixes all it was asked
+/// (arbiter.ts): a finding of its own, so that the pane gets another image.
+export function fileFlaw(runId: string, pane: number, text: string): string | null {
+  const run = requireRun(runId);
+  const review = filingReview(run);
+  if (!review) return null;
+  const words = clip(text, LIMITS.fix);
+  const input: FindingInput = { role: "environment", pane, severity: "MINOR", message: clip(`Lost or added when the pane was repainted: ${text}`, LIMITS.message), evidence: "The arbiter, comparing the pane before and after", fix: clip(`Put this right and change nothing else: ${text}`, LIMITS.fix), box: null, decision: true };
+  const ex: Example = { kind: "words", pane, note: "what has to be put right", sha: getPanes(run.id, run.sb_rev)[pane]?.image ?? null, env_rev: Number(run.env_rev) || 0, words, by_session: "", at: nowIso() };
+  const f = recordFinding(run, review, input, (x) => [exampleOp(run.id, x.ledger_id, ex)]);
+  noteTriaged(requireRun(run.id), f.ledger_id);
+  return f.ledger_id;
+}
+
 // ── The owner's side ────────────────────────────────────────────────────────
 
 /// The newest review that has run, which an owner's finding is filed in.
