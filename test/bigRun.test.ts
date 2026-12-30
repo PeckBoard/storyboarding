@@ -58,7 +58,8 @@ const CASES: [string, (() => any), number, number, number][] = [
   ["sbr_room_read channel", () => ok("sbr_room_read", { channel: didOf(10) }, FR), 30, 350, 60],
   ["sbr_room_post", () => ok("sbr_room_post", { channel: didOf(9), kind: "note", text: "Nothing changed; still paused." }, FR), 45, 600, 10],
   ["sbr_ledger_update", () => ok("sbr_ledger_update", { ledger_id: didOf(8), status: "open", note: "Keep it." }, FR), 80, 2200, 10],
-  ["sbr_brief", () => ok("sbr_brief", { review_id: "rvbig3", role: "findings_reviewer" }, FR), 70, 1900, 160],
+  // One more read per entry of the batch (at most TRIAGE_BATCH, 40): what the painter would be told (1.24.8).
+  ["sbr_brief", () => ok("sbr_brief", { review_id: "rvbig3", role: "findings_reviewer" }, FR), 90, 1900, 160],
   ["agent.ended", () => ended(FR.sessionId), 70, 1700, 5],
 ];
 

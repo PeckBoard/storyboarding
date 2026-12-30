@@ -60,6 +60,7 @@ import { assertMayReraise, originatorOf, requestLedgerStatus, settledRationales 
 import type { LedgerLite } from "./types";
 import { assertRelPath } from "./validate";
 import { correctFix, noteTriaged } from "./fixdesk";
+import { fixTexts } from "./rounds";
 import { fixImageSha, noteLooked } from "./arbiter";
 import { takeTriageBatch } from "./autopilot";
 import { similarFinder } from "./similar";
@@ -896,6 +897,8 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
     : unresolved.length > BRIEF_LEDGER_MAX
       ? unresolved.map((e, i) => ({ e, i })).sort((x, y) => rank(x.e) - rank(y.e) || x.i - y.i).slice(0, BRIEF_LEDGER_MAX).map((x) => x.e)
       : unresolved;
+  // A batch is small; a whole ledger's texts would not fit one answer.
+  const fixes = batch ? fixTexts(fresh, shown) : null;
   return {
     review: { id: review.id, kind: review.kind, label: review.label, status: review.status },
     role: "findings_reviewer",
@@ -918,6 +921,7 @@ function findingsBrief(reviewId: string, sid: string, entry: ReturnType<typeof g
         severity: e.severity,
         status: e.status,
         message: e.message,
+        ...(fixes ? { fix: fixes.get(e.id) ?? "" } : {}),
         originator_role: e.originator?.role ?? e.role,
         pending_resolution: e.pending_resolution
           ? { id: e.pending_resolution.id, status: e.pending_resolution.status, disputed: e.pending_resolution.disputed }

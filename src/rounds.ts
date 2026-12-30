@@ -411,6 +411,13 @@ function newestFindings(run: Run, ids: string[]): Map<string, Finding> {
   return out;
 }
 
+/// What the painter would be told for each entry, for the one who triages it
+/// (1.24.8): it cannot correct a text it never sees.
+export function fixTexts(run: Run, rows: LedgerLite[]): Map<string, string> {
+  const found = newestFindings(run, rows.map((e) => e.id));
+  return new Map(rows.map((e) => [e.id, (e.ruling ? getLedgerEntry(run.id, e.id)?.ruling?.text : null) || decidedArtFix(run.id, e.id) || found.get(e.id)?.fix || ""]));
+}
+
 const RANK: Record<Severity, number> = { BLOCKER: 0, MAJOR: 1, MINOR: 2 };
 const FULL: [number, number, number, number] = [0, 0, 1, 1];
 

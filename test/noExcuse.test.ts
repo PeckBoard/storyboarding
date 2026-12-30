@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { getLedgerEntry, ledgerLite, saveLedgerEntry } from "../src/records";
 import { buildTickets } from "../src/fixdesk";
 import { arbiterApply, excuseRefused } from "../src/room";
+import { fixTexts } from "../src/rounds";
 import { latestFinding } from "../src/writeTools";
 import { getPanes, getReview, putPanes, putReview, putRun } from "../src/store";
 import { BOX, ended, err, ok, post, reviewAs, run, seedAuto } from "./autoSeed";
@@ -94,7 +95,7 @@ describe("what a finding asks for", () => {
     reviewAs(s.reviewId, "character", { sessionId: "r-c" });
     const id = ledgerLite(s.runId)[0].id;
     const fr = { sessionId: "fr-1" };
-    ok("sbr_brief", { review_id: s.reviewId, role: "findings_reviewer" }, fr);
+    expect(ok("sbr_brief", { review_id: s.reviewId, role: "findings_reviewer" }, fr).ledger[0]).toMatchObject({ ledger_id: id, fix: "Keep the palm prompt." });
     // A note alone changes nothing, and the answer says so.
     const plain = ok("sbr_ledger_update", { ledger_id: id, status: "open", note: "No palm prompt." }, fr);
     expect(plain).toMatchObject({ applied: false, note_stored: false, next: expect.stringContaining("NOT stored") });
@@ -114,6 +115,7 @@ describe("what a finding asks for", () => {
     arbiterApply(run(s.runId), id, "open", "arb", "Still there.", "Show the palm.");
     ok("sbr_ledger_update", { ledger_id: id, status: "open", fix: "Blank blue screen." }, fr);
     expect(getLedgerEntry(s.runId, id)!.ruling!.text).toBe("Blank blue screen.");
+    expect(fixTexts(run(s.runId), ledgerLite(s.runId)).get(id)).toBe("Blank blue screen.");
     // Proposed to be opened again with the right text: stored as well.
     saveLedgerEntry(s.runId, { ...getLedgerEntry(s.runId, id)!, status: "fixed", ruling: null });
     ok("sbr_ledger_update", { ledger_id: id, status: "open", note: "It came back.", fix: "Pale blue screen." }, fr);

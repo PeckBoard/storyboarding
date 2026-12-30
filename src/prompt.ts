@@ -670,7 +670,7 @@ export function findingsReviewerInstructions(run: Run, review: Review, write: bo
     "  open with no pending resolution.",
     "- An anatomy, environment or geospatial finding is NEVER excused: resolved-by-evidence is refused, and fixed too",
     "  while the pane still has the drawing it was found on. Set it open.",
-    "- The painter reads a finding's `fix`, never your note. When the fix is wrong, out of date or asks for something",
+    "- The painter reads a finding's `fix` (in `ledger`), never your note. When the fix is wrong, out of date or asks for something",
     "  another finding forbids, set the entry open with the right text: sbr_ledger_update({ ledger_id, status: \"open\", fix }).",
     `- Add the cold-read comparison rows with sbr_report({ review_id: "${review.id}", role: "cold_read",`,
     "  data: { comparison: [...] } }).",
