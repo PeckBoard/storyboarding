@@ -6,7 +6,7 @@ import { forgetChecks } from "../src/autopilot";
 import { CORE_ROLES } from "../src/core";
 import { getRound, ticketBrief } from "../src/fixdesk";
 import { checksOf } from "../src/guides";
-import { itemsInView, objectsDoc, objectsIn } from "../src/objects";
+import { itemsInView, objectsDoc, objectsIn, sheetChangedSince } from "../src/objects";
 import { ledgerLite } from "../src/records";
 import { getEnv, listReviews, putEnv, putRun } from "../src/store";
 import { type EnvModel, REVIEWER_ROLES, emptyEnv } from "../src/types";
@@ -244,6 +244,39 @@ describe("object sheets", () => {
     for (let k = 0; k < 12 && run(t.runId).object_job; k++) ended(curator(t));
     expect(run(t.runId).object_job).toBeNull();
     expect(run(t.runId).status).toBe("reviewing");
+  });
+
+  it("lets a wrong description be corrected; the sheet is painted again and old findings against it may be settled", () => {
+    const s = reopened();
+    name(s);
+    paint(s);
+    paint(s);
+    for (const o of ["OVEN", "CRATE"]) ok("sbr_object_set", { object_id: o, accept: true, why: "It is that very object." }, curator(s));
+    ended(curator(s));
+    timer();
+    const all = listReviews(run(s.runId));
+    const rv = all[all.length - 1];
+    const me = { sessionId: "r-o3" };
+    ok("sbr_brief", { review_id: rv.id, role: "objects" }, me);
+    // Other words without a reason correct nothing.
+    ok("sbr_object_set", { objects: [{ id: "OVEN", name: "Electric oven", looks: "Two knobs." }] }, me);
+    expect(objectsDoc(s.runId).rows[0]).toMatchObject({ status: "approved", looks: OBJECTS[0].looks });
+    ok("sbr_object_set", { objects: [{ id: "CRATE", name: "Supply crate", looks: "Ribbed box, two latches, four feet.", keep_sheet: true }], why: "The feet were not named." }, me);
+    expect(objectsDoc(s.runId).rows[1]).toMatchObject({ status: "approved", looks: "Ribbed box, two latches, four feet." });
+    vi.setSystemTime(Date.now() + 1000);
+    ok("sbr_object_set", { objects: [{ id: "OVEN", name: "Electric oven", looks: "Boxy, a sliding door, four knobs." }], why: "The set plan has a sliding door." }, me);
+    expect(objectsDoc(s.runId).rows[0]).toMatchObject({ status: "wanted", path: null, tries: 0, versions: [{ why: expect.stringContaining("sliding door") }] });
+    expect(objectsIn(run(s.runId), 3).map((o) => o.id)).toEqual(["CRATE"]);
+    const then = rv.started_at;
+    expect(sheetChangedSince(run(s.runId), "OVEN: hinged door", then)).toBe(true);
+    expect(sheetChangedSince(run(s.runId), "SB-F010: OVEN: hinged door", then)).toBe(true);
+    expect(sheetChangedSince(run(s.runId), "OVEN-2: hinged door", then)).toBe(false);
+    expect(sheetChangedSince(run(s.runId), "OVEN: hinged door", new Date(Date.now() + 1000).toISOString())).toBe(false);
+    // The next job paints it before the round paints.
+    reviewAs(rv.id, "objects", me);
+    timer();
+    expect(job(s)).toMatchObject({ stage: "draw", current: "OVEN" });
+    expect(said(s, job(s).painter!)[0]).toContain("a sliding door");
   });
 
   it("survives a new set plan: only items nobody has looked at are asked about", () => {

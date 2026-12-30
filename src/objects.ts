@@ -168,6 +168,19 @@ export function objectLines(run: Run, pane: number): string[] {
   ];
 }
 
+/// Every story decision of the run: a sheet that contradicts one spoils every pane.
+function decisions(run: Run): string[] {
+  return storyLines(run, paneLabels(run).map((_, i) => i), 40);
+}
+
+/// Was the object of a finding corrected or given another sheet since `then`?
+/// What was measured against the old one says nothing any more (room.ts).
+export function sheetChangedSince(run: Run, message: string, then: string | null): boolean {
+  const text = message.replace(/^\s*(SB-F\d+:\s*)+/, "").toUpperCase();
+  const r = objectsDoc(run.id).rows.filter((x) => new RegExp(`^${x.id.toUpperCase()}(?![A-Z0-9_-])`).test(text))[0];
+  return !!r && !!then && r.at > then;
+}
+
 /// The file of an accepted sheet, for the example of a finding.
 export function isObjectSheet(runId: string, path: string): boolean {
   return objectsDoc(runId).rows.some((r) => r.path === path);
@@ -276,6 +289,8 @@ function listText(run: Run, doc: ObjectsDoc): string {
     ...(doc.rows.length ? ["Objects there are already (an item that is one more copy of such a design goes to it: give its id with the new items):", ...doc.rows.map((r) => `- ${r.id} · ${r.name} · items ${r.items.join(", ") || "none"}`)] : []),
     ...(run.references.length ? [`References of the run, which count before any drawing: ${run.references.join(", ")}`] : []),
     `Manuscript: ${run.manuscript}`,
+    ...decisions(run),
+    "What the story decisions, the set plan and the references say (a sliding door, eight posts) goes before what a drawing shows: drawings may be wrong.",
     "",
     ...(drawn
       ? ["1. LOOK at each object with sbr_pane_image({ pane }) in the panes that show it largest, and choose the pane that has it RIGHT: as the story and the references say, whole, and as most panes show it."]
@@ -322,7 +337,7 @@ function drawText(run: Run, r: ObjectSheet): string {
     ...(item ? [`Its real size: ${item.w} m wide, ${item.d} m deep, ${item.h} m high. The proportions on the sheet are these.`] : []),
     ...(best?.image_path ? [`Pane ${r.best} (${best.label}) has it right: ${best.image_path}. LOOK at it (sbr_pane_image({ pane: ${r.best} })) and take the design from there; what it hides you complete, plainly.`] : []),
     ...(run.references.length ? [`References of the run: ${run.references.join(", ")}`] : []),
-    ...(r.best !== null ? storyLines(run, [r.best]) : []),
+    ...decisions(run),
     ...(past.length ? ["Sheets before this one were rejected; none of it may come back:", ...past.map((v) => `- ${v.why}`)] : []),
     "",
     "Generate ONE image and end your turn:",
@@ -339,6 +354,9 @@ function checkText(run: Run, rows: ObjectSheet[]): string {
     `Storyboarding run ${run.id}: ${rows.length} object sheet${rows.length === 1 ? " is" : "s are"} painted: ${rows.map((r) => `${r.id} (${r.name}${r.best !== null && getPanes(run.id, run.sb_rev)[r.best] ? `, pane ${r.best}` : ""})`).join("; ")}.`,
     "From now on every pane is painted from these and judged by them, so a wrong one spoils them all. For each:",
     "1. LOOK at sbr_object({ id }), and at the pane named with it (sbr_pane_image({ pane })).",
+    ...decisions(run),
+    "   COUNT the parts in every view of the sheet, against its description, the set plan and the decisions: a wrong number spreads into every pane.",
+    "   Is the description itself wrong? Correct it: sbr_object_set({ objects: [{ id, name, looks }], why }), and the sheet is painted again.",
     "2. Is it that very object: shape, parts and their number, proportions, material, markings? Are its views of ONE object that agree with each other? Is there nothing else in the picture?",
     "3. sbr_object_set({ object_id, accept: true, why }), or accept: false with why saying exactly what is wrong: it is painted again.",
     "A small thing the story never shows is no reason to reject. When you are through, end your turn.",
@@ -495,6 +513,7 @@ export function objectsBrief(run: Run, scope: number[]): Record<string, unknown>
   return {
     object_sheets: rows.filter((r) => used.has(r.id)).map((r) => ({ id: r.id, name: r.name, looks: r.looks, sheet: r.path })),
     objects_in_pane: by.filter((b) => b.objects.length),
+    ...(decisions(run).length ? { decisions_on_objects: decisions(run) } : {}),
     objects_note: rows.some((r) => r.status === "approved") ? "By the set plan; the drawing may show more or fewer." : "No object has a sheet yet: compare the panes with each other.",
   };
 }
@@ -536,7 +555,7 @@ export function toolObject(args: any, context: any): unknown {
   };
 }
 
-function addObjects(run: Run, doc: ObjectsDoc, raw: unknown): string[] {
+function addObjects(run: Run, doc: ObjectsDoc, raw: unknown, why: string): string[] {
   if (!Array.isArray(raw) || !raw.length || raw.length > OBJECT_LIMITS.objects) throw new Error(`objects must be a list of 1 to ${OBJECT_LIMITS.objects} objects`);
   const items = new Set((envOf(run)?.items ?? []).map((i) => i.id));
   const count = paneLabels(run).length;
@@ -547,7 +566,7 @@ function addObjects(run: Run, doc: ObjectsDoc, raw: unknown): string[] {
   return raw.map((o, i) => {
     const at = `objects[${i}]`;
     if (!isObj(o)) throw new Error(`${at} must be an object: { id, name, items, looks, best_pane?, panes? }`);
-    onlyKeys(o, ["id", "name", "items", "looks", "best_pane", "panes"], at);
+    onlyKeys(o, ["id", "name", "items", "looks", "best_pane", "panes", "keep_sheet"], at);
     const id = idOf(o.id, `${at}.id`);
     const list = o.items === undefined || o.items === null ? [] : o.items;
     if (!Array.isArray(list) || list.length > OBJECT_LIMITS.items) throw new Error(`${at}.items must be a list of at most ${OBJECT_LIMITS.items} item ids`);
@@ -565,6 +584,22 @@ function addObjects(run: Run, doc: ObjectsDoc, raw: unknown): string[] {
       // More copies of a design that has its sheet: the sheet stays.
       known.items = [...new Set([...known.items, ...own])];
       known.panes = [...new Set([...known.panes, ...panes])].sort((x, y) => x - y);
+      // CORRECTED (1.24.1): what it looks like was wrong. Its sheet is no measure
+      // any more and is painted again, unless only the words were.
+      const looks = reqString(o, "looks", OBJECT_LIMITS.looks, at);
+      if (why && looks !== known.looks) {
+        known.looks = looks;
+        if (o.best_pane !== undefined && o.best_pane !== null) known.best = paneOk(o.best_pane, `${at}.best_pane`);
+        known.at = nowIso();
+        if (o.keep_sheet !== true || known.status !== "approved") {
+          const v = known.versions[known.versions.length - 1];
+          if (v && !v.why) v.why = clip(`Its description was corrected: ${why}`, LIMITS.note);
+          Object.assign(known, { status: "wanted", tries: 0, sha: null, path: null });
+          doc.fresh = doc.fresh.filter((x) => x !== id);
+        }
+        appendActivity(run.id, clip(`Object ${known.name} corrected${known.status === "wanted" ? ", its sheet is painted again" : ""}: ${why}`, LIMITS.activityLine), "info");
+        return id;
+      }
       if (known.status === "approved" && !doc.fresh.includes(id)) doc.fresh.push(id);
       return id;
     }
@@ -617,7 +652,7 @@ export function toolObjectSet(args: any, context: any): unknown {
     const left = doc.rows.filter((x) => x.status === "drawn").map((x) => x.id);
     return { object_id: id, status: r.status, waiting: left, next: left.length ? `Take the next: sbr_object({ id: "${left[0]}" }).` : "All are settled. End your turn." };
   }
-  const added = a.objects === undefined || a.objects === null ? [] : addObjects(run, doc, a.objects);
+  const added = a.objects === undefined || a.objects === null ? [] : addObjects(run, doc, a.objects, optString(a, "why", LIMITS.note));
   const plain = a.not_needed === undefined || a.not_needed === null ? [] : a.not_needed;
   if (!Array.isArray(plain)) throw new Error("not_needed must be a list of item ids");
   if (!added.length && !plain.length) throw new Error("give objects, not_needed, or object_id with accept");
@@ -734,7 +769,7 @@ export const OBJECT_TOOL_SCHEMAS = [
         objects: {
           type: "array",
           maxItems: OBJECT_LIMITS.objects,
-          description: "Things of one design are ONE object. An id that exists gets the items and panes added.",
+          description: "Things of one design are ONE object. An id that exists gets the items and panes added; with why, other looks CORRECT it, and its sheet is painted again.",
           items: {
             type: "object",
             properties: {
@@ -743,6 +778,7 @@ export const OBJECT_TOOL_SCHEMAS = [
               items: { type: "array", items: { type: "string" }, description: "The set plan's items that are it, or copies of it." },
               looks: { type: "string", description: `Shape, parts and how many, material, tone, markings (max ${OBJECT_LIMITS.looks} characters).` },
               best_pane: { type: "integer", minimum: 0, description: "The pane that shows it right, which its sheet is painted from." },
+              keep_sheet: { type: "boolean", description: "With a correction: only the words were wrong, the picture shows it right already." },
               panes: { type: "array", items: { type: "integer", minimum: 0 }, description: "Panes it is in although the set plan has no such item: something carried." },
             },
             required: ["id", "name", "looks"],
@@ -752,7 +788,7 @@ export const OBJECT_TOOL_SCHEMAS = [
         not_needed: { type: "array", items: { type: "string" }, description: "Items with no design of their own: openings, plain walls." },
         object_id: { type: "string", description: "The object whose painted sheet you looked at." },
         accept: { type: "boolean", description: "true: every pane may be painted from it." },
-        why: { type: "string", description: "What you saw; with accept false, exactly what is wrong." },
+        why: { type: "string", description: "What you saw; with accept false, exactly what is wrong. With objects: why the looks of one that exists are corrected." },
       },
       additionalProperties: false,
     },

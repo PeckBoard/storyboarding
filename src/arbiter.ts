@@ -309,6 +309,7 @@ export function arbiterPrompt(run: Run): string {
     ...STORY_LINES,
     "  A case that turns on such a question: record the decision FIRST, then decide the case by it.",
     "- Every object with a sheet looks as on that sheet: sbr_object({ id }) shows it. The sheet is right, whatever other panes show.",
+    "  Only when the sheet itself was corrected after an objects finding was filed may that finding be called no problem.",
     "- An ANATOMY, ENVIRONMENT, GEOSPATIAL or OBJECTS finding is never excused: not \"resolved-by-evidence\", and not \"fixed\" on the",
     "  drawing it was found on (both are refused). It is \"open\" with must_change until a new image no longer has it. When the",
     "  SET PLAN is what is wrong for an environment or geospatial one, say so in must_change: correcting the plan settles it too.",

@@ -1899,6 +1899,12 @@ picture, assigned to it: panes are painted from it and judged by it. The
   the objects in view (`objectLines`); the arbiter's check `objects` on a new
   image; `sbr_brief` of the reviewer (`object_sheets`, `objects_in_pane`); the
   Objects tab (`GET run?part=objects`).
+- **Correcting one** (1.24.1): `sbr_object_set({ objects: [{ id, name, looks }], why })`
+  by the curator or the objects reviewer replaces a wrong description; the sheet is
+  painted again (`keep_sheet: true`: only the words were wrong). Until then it is no
+  measure, and findings filed against the old sheet may be settled
+  (`sheetChangedSince`). Every story decision is given to whoever names, paints or
+  checks an object, and goes before what a drawing shows.
 - What a camera has in view is estimated from the items' middles and the walls
   (`itemsInView`): the block picture is exact and too slow for every pane.
 - Tools: `sbr_object` (look), `sbr_object_set` (curator, objects reviewer),

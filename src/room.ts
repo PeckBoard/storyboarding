@@ -37,6 +37,7 @@
 
 import { storeDelete, storeGetFresh, storeList } from "./host";
 import { tick, writeLedgerStatus } from "./flow";
+import { sheetChangedSince } from "./objects";
 import { triagePending } from "./autopilot";
 import { type Op, batchDigests, commitOrdered, findingsLite, getLedgerEntry, ledgerLite, resolveUid, saveLedgerEntry } from "./records";
 import { callerOf } from "./sessionTools";
@@ -537,6 +538,10 @@ export function excuseRefused(run: Run, entry: LedgerEntry, status: string): str
   const owners = entry.provenance === "owner";
   const unconfirmed = entry.provenance === "computed" && !entry.confirmed_by;
   if (!owners && (!NEVER_EXCUSED[entry.role] || unconfirmed)) return null;
+  if (!owners && entry.role === "objects") {
+    const filed = filedIn(run, entry);
+    if (sheetChangedSince(run, entry.message, filed?.started_at ?? filed?.created_at ?? null)) return null;
+  }
   const what = owners ? "the owner's own finding" : NEVER_EXCUSED[entry.role];
   const bySet = !owners && entry.role !== "anatomy" && entry.role !== "objects";
   if (status === "resolved-by-evidence") {
