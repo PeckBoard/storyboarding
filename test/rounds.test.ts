@@ -356,6 +356,8 @@ describe("more fix rounds", () => {
   it("makes one ticket per pane for a run larger than the live one, in bounded reads and documents", () => {
     const host = runHost(closedRun(bigDocs(2)) as Record<string, unknown>);
     setHandlers(host.handlers);
+    // Every reviewer's findings at once: the most one round can carry.
+    putRun({ ...run(BIG_ID), settings: { ...run(BIG_ID).settings, core_first: false } } as any);
     expect(ledgerLite(BIG_ID)).toHaveLength(2260);
     vi.setSystemTime(Date.now() + 1000);
     hostCalls.length = 0;

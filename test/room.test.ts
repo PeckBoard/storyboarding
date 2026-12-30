@@ -283,7 +283,8 @@ describe("failure: nothing but the originator's agree (or the owner) resolves", 
       ok("sbr_pane_done", { pane, result: "clear" }, sid);
     }
     ok("sbr_report", { review_id: changeId, data: { headline: "clear" } }, sid);
-    expect(ok("sbr_room_read", { channel: ID }, sid).posts.length).toBeGreaterThan(0);
+    // The talk of the last round is gone (1.23.0); what was decided is not.
+    expect(ok("sbr_room_read", { channel: ID }, sid).posts).toEqual([]);
     const later = ok("sbr_brief", { review_id: changeId, role: "character" }, sid);
     expect(later.settled_rationales).toEqual([
       expect.objectContaining({ ledger_id: ID, status: "resolved-by-evidence", rationale: "Yes: the red is the warning light, not the jacket." }),

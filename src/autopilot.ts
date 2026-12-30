@@ -20,7 +20,8 @@
 
 import { arbiterBusy, arbiterDoc, pumpArbiter, roundOf } from "./arbiter";
 import { fixDeskBusy, getRound, routeOpen, untriaged } from "./fixdesk";
-import { createReview, newId, supersede, tick } from "./flow";
+import { changesDone, laterPanes, staged } from "./core";
+import { createReview, newId, startOthers, supersede, tick } from "./flow";
 import { listSessionsBrief, orchestrateSend, sessionEvents, storeDelete, storeGetFresh, storeList, storePut } from "./host";
 import { LOCK_MS, isBusyError, runLocked } from "./lock";
 import { isFrozen } from "./legacy";
@@ -28,7 +29,7 @@ import { AUTONOMOUS_LINE, spawnMessage } from "./prompt";
 import { findingRows, ledgerLite } from "./records";
 import { writeReport } from "./report";
 import { freshFindingsReviewer, freshReviewer } from "./resume";
-import { askOriginators, escalateUnowned, owedBy, wakeAfterPause } from "./room";
+import { askOriginators, clearRoom, clearRoomFrom, escalateUnowned, owedBy, wakeAfterPause } from "./room";
 import { capReason, extended, planBusy, roundWaits, routeRound } from "./rounds";
 import { allPanes, closingReasons } from "./rules";
 import { targetsBusy } from "./target";
@@ -62,7 +63,9 @@ export const AUTO_MS = {
 /// Reviews after which a run goes on to close, whatever is still open.
 export function reviewBound(run: Run): number {
   const x = run.extension;
-  return Math.max(4 + 2 * Math.max(1, Number(run.settings.roundCap) || 1), Number(run.review_base) || 0, x ? x.reviews + 4 * x.rounds + 1 : 0);
+  // Two kinds of reviewer, each with the cap, and a review of the others a round.
+  const [base, each] = staged(run) ? [6, 6] : [4, 2];
+  return Math.max(base + each * Math.max(1, Number(run.settings.roundCap) || 1), Number(run.review_base) || 0, x ? x.reviews + 4 * x.rounds + 1 : 0);
 }
 
 // ── Replacing sessions ──────────────────────────────────────────────────────
@@ -269,7 +272,7 @@ function changedSinceFull(run: Run, reviews: Review[]): boolean {
   if (reviews.some((r) => r.status === "batching")) return true;
   // In extra rounds a change review of every pane counts too: its findings are
   // as fresh as a last review's would be.
-  const full = [...reviews].reverse().find((r) => r.status === "done" && (r.kind === "full" || r.kind === "final" || (!!run.extension && r.scope.length >= run.pane_count)));
+  const full = [...reviews].reverse().find((r) => r.status === "done" && (r.kind === "full" || r.kind === "final" || (!!run.extension && !r.stage && r.scope.length >= run.pane_count)));
   if (!full) return true;
   return full.sb_rev !== run.sb_rev || full.env_rev !== run.env_rev || (full.looks_rev !== undefined && full.looks_rev !== (Number(run.looks_rev) || 0));
 }
@@ -324,7 +327,12 @@ export function finishRun(run: Run, outcome: RunOutcome, reason: string, open: n
   run.updated_at = nowIso();
   putRun(run);
   appendActivity(run.id, run.now, "done");
+  const owed = staged(run) ? laterPanes(run).length : 0;
+  if (owed) appendActivity(run.id, `The other reviewers did not see ${owed} pane${owed === 1 ? "" : "s"} as they are now: anatomy, environment or geospatial still had findings open`, "info");
   writeReport(run, { outcome, reason });
+  // The room was for getting here; the ledger and the report keep what was decided.
+  clearRoomFrom(run, true);
+  clearRoom(run, 400);
 }
 
 /// Is any proposal still waiting for its originator (or a dispute for its
@@ -375,8 +383,7 @@ function step(first: Run): void {
   // The round cap or an entry that came back twice: also for a run resumed
   // past either.
   if (!run.closing) {
-    const changes = reviews.filter((r) => r.kind === "change" && r.status === "done").length;
-    const why = capReason(run, ledgerLite(run.id), changes);
+    const why = capReason(run, ledgerLite(run.id), changesDone(run));
     if (why) startClosing(run, why);
   }
   // A decided change that is committed but was never recorded.
@@ -397,6 +404,7 @@ function step(first: Run): void {
   }
   if (arbiterBusy(run) || roomWaits(run) || threadsBusy(run) || artistBusy(run) || fixDeskBusy(run)) return;
 
+  if (!run.closing && startOthers(run)) return;
   if (!run.closing) {
     // Before a waiting change review starts, so its fixes join it.
     if (extended(run)) {

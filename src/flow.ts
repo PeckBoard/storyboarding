@@ -10,6 +10,7 @@
 // next thing that happens, whatever that is.
 
 import { REVIEWER_ROLES, drawingModel } from "./types";
+import { changesDone, coreApproved, laterChanges, laterPanes, noteSeen, rolesFor, staged, stageFor } from "./core";
 import { computedFindings, geoForReview } from "./geo";
 import { orchestrateSend, orchestrateTerminate } from "./host";
 import { noteRun, onDemand, unlocked } from "./lock";
@@ -84,7 +85,7 @@ import {
 import { artistBusy } from "./writeTools";
 import { advance, finishRun, holdsBatch, reviewBound, startClosing } from "./autopilot";
 import { capReason, unchangedSince } from "./rounds";
-import { requestLedgerStatus, roomSystemPost, wakeAfterPause } from "./room";
+import { clearRoom, clearRoomFrom, requestLedgerStatus, roomSystemPost, wakeAfterPause } from "./room";
 
 // ── Ids and small helpers ───────────────────────────────────────────────────
 
@@ -170,6 +171,7 @@ export function createReview(
   scope: number[],
   changeIds: string[],
   deadline: number | null,
+  stage?: "rest",
 ): Review {
   const reviews = listReviews(run);
   if (reviews.length >= LIMITS.reviews) {
@@ -210,6 +212,7 @@ export function createReview(
     created_at: nowIso(),
     started_at: null,
     finished_at: null,
+    ...(stage ? { stage, label: `${reviewLabel(kind, round)} · the other reviewers` } : {}),
   };
   // A batching review has no frozen revisions and no role state yet: the
   // scope can still widen, so the per-role pane lists would be wrong.
@@ -232,7 +235,13 @@ function freezeAndStaff(run: Run, review: Review): void {
   review.env_rev = run.env_rev;
   if (isAutonomous(run)) review.looks_rev = Number(run.looks_rev) || 0;
   review.roles = {};
-  for (const role of run.settings.roles) review.roles[role] = freshRoleState(run, role, review.scope);
+  if (review.stage !== "rest") {
+    const stage = stageFor(run, review.kind);
+    if (stage) review.stage = stage;
+    // A new round: what was said in the last one is noise by now.
+    clearRoomFrom(run, false);
+  }
+  for (const role of rolesFor(run, review.stage)) review.roles[role] = freshRoleState(run, role, review.scope);
   review.status = "running";
   review.started_at = nowIso();
   review.batch_deadline = null;
@@ -253,7 +262,7 @@ export function startReview(run: Run, review: Review): Review {
   run.active_review_id = review.id;
   run.now = clip(
     `${review.label}: ${review.scope.length} pane${review.scope.length === 1 ? "" : "s"}, ${
-      run.settings.roles.length
+      Object.keys(review.roles).length
     } reviewers`,
     LIMITS.activityLine,
   );
@@ -816,6 +825,7 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   review.status = "done";
   review.finished_at = nowIso();
   putReview(review);
+  noteSeen(run, review);
 
   const after = ledgerLite(run.id);
   run.open_findings = openCount(after);
@@ -833,8 +843,7 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
   );
 
   // The round cap and a twice-regressed entry pause the run for the owner.
-  const changeDone = listReviews(run).filter((r) => r.kind === "change" && r.status === "done").length;
-  const pause = capReason(run, after, changeDone);
+  const pause = capReason(run, after, changesDone(run));
   // An autonomous run never pauses for it: it goes on to its end, and what
   // its last review found is recorded and reported, not sent round again.
   if (isAutonomous(run) && (run.closing || pause)) {
@@ -886,6 +895,8 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
 /// reviewer reported clear, and a ledger with nothing left to do.
 export function closeIfDone(run: Run, review: Review): boolean {
   if (review.kind !== "final" || review.status !== "done") return false;
+  // The others have not looked yet.
+  if (staged(run) && laterPanes(run).length) return false;
   const roles = Object.values(review.roles);
   if (closingReasons(review, roles, ledgerLite(run.id)).length) return false;
   // The digest says so: the records themselves decide.
@@ -998,7 +1009,8 @@ export function submitChange(
     const running = reviews.find((r) => r.status === "running");
     let carried: number[] = [];
     if (running && scopesOverlap(running.scope, input.panes.length ? input.panes : scope)) {
-      carried = running.scope;
+      // The others' panes stay owed to them (`later_panes`).
+      carried = running.stage === "rest" ? [] : running.scope;
       supersededId = running.id;
     }
     const deadline = nowMs() + Math.max(1, run.settings.batchWindowSec) * 1000;
@@ -1078,6 +1090,7 @@ function tickNow(run: Run): { started: string[]; closed: boolean } {
   // A multi-record write an earlier call left half-done is finished first
   // (records.ts), so nothing below reads a torn state.
   repairIntents(run.id);
+  if (run.room_clear) clearRoom(run);
   if (!isLive(run) && run.status !== "needs-owner") return { started, closed: false };
 
   // A review whose roles all finished while nothing else happened (the last
@@ -1108,6 +1121,8 @@ function tickNow(run: Run): { started: string[]; closed: boolean } {
 /// entry is settled (PLAN.md, Closing). Status is derived, never asked for.
 function maybeStartFinalReview(run: Run, started: string[]): void {
   if (run.pane_count <= 0) return;
+  // The other reviewers come first (`startOthers`).
+  if (staged(run) && laterPanes(run).length && coreApproved(run)) return;
   // A write run whose artist still owes panes (a first pass or a redraw) is
   // not finished: the redraw becomes a change review when it is handed in.
   if (artistBusy(run)) return;
@@ -1134,6 +1149,20 @@ function maybeStartFinalReview(run: Run, started: string[]): void {
   appendActivity(run.id, `Final review started on all ${run.pane_count} panes`, "info");
   tell(run, spawnMessage(run, review));
   started.push(review.id);
+}
+
+/// The core reviewers have nothing open on any pane: the others look now, at
+/// every pane that changed since they last did (core.ts).
+export function startOthers(run: Run): boolean {
+  const scope = laterPanes(run).filter((p) => p < run.pane_count);
+  if (!staged(run) || !scope.length || !coreApproved(run)) return false;
+  const review = createReview(run, "change", scope, laterChanges(run), null, "rest");
+  run.phase = "review";
+  run.now = clip(`${review.label}: ${scope.length} pane${scope.length === 1 ? "" : "s"}, ${Object.keys(review.roles).length} reviewers`, LIMITS.activityLine);
+  touchRun(run);
+  appendActivity(run.id, `Anatomy, environment and geospatial have nothing open; ${review.label} started on ${scope.length} panes`, "info");
+  tell(run, spawnMessage(run, review));
+  return true;
 }
 
 /// `tick` for a review the caller already holds, returning its current state.

@@ -353,6 +353,9 @@ export interface RunSettings {
   autonomous?: boolean;
   /// The arbiter's model (it must read images); absent = a reviewer's.
   arbiter_model?: string;
+  /// Anatomy, environment and geospatial first, the others once those have
+  /// nothing open (core.ts). Absent = true.
+  core_first?: boolean;
 }
 
 /// Does this run settle everything itself? (docs/WRITER.md, Autonomous Runs)
@@ -386,6 +389,8 @@ export interface RunExtension {
   changes: number;
   reviews: number;
   counts: number[];
+  /// Did the newest count cover the core reviewers' findings alone (core.ts)?
+  core?: boolean;
   /// The finished reviews whose findings were sent to the fix desk.
   routed: string[];
   by: string;
@@ -511,6 +516,10 @@ export interface Run {
   /// The reviewers agree on the target pictures of a round (target.ts).
   /// `pass` 1 and 2: they are asked; 3: what is still split waits for the arbiter.
   target_job?: { review_id: string; panes: number[]; pass: number; at: string; sessions: Record<string, string>; nudged?: string[]; silent?: string[] } | null;
+  /// Panes the reviewers that come after the core ones still have to see (core.ts).
+  later_panes?: number[];
+  /// The run room is being emptied of what was posted before this (room.ts).
+  room_clear?: { before: string; all: boolean } | null;
   created_at: string;
   updated_at: string;
 }
@@ -773,6 +782,9 @@ export interface Review {
   /// Its findings need an example picture (examples.ts): set when it starts, so
   /// a review under way when the plugin was updated goes on as it began.
   examples?: boolean;
+  /// `core`: anatomy, environment and geospatial only; `rest`: the others
+  /// (core.ts). Absent: everybody.
+  stage?: "core" | "rest";
   created_at: string;
   started_at: string | null;
   finished_at: string | null;

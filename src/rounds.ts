@@ -19,6 +19,7 @@
 
 import { startClosing, triagePending } from "./autopilot";
 import { type FixAsk, type FixTicket, editOfCurrent, fixSeveritiesOf, getRound, isRestage, learned, listRounds, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
+import { coreOnly, workable } from "./core";
 import { submitChange } from "./flow";
 import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
@@ -239,7 +240,7 @@ export function wordCases(run: Run): { pane: number; ledger_ids: string[] }[] {
   const review = workReview(run);
   if (!review || run.extension!.routed.includes(review.id) || triagePending(run)) return [];
   const byPane = new Map<number, string[]>();
-  for (const e of openEntries(ledgerLite(run.id))) if (inTrial(run, e.pane) && WORD_ROLES.includes(e.role)) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
+  for (const e of openEntries(workable(run, ledgerLite(run.id)))) if (inTrial(run, e.pane) && WORD_ROLES.includes(e.role)) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
   if (!byPane.size) return [];
   const said = listReviews(run).map((r) => sidesOf(run.id, r.id).words ?? {});
   return [...byPane]
@@ -282,7 +283,7 @@ export function planCases(run: Run): { pane: number; ledger_ids: string[] }[] {
   const doc = carrySides(run, review);
   if (doc.planned) return [];
   const byPane = new Map<number, string[]>();
-  for (const e of openEntries(ledgerLite(run.id))) {
+  for (const e of openEntries(workable(run, ledgerLite(run.id)))) {
     // "The drawing" without its points was said before 1.13.1: asked again.
     const said = doc.rows[String(e.pane)];
     if (inTrial(run, e.pane) && (isGeo(e) || (SET_ROLES.includes(e.role) && !!paneCamera(run, e.pane))) && !(said && (said.decision === "plan" || said.must_change))) byPane.set(e.pane, [...(byPane.get(e.pane) ?? []), e.id]);
@@ -425,7 +426,7 @@ export function roundPanes(run: Run): { review: Review; panes: Map<number, Ledge
   if (!review || run.extension!.routed.includes(review.id)) return null;
   const severities = fixSeveritiesOf(run);
   const panes = new Map<number, LedgerLite[]>();
-  for (const e of openEntries(ledgerLite(run.id))) {
+  for (const e of openEntries(workable(run, ledgerLite(run.id)))) {
     if (!severities.includes(e.severity) || !inTrial(run, e.pane)) continue;
     panes.set(e.pane, [...(panes.get(e.pane) ?? []), e]);
   }
@@ -461,7 +462,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
   const panes = getPanes(run.id, run.sb_rev);
   const notes: string[] = [];
   const plan: string[] = [];
-  const entries = openEntries(ledgerLite(run.id)).filter((e) => {
+  const entries = openEntries(workable(run, ledgerLite(run.id))).filter((e) => {
     if (!severities.includes(e.severity) || !inTrial(run, e.pane)) return false;
     if (isGeo(e) && sides[String(e.pane)]?.decision === "plan") {
       plan.push(e.id);
@@ -614,7 +615,7 @@ function trialRound(run: Run, review: Review): boolean {
 }
 
 function openRows(run: Run): LedgerLite[] {
-  return ledgerLite(run.id).filter((e) => !isLedgerSettled(e.status));
+  return workable(run, ledgerLite(run.id)).filter((e) => !isLedgerSettled(e.status));
 }
 
 /// Start this round's fixes, once per finished review. True when the fix desk
@@ -629,7 +630,10 @@ export function routeRound(run: Run): boolean {
   // What the newest review filed for the first time says nothing about the
   // fixes before it: only what was open then and still is.
   const left = rows.filter((e) => e.first_review !== review.id).length;
-  const before = x.counts[x.counts.length - 1];
+  // Counted over other reviewers' findings, the last round says nothing here.
+  const core = coreOnly(run);
+  const before = x.core === undefined || x.core === core ? x.counts[x.counts.length - 1] : undefined;
+  x.core = core;
   x.counts = [...x.counts, open];
   x.routed = [...x.routed, review.id];
   putRun(run);

@@ -231,7 +231,7 @@ describe("resuming the live run", () => {
       const last = lastReview();
       if (last && !spawned) {
         spawned = true;
-        for (const role of BIG_ROLES) {
+        for (const role of BIG_ROLES.filter((r) => r in last.roles)) {
           const me = { sessionId: `last-${role}` };
           ok("sbr_brief", { review_id: last.id, role }, me);
           for (const pane of last.scope) ok("sbr_pane_done", { pane, result: "clear" }, me);
@@ -260,7 +260,8 @@ describe("resuming the live run", () => {
     const earlier = cost["earlier sessions asked for an answer"];
     expect(earlier.turns).toBeLessThanOrEqual(earlier.sessions * 3);
     expect(arbiterDoc(BIG_ID).decisions / cost.arbiter.turns).toBeGreaterThan(ARBITER_LIMITS.batch * 2);
-    expect(cost["last review"]).toEqual({ sessions: 11, turns: 11 });
+    // Core findings are still open, so the core reviewers alone (core.ts).
+    expect(cost["last review"]).toEqual({ sessions: 3, turns: 3 });
     expect(get("/run", `id=${BIG_ID}`).autonomy.report).toMatchObject({ unsettled: expect.any(Number), revisions: { storyboard: 4 } });
   }, 600000);
 });

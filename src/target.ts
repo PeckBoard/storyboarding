@@ -27,6 +27,7 @@ import { type Side, roundPanes } from "./rounds";
 import { callerOf } from "./sessionTools";
 import type { MockObject } from "./setMock";
 import { appendActivity, clearSessionIdle, clip, getDoc, getEnv, getPanes, nowIso, putDoc, putRun, putSessionIndex, requireRun } from "./store";
+import { askable } from "./core";
 import { type LedgerLite, type Review, type Run, LIMITS, REVIEWER_ROLES, TEXT_ONLY_ROLES, drawingModel, isLive, roleName } from "./types";
 import { argsOf, boxArg, intArg, isObj, onlyKeys, optString, paneArg, reqString, str } from "./validate";
 
@@ -130,7 +131,7 @@ function draw(run: Run, t: Pick<Target, "pane" | "env_rev">, v: Pick<TargetVersi
 const VISUAL: readonly string[] = REVIEWER_ROLES.filter((r) => !(TEXT_ONLY_ROLES as string[]).includes(r) && r !== "cold_read");
 
 function votersOf(run: Run, pane: number, entries: LedgerLite[]): string[] {
-  const on = run.settings.roles as string[];
+  const on = askable(run) as string[];
   const want = new Set(entries.map((e) => e.role).filter((r) => VISUAL.includes(r) && on.includes(r)));
   if (on.includes("scale")) want.add("scale");
   // Whoever is in the shot is posed by the anatomy reviewer, finding or not.

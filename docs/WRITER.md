@@ -1851,3 +1851,26 @@ after two rejected edits. The arbiter's check `kept` must be ok to accept a
 whole-pane image: what was right in the pane and no ask names is still there, the
 same design and number. Before, a size put right cost S9-01 its single handrail
 and its lamps, and S9-33 its chair.
+
+## Core Reviewers First
+
+**1.23.0** (`src/core.ts`). In an autonomous run anatomy, environment and
+geospatial look first, and alone (`review.stage` `core`). While any of their
+findings is open on any pane, only their findings are worked on: tickets, target
+pictures, and the plan and words questions leave the others' findings where they
+are. Once nothing of theirs is open, the other reviewers get a review of their
+own (`stage` `rest`, `startOthers`) of every pane that changed since they last
+looked (`run.later_panes`). A drawing changed after that goes past the core
+reviewers first again. The round cap counts for each kind by itself. A run that
+closes with core findings open has its last review with the core reviewers only,
+and says how many panes the others did not see. `settings.core_first: false`
+has everybody look at once.
+
+## The Room Is Emptied Between Rounds
+
+**1.23.0** (`src/room.ts` `clearRoom`). When a new round's review starts, the
+posts made before it are deleted: `general` and every finding's channel, except
+one whose resolution is still argued. When the run closes, all of them are. What
+was decided stays with the finding (`settled`, `ruling`), the arbiter's decisions
+and the report. Deleting is done a few channels a tick. `general` no longer fills
+up within a round either: its oldest posts go.

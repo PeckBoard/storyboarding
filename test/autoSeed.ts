@@ -89,6 +89,8 @@ export function seedAuto(opts: { roles?: string[]; roundCap?: number; fixModel?:
         roles: opts.roles ?? ["anatomy", "character"],
         batchWindowSec: 60,
         roundCap: opts.roundCap ?? 3,
+        // Everybody at once; core.test.ts has the core reviewers first.
+        core_first: false,
         ...(opts.fixModel === null ? {} : { fix_model: opts.fixModel ?? FIX_MODEL }),
         ...(opts.settings ?? {}),
       },

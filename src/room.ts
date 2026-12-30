@@ -35,7 +35,7 @@
 // to the other through the ledger index; a migrated run's old `SB-F` channel
 // documents were moved to their uid keys (migrate.ts).
 
-import { storeGetFresh, storeList } from "./host";
+import { storeDelete, storeGetFresh, storeList } from "./host";
 import { tick, writeLedgerStatus } from "./flow";
 import { triagePending } from "./autopilot";
 import { type Op, batchDigests, commitOrdered, findingsLite, getLedgerEntry, ledgerLite, resolveUid, saveLedgerEntry } from "./records";
@@ -107,6 +107,9 @@ export interface RoomPost {
 
 interface RoomIndex {
   counts: Record<string, number>;
+  /// Channel key → its newest post that was deleted (`clearRoom`): numbers go
+  /// on from there, so nobody's read mark is wrong.
+  cleared?: Record<string, number>;
   next_pr: number;
 }
 
@@ -133,7 +136,54 @@ export function chanKey(runId: string, channel: string): string {
 }
 
 function countOf(idx: RoomIndex, runId: string, channel: string): number {
-  return Number(idx.counts[chanKey(runId, channel)]) || 0;
+  return leftIn(idx, chanKey(runId, channel));
+}
+
+/// Posts of a channel that were not deleted.
+function leftIn(idx: RoomIndex, key: string): number {
+  return Math.max(0, (Number(idx.counts[key]) || 0) - (Number(idx.cleared?.[key]) || 0));
+}
+
+/// Empty the room of what was said until now (1.23.0): a new round starts, or
+/// the run closed (`all`). What was decided stays with its finding (`settled`,
+/// `ruling`) and in the report; the talk is noise to whoever comes next.
+export function clearRoomFrom(run: Run, all: boolean): void {
+  run.room_clear = { before: nowIso(), all };
+  putRun(run);
+}
+
+/// Delete up to `max` channels of it; the next tick goes on. A finding whose
+/// resolution is still argued keeps its channel until that is over.
+export function clearRoom(run: Run, max = 60): void {
+  const job = run.room_clear;
+  if (!job) return;
+  const idx = asIndex(storeGetFresh(ROOM, run.id));
+  const busy = new Set(
+    job.all ? [] : ledgerLite(run.id).filter((e) => e.pending_resolution || e.status === "needs-decision").flatMap((e) => [e.uid ?? e.id, e.id]),
+  );
+  const cleared = { ...(idx.cleared ?? {}) };
+  const due = Object.keys(idx.counts).filter((k) => !busy.has(k) && leftIn(idx, k) > 0);
+  let n = 0;
+  let more = false;
+  for (const key of due) {
+    if (n >= max) {
+      more = true;
+      break;
+    }
+    const doc = storeGetFresh(ROOM, `${run.id}:${key}`);
+    const posts: RoomPost[] = doc && Array.isArray(doc.posts) ? doc.posts : [];
+    const kept = posts.filter((p) => p.at > job.before);
+    const upTo = kept.length ? kept[0].n - 1 : Number(idx.counts[key]) || 0;
+    if (upTo <= (Number(cleared[key]) || 0)) continue;
+    if (kept.length) putDoc(ROOM, `${run.id}:${key}`, { posts: kept });
+    else storeDelete(ROOM, `${run.id}:${key}`);
+    cleared[key] = upTo;
+    n++;
+  }
+  if (n) putDoc(ROOM, run.id, { ...idx, cleared });
+  if (more) return;
+  run.room_clear = null;
+  putRun(run);
 }
 
 export function channelPosts(runId: string, channel: string): RoomPost[] {
@@ -193,7 +243,8 @@ function writePost(run: Run, channel: string, p: NewPost, idx: RoomIndex, put = 
   const doc = storeGetFresh(ROOM, `${run.id}:${key}`);
   const posts: RoomPost[] = doc && Array.isArray(doc.posts) ? doc.posts : [];
   const system = p.kind === "system" || p.kind === "decision";
-  if (posts.length >= ROOM_LIMITS.posts && !system) {
+  // `general` never fills up: its oldest posts go (nobody decides anything there).
+  if (posts.length >= ROOM_LIMITS.posts && !system && channel !== GENERAL) {
     throw new Error(`channel ${channel} already holds ${ROOM_LIMITS.posts} posts, the limit${isAutonomous(run) ? "; the arbiter decides it" : "; ask the owner to decide it"}`);
   }
   const n = Math.max(Number(idx.counts[key]) || 0, posts.length ? posts[posts.length - 1].n : 0) + 1;
@@ -1097,7 +1148,7 @@ function unreadOf(run: Run, whoKey: string, channels: string[]): Record<string, 
   const out: Record<string, number> = {};
   for (const ch of channels) {
     const key = chanKey(run.id, ch);
-    const n = (Number(idx.counts[key]) || 0) - (Number(seen[key]) || 0);
+    const n = (Number(idx.counts[key]) || 0) - Math.max(Number(seen[key]) || 0, Number(idx.cleared?.[key]) || 0);
     if (n > 0) out[ch] = n;
   }
   return out;
@@ -1110,7 +1161,7 @@ function listedChannels(run: Run): { id: string; e: LedgerLite | null }[] {
   return [
     { id: GENERAL, e: null },
     ...ledgerLite(run.id)
-      .filter((e) => (Number(idx.counts[e.uid ?? e.id]) || Number(idx.counts[e.id]) || 0) > 0 || e.pending_resolution || !isLedgerSettled(e.status))
+      .filter((e) => leftIn(idx, e.uid ?? e.id) > 0 || leftIn(idx, e.id) > 0 || e.pending_resolution || !isLedgerSettled(e.status))
       .map((e) => ({ id: e.id, e })),
   ];
 }
@@ -1395,7 +1446,7 @@ export function roomReadRoute(body: any): Record<string, unknown> {
   const a = argsOf(body ?? {}, ["id", "channel"]);
   const run = requireRun(reqString(a, "id", 80));
   const channel = requireChannel(run, a.channel);
-  const n = countOf(roomIndex(run.id), run.id, channel);
+  const n = Number(roomIndex(run.id).counts[chanKey(run.id, channel)]) || 0;
   if (n) markSeen(run.id, OWNER, channel, n);
   return { channel, seen: n };
 }

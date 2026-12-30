@@ -370,6 +370,12 @@ export const RUN_TOOL_SCHEMAS = [
                 "independent arbiter session decides, and it closes with a report of what is still open. false: disputes, " +
                 "fix images and the round cap wait for the owner on the page.",
             },
+            core_first: {
+              type: "boolean",
+              description:
+                "Default true (autonomous runs): anatomy, environment and geospatial review first, and only what they find is " +
+                "fixed until none of it is open on any pane; then the other reviewers look. false: every reviewer looks at once.",
+            },
             arbiter_model: {
               type: "string",
               description: "Model id of the arbiter (it must read images). Default: the model of the reviewers that read drawings. Fable models are not used.",

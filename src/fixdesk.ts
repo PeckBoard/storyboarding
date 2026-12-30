@@ -39,6 +39,7 @@
 import { exampleLines } from "./examples";
 import { envScope, submitChange, tick } from "./flow";
 import { decidedArtFix } from "./threads";
+import { workable } from "./core";
 import { autoRedrawRestage, latestFinding } from "./writeTools";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, readFileBase64 } from "./host";
 import { imageSize, contentId } from "./image";
@@ -458,7 +459,7 @@ export function buildTickets(run: Run, review: Review, rulingsOnly = false): { t
 /// Entries the arbiter (or the owner) kept open that went to no fix yet.
 export function unroutedRulings(run: Run): string[] {
   if (!isAutonomous(run)) return [];
-  return ledgerLite(run.id)
+  return workable(run, ledgerLite(run.id))
     .filter((e) => e.ruling && !e.ruling.routed && e.status === "open" && !e.pending_resolution)
     .map((e) => e.id);
 }
