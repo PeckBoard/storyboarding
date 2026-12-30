@@ -178,6 +178,10 @@ export interface FixTicket {
   anchor?: { pane: number; label: string; path: string };
   /// The objects with a sheet that the pane shows (objects.ts).
   objects?: TicketObject[];
+  /// What the accepted image lost that was right before it (the arbiter's word),
+  /// and what the next image of the pane brings back because of that.
+  lost?: string;
+  restore?: string;
   /// Sessions that stopped on this ticket without handing anything in.
   stalls?: number;
   /// The version of the pane's target picture the reviewers agreed on
@@ -666,6 +670,7 @@ export function editOfCurrent(run: Run, rounds: FixRound[], label: string, pane:
 /// Why the images before were rejected.
 export function pastLines(t: FixTicket): string[] {
   return [
+    ...(t.restore ? [`BRING BACK what the pane lost when it was last repainted: ${t.restore}`] : []),
     ...(t.again ? [`The last image was REJECTED: ${t.again}`] : []),
     ...(t.before?.length ? ["Images before that one were rejected for this; none of it may come back:", ...t.before.map((s) => `- ${s}`)] : []),
   ];
@@ -681,6 +686,7 @@ function startBrief(run: Run, t: FixTicket, cmd: string, others: string[], out: 
       ? "THE PANE'S OWN DRAWING IS GOOD: it was painted over the set plan and accepted. EDIT THAT IMAGE; do not start over. Its objects, their design and number, and its light stay as they are."
       : "NEARLY RIGHT ALREADY: the image made before has the right layout. EDIT THAT IMAGE; do not start over.",
     `Change ONLY what was wrong with it: ${s.why}`,
+    ...(t.restore ? [`BRING BACK too what the pane lost when it was last repainted: ${t.restore}`] : []),
     ...(past.length ? ["Other images of this pane were rejected for this; none of it may come back:", ...past.map((x) => `- ${x}`)] : []),
     "",
     "What the finished image has to show (most of it is there already: keep it):",

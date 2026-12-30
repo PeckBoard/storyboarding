@@ -294,8 +294,12 @@ export function arbiterPrompt(run: Run): string {
     "    name in keep every ask it does not fix. They stay open and the next fix starts from the better drawing. A reject throws",
     "    the image away and keeps the old drawing with all its faults;",
     "    NOTHING GOOD IS LOST: a size put right is not worth a doubled rail, another chair or missing lamps. Put the pane as it is",
-    "    now beside the image: when something that was right there is gone or has become another thing, say ok: false on `kept` and",
-    "    reject, naming what has to come back;",
+    "    now beside the image: when something that matters and was right there is gone or has become another thing, say ok: false on",
+    "    `kept` and reject, naming what has to come back;",
+    "    BUT WEIGH IT: an image that puts right one or more MAJOR faults and lost only something SMALL (a canister on a counter, one lamp of",
+    "    several, a reflection), or has one part too many or too few of something the pane now has worse, is ACCEPTED: checks: { kept: { ok: false,",
+    "    saw: \"<what is missing, and where it was>\" } } and keep with every ask it does not fix. What you name is brought back with the next",
+    "    image of the pane. Ask yourself which of the two drawings you would show; a reject keeps the old one with all its faults;",
     "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
     "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
     "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
@@ -631,7 +635,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
         before: `sbr_pane_image({ pane: ${now?.index ?? t.pane} })`,
         after: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, fix: "${t.id}" })`,
         ...(hasGuide(run, t) ? { expected: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, guide: "${t.id}" })`, checks: checksOf(t) } : {}),
-        ...(t.whole && hasGuide(run, t) ? { how_exact: "Within about 8% of the frame, and within about 15% in size, counts as where the expected picture has it. Clearly better than the pane now, figures right, but the set not all right yet: accept, with ok: false on that check and keep naming what is not fixed." } : {}),
+        ...(t.whole && hasGuide(run, t) ? { how_exact: "Within about 8% of the frame, and within about 15% in size, counts as where the expected picture has it. Clearly better than the pane now, figures right, but the set not all right yet or something small lost: accept, with ok: false on that check and keep naming what is not fixed." } : {}),
         ...(t.anchor ? { set_reference: `The set in it was to look like pane ${t.anchor.pane} (${t.anchor.label}), an accepted drawing of the same room. A pane next to it that still has open findings on the set is no measure: where the two differ, the set plan and this reference decide.` } : {}),
         ...(showsPatch(t) ? { taken_whole: "this image was not patched in: LOOK at the whole pane, and reject it when anything the asks do not name has changed or moved" } : {}),
         ...(t.start ? { edit_of: t.start.current ? `an edit of the pane's own drawing, to change only this: ${t.start.why}` : `an edit of the nearly right image ${t.start.ticket}, to change only this: ${t.start.why}` } : {}),
@@ -644,7 +648,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
 
 /// Checks on the set alone: one of them may be off in an accepted image when the
 /// asks about it are kept open.
-const SET_CHECKS: readonly string[] = ["sides", "depth", "set", "target", "objects"];
+const SET_CHECKS: readonly string[] = ["sides", "depth", "set", "target", "objects", "kept"];
 
 /// Was the image made from a picture of what is expected?
 function hasGuide(run: Run, t: FixTicket): boolean {
@@ -903,7 +907,18 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
   const bad = keep.find((id) => !asks.includes(id));
   if (bad) throw new Error(`keep names the asks the image does not fix, from ${asks.join(", ")} ('${bad}' is not one)`);
   if (keep.length && keep.length === asks.length) throw new Error("an image that fixes none of its asks is a reject");
-  return acceptTicket(run.id, t.id, by, { sid, reason, keep });
+  const out = acceptTicket(run.id, t.id, by, { sid, reason, keep });
+  // A small thing the better drawing lost comes back with the next one (1.24.2).
+  const kept = a.checks && typeof a.checks === "object" ? (a.checks as Record<string, any>).kept : null;
+  if (kept?.ok === false && str(kept.saw)) {
+    const round = getRound(run.id, c.round!)!;
+    const mine = round.tickets.find((x) => x.id === t.id);
+    if (mine) {
+      mine.lost = clip(str(kept.saw), LIMITS.note);
+      putRound(round);
+    }
+  }
+  return out;
 }
 
 // ── The page ────────────────────────────────────────────────────────────────

@@ -1852,6 +1852,12 @@ whole-pane image: what was right in the pane and no ask names is still there, th
 same design and number. Before, a size put right cost S9-01 its single handrail
 and its lamps, and S9-33 its chair.
 
+**1.24.2**. `kept` is weighed: an image that puts right a MAJOR fault and lost only
+something small is accepted with `kept` `ok: false`, as long as an ask stays open
+(`keep`). What it lost is stored on the ticket (`lost`), and the next ticket of the
+pane brings it back (`restore`). S9-08 had kept a drawing with fourteen faults
+because the far better one had nine posts instead of eight and a lamp less.
+
 ## Core Reviewers First
 
 **1.23.0** (`src/core.ts`). In an autonomous run anatomy, environment and

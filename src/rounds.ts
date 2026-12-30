@@ -512,6 +512,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     const tries = learned(run, rounds, pane.label, index, pane.image, !whole && !others.length);
     const past = { ...tries, ...(mock && !tries.start ? editOfCurrent(run, rounds, pane.label, index, { sha: pane.image, path: pane.image_path }, own) : {}) };
     const anchor = mock ? anchorOf(index) : null;
+    const restore = rounds.flatMap((r) => r.tickets).find((t) => t.status === "accepted" && !!t.lost && t.proposal?.sha === pane.image)?.lost;
     const objects = whole ? objectsIn(run, index).map((o) => ({ id: o.id, name: o.name })) : [];
     tickets.push({
       id: `FX-${review.id.slice(-6)}-${index}`,
@@ -528,6 +529,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
       ...(mock ? { mock: true } : {}),
       ...(anchor ? { anchor } : {}),
       ...(objects.length ? { objects } : {}),
+      ...(restore ? { restore } : {}),
       ...(run.extension ? { ext: run.extension.at } : {}),
       ...(whole && points ? { points } : {}),
       ...(whole || others.length ? {} : { kind: "limb" as const }),

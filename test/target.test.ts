@@ -289,11 +289,14 @@ describe("the target picture of a pane", () => {
     const yes = { ...b.say, decision: "accept", reason: "The figure is right and the room reads far better than before." };
     // Never with a wrong body, and never without keeping what is off open.
     expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["figure"]), keep: [oven] }, b.me)).toContain("checks.figure is not ok");
-    // Nor when something that was right in the pane got lost.
-    expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["kept"]), keep: [oven] }, b.me)).toContain("checks.kept is not ok");
+    // Something small that got lost is no reason to keep the worse drawing, as long as an ask stays open to bring it back with.
+    expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["kept"]) }, b.me)).toContain("checks.kept is not ok");
     expect(err("sbr_arbiter_decide", { ...yes, checks: checks(["depth"]) }, b.me)).toContain("accept it and name in keep every ask it does not fix");
     const old = getPanes(s.runId, run(s.runId).sb_rev)[3].image;
-    ok("sbr_arbiter_decide", { ...yes, checks: checks(["depth"]), keep: [oven] }, b.me);
+    ok("sbr_arbiter_decide", { ...yes, checks: { ...checks(["depth"]), kept: { ok: false, saw: "the canister on the left counter is gone" } }, keep: [oven] }, b.me);
+    const next = buildPaneTickets(run(s.runId), getReview(s.runId, s.reviewId)!).tickets.find((t) => t.pane === 3)!;
+    expect(next.restore).toBe("the canister on the left counter is gone");
+    expect(ticketBrief(run(s.runId), next)).toMatch(/BRING BACK.*the canister on the left counter/);
     expect(getPanes(s.runId, run(s.runId).sb_rev)[3].image).not.toBe(old);
     const status = (id: string) => ledgerLite(s.runId).find((e) => e.id === id)!.status;
     expect([status(hands), status(oven)]).toEqual(["fixed", "open"]);
