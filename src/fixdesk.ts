@@ -533,7 +533,9 @@ export function fixPath(runId: string, ticketId: string): string {
   return `${fixesDir(runId)}/${ticketId}.jpg`;
 }
 
-/// Feather width in pixels: the mask ramps from 0 to 1 INSIDE each padded rect.
+/// Feather width in pixels: the mask ramps from 0 to 1 INSIDE each padded rect,
+/// but not where the rect ends at the edge of the image (1.24.7): there is no
+/// seam to hide, and a bolt 14 px from the top could never be painted over.
 export function featherPx(width: number, height: number): number {
   return Math.max(2, Math.round(Math.min(width, height) * 0.02));
 }
@@ -551,12 +553,14 @@ export function compositeCommands(run: Run, t: FixTicket, edit: string, out: str
     return (run.converter ? [run.converter] : ["magick", "convert", "ffmpeg"]).map((c) => whole[c]);
   }
   const F = featherPx(W, H);
+  const lo = (v: number) => (v <= 0 ? 0 : v + F);
+  const hi = (v: number, end: number) => (v >= end ? end : v - F);
   const draws = t.rects
     .map(([x0, y0, x1, y1]) => {
-      const a = Math.min(x0 + F, x1 - 1);
-      const b = Math.min(y0 + F, y1 - 1);
-      const c = Math.max(a, x1 - 1 - F);
-      const d = Math.max(b, y1 - 1 - F);
+      const a = Math.min(lo(x0), x1 - 1);
+      const b = Math.min(lo(y0), y1 - 1);
+      const c = Math.max(a, hi(x1, W) - 1);
+      const d = Math.max(b, hi(y1, H) - 1);
       return `-draw "rectangle ${a},${b} ${c},${d}"`;
     })
     .join(" ");
@@ -566,9 +570,9 @@ export function compositeCommands(run: Run, t: FixTicket, edit: string, out: str
     `-blur 0x${sigma} ) -composite -quality 90 ${out}`;
   // The same soft mask: hard-edged crops showed as squares on every plain wall.
   const boxes = t.rects.map(([x0, y0, x1, y1]) => {
-    const a = Math.min(x0 + F, x1 - 1);
-    const b = Math.min(y0 + F, y1 - 1);
-    return `drawbox=x=${a}:y=${b}:w=${Math.max(1, x1 - F - a)}:h=${Math.max(1, y1 - F - b)}:color=white:t=fill`;
+    const a = Math.min(lo(x0), x1 - 1);
+    const b = Math.min(lo(y0), y1 - 1);
+    return `drawbox=x=${a}:y=${b}:w=${Math.max(1, hi(x1, W) - a)}:h=${Math.max(1, hi(y1, H) - b)}:color=white:t=fill`;
   });
   const ff =
     `ffmpeg -y -loglevel error -i ${t.orig_path} -i ${edit} -f lavfi -i color=black:s=${W}x${H} -filter_complex ` +
@@ -751,16 +755,20 @@ function mockLines(t: FixTicket): string[] {
 
 /// An image of this pane was rejected because one sees where it was put in: the
 /// tone of a generated image differs a little from the drawing, and a plain wall
-/// shows it. The next one is taken whole, so there is no edge to see.
-export function showsPatch(t: Pick<FixTicket, "kind" | "whole" | "again" | "before">): boolean {
-  return t.kind !== "limb" && !t.whole && [t.again, ...(t.before ?? [])].some((s) => !!s && /\b(patch(es)?|seams?|splices?|rectang\w*|(hard|sharp|straight) (\w+ )?(edges?|cuts?|lines?)|tonal|tone (change|shift|break|step)s?|bands?)\b/i.test(s));
+/// shows it. The next one is taken whole, so there is no edge to see. So is every
+/// SECOND try in a round (1.24.7): what the arbiter asked for after the first may
+/// lie outside the box of the finding (lockers of one width down to the floor).
+export function showsPatch(t: Pick<FixTicket, "kind" | "whole" | "again" | "before"> & { id?: string }): boolean {
+  if (t.kind === "limb" || t.whole) return false;
+  if (t.again && /-r\d+$/.test(t.id ?? "")) return true;
+  return [t.again, ...(t.before ?? [])].some((s) => !!s && /\b(patch(es)?|seams?|splices?|rectang\w*|(hard|sharp|straight) (\w+ )?(edges?|cuts?|lines?)|tonal|tone (change|shift|break|step)s?|bands?)\b/i.test(s));
 }
 
 function patchFreeBrief(run: Run, t: FixTicket, out: string): string {
   const [cmd, ...others] = compositeCommands(run, { ...t, whole: true }, "<generated>", out);
   return [
     `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · original ${t.orig_path}`,
-    "NO PATCH: an image made for this before was put in as a patch, and its edges showed. This time your image is taken WHOLE, not only its boxes.",
+    "NO PATCH: an image made for this before was put in as a patch, and that did not do. This time your image is taken WHOLE, not only its boxes.",
     "Fix ONLY these asks:",
     ...t.asks.map((a) => `- ${a.ledger_id} · ${a.role} · ${a.severity} · around [${a.box.map((v) => Math.round(v * 1000) / 1000).join(", ")}]: ${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`),
     ...pastLines(t),
@@ -846,6 +854,8 @@ export function ticketBrief(run: Run, t: FixTicket): string {
     ...(rest.length ? [`   If that converter is missing, in order: ${rest.map((c) => `\`${c}\``).join(" , then ")}`] : []),
     `   The result must stay ${t.width}×${t.height} px and at most 1 MiB.`,
     `4. sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
+    "The mask cuts off something an ask needs (it lies outside the box)? That is NO conflict: when nothing but the asks changed in your image, take it whole",
+    `   instead: \`${compositeCommands(run, { ...t, whole: true }, "<generated>", out)[0]}\`, LOOK at it next to the original, and hand it in.`,
     `Contradictory asks: sbr_fix_conflict({ ticket_id: "${t.id}", ledger_ids: [...], note }).`,
   ].join("\n");
 }

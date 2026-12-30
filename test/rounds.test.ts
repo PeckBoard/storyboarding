@@ -184,6 +184,40 @@ describe("more fix rounds", () => {
     expect(getRound(s.runId, change.id)?.status).toBe("working");
   });
 
+  it("paints an area once more after a reject, and takes an image that did most of its one ask", () => {
+    const s = seedAuto({ fixModel: null, roles: ["anatomy", "character"] });
+    reviewAs(s.reviewId, "anatomy", { sessionId: "r-a" });
+    reviewAs(s.reviewId, "character", { sessionId: "r-c" }, { 1: [{ message: "Four bolts on the plain header", severity: "MINOR", box: BOX }] });
+    triage(s, s.reviewId, { sessionId: "fr-1" }, () => ({ status: "open" }));
+    ended("fr-1");
+    const r = run(s.runId);
+    putRun({ ...r, settings: { ...r.settings, fix_model: FIX_MODEL } } as any);
+    vi.setSystemTime(Date.now() + 60_000);
+    reopen(s, 1);
+    timer();
+    const bolts = byMsg(s, "bolts").id;
+    // The first ticket is from before a model was set.
+    const ids = () => getRound(s.runId, s.reviewId)!.tickets.slice(1).map((t) => [t.id.replace(/^FX-[^-]+-/, ""), !!t.whole, t.status]);
+    expect(ids()).toEqual([["1-2", false, "briefed"]]);
+    paint(s, s.reviewId);
+    arbitrate(s, () => ({ decision: "reject", reason: "All four bolts are still on the header." }));
+    expect(ids()).toEqual([["1-2", false, "rejected"], ["1-2-r2", false, "briefed"]]);
+    // The second try is not cut to the box of the finding again.
+    const round = getRound(s.runId, s.reviewId)!;
+    const told = s.host.sent.filter((m) => m.session_id === round.session_id).map((m) => m.text);
+    expect(told[told.length - 1]).toContain("your image is taken WHOLE");
+    expect(told[0]).toContain("That is NO conflict");
+    paint(s, s.reviewId);
+    const me = arb(s);
+    const c = ok("sbr_arbiter_next", {}, me).case;
+    for (const x of [{ pane: 1 }, { pane: 1, fix: c.fix_image.ticket }]) ok("sbr_pane_image", x, me);
+    const d = { case_id: c.case_id, evidence: c.evidence, decision: "accept", keep: [bolts], reason: "Three of the four bolts are gone, one is left." };
+    expect(err("sbr_arbiter_decide", d, me)).toContain("partly: true");
+    ok("sbr_arbiter_decide", { ...d, partly: true }, me);
+    expect(ids()[1]).toEqual(["1-2-r2", false, "accepted"]);
+    expect(getLedgerEntry(s.runId, bolts)).toMatchObject({ status: "open" });
+  });
+
   it("stops after a round that hardly helped", () => {
     const s = closed();
     reopen(s, 5);

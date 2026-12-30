@@ -321,6 +321,11 @@ describe("accept and reject", () => {
 describe("pixels and commands (pure)", () => {
   it("pads a box by 4% and clips it to the pane", () => {
     expect(paddedRect([0, 0, 0.5, 0.5], 100, 100)).toEqual([0, 0, 54, 54]);
+    // Where a rect ends at the edge of the image, so does the mask.
+    const mask = (rects: any, converter: string) => compositeCommands({ converter } as any, { width: 1600, height: 900, rects, orig_path: "o.jpg" } as any, "e.png", "out.jpg")[0];
+    expect(mask([[80, 0, 1056, 748]], "ffmpeg")).toContain("drawbox=x=98:y=0:w=940:h=730:");
+    expect(mask([[80, 0, 1600, 900]], "convert")).toContain("rectangle 98,0 1599,899");
+    expect(mask([[80, 40, 1056, 748]], "convert")).toContain("rectangle 98,58 1037,729");
     expect(paddedRect([0.9, 0.9, 0.1, 0.1], 100, 100)).toEqual([86, 86, 100, 100]);
     expect(insideRects([[0, 0, 10, 10]], 9, 9)).toBe(true);
     expect(insideRects([[0, 0, 10, 10]], 10, 9)).toBe(false);

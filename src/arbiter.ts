@@ -302,6 +302,7 @@ export function arbiterPrompt(run: Run): string {
     "    saw: \"<what is missing, added or changed, and where>\" } } and keep with every ask it does not fix (none, when it fixes them all). What",
     "    you name is put right with the next image of the pane. THE ASKS DECIDE: an image that fixes what it was asked is not rejected for",
     "    a small point nobody filed (a gap, a shard, a lamp); name it in kept. Ask yourself which of the two drawings you would show; a reject keeps the old one with all its faults;",
+    "    ONE ASK, MOST OF IT DONE (three of four bolts gone, nothing spoiled): accept with keep naming it and partly: true; do not reject it;",
     "  words: the finding needs only the shot row's words, not the drawing: \"words\" with must_change, the WHOLE new",
     "    action text of the row, and keep for the findings that do need the drawing; else \"drawing\";",
     "  plan: \"drawing\" or \"plan\", whichever is wrong for that pane; LOOK at sbr_set_mock({ pane }) next to the",
@@ -750,7 +751,7 @@ export function toolArbiterDecide(args: any, context: any): unknown {
   return { decided: results.filter((r) => !("refused" in r)).length, results, ...after(run.id) };
 }
 
-const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep", "checks", "nearly_right", "version"];
+const DECIDE_FIELDS = ["case_id", "decision", "reason", "evidence", "must_change", "proposal_id", "keep", "checks", "nearly_right", "partly", "version"];
 
 /// What waits after a call, and what to do next.
 function after(runId: string): { waiting: number; next: string } {
@@ -911,7 +912,9 @@ function apply(run: Run, sid: string, c: CaseRef, decision: string, reason: stri
   const keep = Array.isArray(a.keep) ? [...new Set((a.keep as unknown[]).map(str))].filter(Boolean) : [];
   const bad = keep.find((id) => !asks.includes(id));
   if (bad) throw new Error(`keep names the asks the image does not fix, from ${asks.join(", ")} ('${bad}' is not one)`);
-  if (keep.length && keep.length === asks.length) throw new Error("an image that fixes none of its asks is a reject");
+  // One ask of which most is right (three bolts of four gone) is no reject
+  // either (1.24.7): the better drawing stays, and the ask stays open for the rest.
+  if (keep.length && keep.length === asks.length && a.partly !== true) throw new Error("an image that fixes none of its asks is a reject. When it fixes PART of an ask, is clearly better than the pane now and spoils nothing, accept it with partly: true and the same keep");
   const out = acceptTicket(run.id, t.id, by, { sid, reason, keep });
   // A small thing the better drawing lost comes back with the next one (1.24.2).
   const kept = a.checks && typeof a.checks === "object" ? (a.checks as Record<string, any>).kept : null;
@@ -954,6 +957,8 @@ export const ARBITER_TOOLS: Record<string, (args: any, context: any) => unknown>
   sbr_arbiter_next: toolArbiterNext,
   sbr_arbiter_decide: toolArbiterDecide,
 };
+
+const PARTLY = { type: "boolean", description: "With accept when keep names every ask: true says the image fixes part of them, is clearly better than the pane now and spoils nothing." };
 
 const CHECKS = {
   type: "object",
@@ -1004,6 +1009,7 @@ export const ARBITER_TOOL_SCHEMAS = [
         keep: { type: "array", items: { type: "string" }, description: "With choose on a conflict: the ledger ids to do. With accept on a fix image: the asks it does NOT fix, which stay open." },
         checks: CHECKS,
         nearly_right: NEARLY,
+        partly: PARTLY,
         version: { type: "integer", minimum: 1, description: "With choose on a target: the version of the target picture to paint from." },
         decisions: {
           type: "array",
@@ -1020,6 +1026,7 @@ export const ARBITER_TOOL_SCHEMAS = [
               keep: { type: "array", items: { type: "string" } },
               checks: CHECKS,
               nearly_right: NEARLY,
+              partly: PARTLY,
               version: { type: "integer", minimum: 1 },
             },
             required: ["case_id", "decision", "reason", "evidence"],
