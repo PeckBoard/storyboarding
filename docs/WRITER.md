@@ -708,6 +708,12 @@ whether a fix is acceptable. Enforced in code:
   owner decides"); the findings reviewer's statuses are proposals to the
   finding's originator (only its agreement or the owner resolves), the owner
   settles needs-decision on the page (`POST room/decide`) or via `ask_user`.
+- What a finding asks for can be corrected (1.24.6): `sbr_ledger_update` with
+  status open and `fix`, by the findings reviewer or the session that filed it.
+  `correctFix` (fixdesk.ts) puts the text on the newest finding, on a ruling and
+  on undecided tickets. A `note` with an unchanged status is not stored, and the
+  answer says so: SB-F4205 kept asking for a palm prompt that three sessions had
+  agreed to drop.
 - `sbr_room_post`: the orchestrator may post a `note` only (mediation:
   questions, summaries, invitations by mention); proposal, counter,
   evidence, agree and disagree are refused.

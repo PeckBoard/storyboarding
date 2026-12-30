@@ -56,10 +56,10 @@ import {
 } from "./prompt";
 import { allPanes, matchLedger, openCount, sceneOf } from "./rules";
 import { findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap } from "./records";
-import { assertMayReraise, requestLedgerStatus, settledRationales } from "./room";
+import { assertMayReraise, originatorOf, requestLedgerStatus, settledRationales } from "./room";
 import type { LedgerLite } from "./types";
 import { assertRelPath } from "./validate";
-import { noteTriaged } from "./fixdesk";
+import { correctFix, noteTriaged } from "./fixdesk";
 import { fixImageSha, noteLooked } from "./arbiter";
 import { takeTriageBatch } from "./autopilot";
 import { similarFinder } from "./similar";
@@ -1194,7 +1194,7 @@ export function toolReport(args: any, context: any): unknown {
 // ── sbr_ledger_update ───────────────────────────────────────────────────────
 
 export function toolLedgerUpdate(args: any, context: any): unknown {
-  const a = argsOf(args, ["run_id", "ledger_id", "status", "note"]);
+  const a = argsOf(args, ["run_id", "ledger_id", "status", "note", "fix"]);
   const { sid, entry } = callerOf(context);
   if (entry?.role === "orchestrator") {
     throw new Error(
@@ -1203,6 +1203,19 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
           ? "reviewer triages a finding, and its originator or the arbiter decides it"
           : "reviewer or the owner decides a finding's status; relay the entry to them verbatim"),
     );
+  }
+  // The reviewer that filed it may correct what its own open finding asks for
+  // (1.24.6); its status stays the findings reviewer's to triage.
+  if (entry && entry.role !== "findings_reviewer" && str(a.fix) && str(a.status) === "open") {
+    const own = requireRun(entry.run_id);
+    if (str(a.run_id) && str(a.run_id) !== own.id) throw new Error(`this session works on run ${own.id} and cannot change run ${str(a.run_id)}`);
+    const e = getLedgerEntry(own.id, reqString(a, "ledger_id", 40));
+    if (!e) throw new Error(`ledger_id '${str(a.ledger_id)}' is not in run ${own.id}'s ledger`);
+    if (originatorOf(own, e).session_id !== sid) throw new Error(`only the session that filed ${e.id}, or the findings reviewer, corrects what it asks for; post a note on its channel`);
+    if (e.status !== "open") throw new Error(`${e.id} is ${e.status}, not open: its fix cannot be corrected now`);
+    const tickets = correctFix(own, e.id, reqString(a, "fix", LIMITS.fix), `the ${roleName(entry.role).toLowerCase()} that filed it`);
+    clearSessionIdle(sid);
+    return { entry: { ledger_id: e.id, status: e.status, pane: e.pane }, fix_stored: true, tickets, next: "Stored: the painter and the arbiter get this text from now on." };
   }
   if (entry && entry.role !== "findings_reviewer") {
     throw new Error(
@@ -1225,6 +1238,9 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   const ledgerId = reqString(a, "ledger_id", 40);
   const status = reqEnum(a, "status", LEDGER_SETTABLE);
   const note = optString(a, "note", LIMITS.note);
+  const fix = optString(a, "fix", LIMITS.fix);
+  if (fix && status !== "open") throw new Error("fix says what still has to change: it goes with status open");
+  const same = status === getLedgerEntry(fresh.id, ledgerId)?.status;
 
   // A fresh findings reviewer registers itself here, so it is from now on
   // refused the run-control tools like every other run session.
@@ -1237,6 +1253,8 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
   // needs-decision, an escalation that resolves nothing, is applied now.
   const gate = requestLedgerStatus(fresh, ledgerId, status, { kind: "session", role: "findings_reviewer", session_id: sid, via: by }, note);
   const updated = gate.entry;
+  // Before the triage counts as done: the fix desk may start on it at once.
+  const tickets = fix ? correctFix(requireRun(fresh.id), updated.id, fix, by) : [];
   // The findings reviewer's triage of the finished review: the fix desk
   // starts by itself only once every open entry it found has been set.
   noteTriaged(requireRun(fresh.id), updated.id);
@@ -1258,9 +1276,12 @@ export function toolLedgerUpdate(args: any, context: any): unknown {
       pending_resolution: updated.pending_resolution ?? null,
     },
     applied: gate.applied,
+    ...(fix ? { fix_stored: true, tickets } : {}),
+    ...(same && note ? { note_stored: false } : {}),
     open_findings: openCount(entries),
     review: live ? { id: live.id, label: live.label, status: live.status } : null,
     next:
+      (same && note && !fix ? `${updated.id} was ${status} already, so your note is NOT stored and the painter does not read it. If what it asks for is wrong, give the right text as fix. ` : "") +
       (gate.pending && !gate.applied
         ? `${updated.id} stays ${updated.status}: ${gate.pending.id} (${gate.pending.status}) waits for the agreement of the ` +
           `reviewer that filed it, who was messaged with your rationale; only its agree (or ${decider(after)}) resolves it. `
@@ -1715,6 +1736,7 @@ export const SESSION_TOOL_SCHEMAS = [
         run_id: { type: "string", description: "The run. Optional inside a run's own session." },
         ledger_id: { type: "string", description: 'The entry, e.g. "SB-F003" (from sbr_get or a brief).' },
         status: { type: "string", enum: [...LEDGER_SETTABLE], description: "The status to set." },
+        fix: { type: "string", description: `With open: what has to change, when the finding words it wrong. It REPLACES the finding's fix for the painter and the arbiter (max ${LIMITS.fix} characters). The reviewer that filed it may give it too.` },
         note: { type: "string", description: `Your rationale, on the evidence (max ${LIMITS.note} characters).` },
       },
       required: ["ledger_id", "status"],

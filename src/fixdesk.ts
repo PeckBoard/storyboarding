@@ -75,7 +75,7 @@ import { arbiterApply, requestLedgerStatus } from "./room";
 import { AUTONOMOUS_LINE, coverLines } from "./prompt";
 import { type Review, type ReviewerRole, type Run, type Severity, LIMITS, decider, isAutonomous, isLedgerSettled, isLive, runMode } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
-import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById, findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap, readShards, rget, saveLedgerEntry, shortHash } from "./records";
+import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById, findingsLite, getLedgerEntry, ledgerLite, ledgerLiteMap, putFindings, readShards, rget, saveLedgerEntry, shortHash } from "./records";
 import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { buildPaneTickets, extended, paneFacts } from "./rounds";
@@ -486,6 +486,41 @@ export function markRouted(run: Run, ids: string[]): void {
       saveLedgerEntry(run.id, e);
     }
   });
+}
+
+/// What an open finding asks for was worded wrong (1.24.6): from now on the
+/// painter, the arbiter and every next try get `text`. It is changed where they
+/// read it: on the newest finding, on a ruling that goes before it, and on the
+/// asks of tickets that are not decided yet. Returns those tickets.
+export function correctFix(run: Run, ledgerId: string, text: string, by: string): string[] {
+  const e = getLedgerEntry(run.id, ledgerId);
+  if (!e) throw new Error(`ledger_id '${ledgerId}' is not in run ${run.id}'s ledger`);
+  // A settled one too: the text waits for the entry to be opened again.
+  const fix = clip(text, LIMITS.fix);
+  for (const r of [...listReviews(run)].reverse()) {
+    const items = findingsLite(run.id, r.id).filter((f) => f.ledger_id === e.id);
+    if (!items.length) continue;
+    const f = findingsById(run.id, r.id, [items[items.length - 1].id])[0];
+    if (f) putFindings(run.id, r.id, [{ ...f, fix }]);
+    break;
+  }
+  if (e.ruling) {
+    e.ruling = { ...e.ruling, text: fix };
+    saveLedgerEntry(run.id, e);
+  }
+  const touched: string[] = [];
+  for (const round of listRounds(run.id)) {
+    const before = touched.length;
+    for (const t of round.tickets) {
+      if (t.status !== "queued" && t.status !== "briefed" && t.status !== "proposed") continue;
+      const asks = [...t.asks, ...(t.rest ?? [])].filter((a) => a.ledger_id === e.id);
+      for (const a of asks) a.fix = fix;
+      if (asks.length) touched.push(t.id);
+    }
+    if (touched.length > before) putRound(round);
+  }
+  appendActivity(run.id, clip(`${e.id}: what has to change was corrected by ${by}: ${fix}`, LIMITS.activityLine), "info");
+  return touched;
 }
 
 // ── Commands and briefs ─────────────────────────────────────────────────────

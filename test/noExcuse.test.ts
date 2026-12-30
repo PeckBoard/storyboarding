@@ -4,8 +4,10 @@
 // fixed on the drawing it was found on. Only a new image settles it.
 
 import { describe, expect, it } from "vitest";
-import { getLedgerEntry, ledgerLite } from "../src/records";
-import { excuseRefused } from "../src/room";
+import { getLedgerEntry, ledgerLite, saveLedgerEntry } from "../src/records";
+import { buildTickets } from "../src/fixdesk";
+import { arbiterApply, excuseRefused } from "../src/room";
+import { latestFinding } from "../src/writeTools";
 import { getPanes, getReview, putPanes, putReview, putRun } from "../src/store";
 import { BOX, ended, err, ok, post, reviewAs, run, seedAuto } from "./autoSeed";
 
@@ -81,5 +83,43 @@ describe("an anatomy finding", () => {
       const at = { session_id: "r", role, review_id: s.reviewId, at: "" };
       expect(excuseRefused(run(s.runId), { ...computed, confirmed_by: at }, "resolved-by-evidence")).toContain(e.id);
     }
+  });
+});
+
+describe("what a finding asks for", () => {
+  it("is corrected by the findings reviewer or the session that filed it, wherever the painter reads it", () => {
+    const s = seedAuto({ fixModel: null, roles: ["anatomy", "character"] });
+    const me = { sessionId: "r-a" };
+    reviewAs(s.reviewId, "anatomy", me, { 1: [{ message: "Six fingers on the left hand", fix: "Keep the palm prompt.", box: BOX }] });
+    reviewAs(s.reviewId, "character", { sessionId: "r-c" });
+    const id = ledgerLite(s.runId)[0].id;
+    const fr = { sessionId: "fr-1" };
+    ok("sbr_brief", { review_id: s.reviewId, role: "findings_reviewer" }, fr);
+    // A note alone changes nothing, and the answer says so.
+    const plain = ok("sbr_ledger_update", { ledger_id: id, status: "open", note: "No palm prompt." }, fr);
+    expect(plain).toMatchObject({ applied: false, note_stored: false, next: expect.stringContaining("NOT stored") });
+    expect(latestFinding(run(s.runId), id)!.fix).toBe("Keep the palm prompt.");
+    expect(err("sbr_ledger_update", { ledger_id: id, status: "needs-decision", fix: "x" }, fr)).toContain("goes with status open");
+    expect(ok("sbr_ledger_update", { ledger_id: id, status: "open", fix: "Idle screen, no palm." }, fr)).toMatchObject({ fix_stored: true });
+    expect(latestFinding(run(s.runId), id)!.fix).toBe("Idle screen, no palm.");
+    // The ticket of the next round carries it.
+    const asks = () => buildTickets(run(s.runId), getReview(s.runId, s.reviewId)!).tickets.flatMap((t) => t.asks);
+    expect(asks().find((a) => a.ledger_id === id)!.fix).toBe("Idle screen, no palm.");
+    // Its own reviewer may, another one may not, and none of them sets a status.
+    expect(ok("sbr_ledger_update", { ledger_id: id, status: "open", fix: "Blank blue screen." }, me)).toMatchObject({ fix_stored: true });
+    expect(asks().find((a) => a.ledger_id === id)!.fix).toBe("Blank blue screen.");
+    expect(err("sbr_ledger_update", { ledger_id: id, status: "open", fix: "Something else." }, { sessionId: "r-c" })).toContain("only the session that filed");
+    expect(err("sbr_ledger_update", { ledger_id: id, status: "fixed" }, me)).toContain("cannot change the ledger");
+    // A ruling goes before the finding, so it is corrected with it.
+    arbiterApply(run(s.runId), id, "open", "arb", "Still there.", "Show the palm.");
+    ok("sbr_ledger_update", { ledger_id: id, status: "open", fix: "Blank blue screen." }, fr);
+    expect(getLedgerEntry(s.runId, id)!.ruling!.text).toBe("Blank blue screen.");
+    // Proposed to be opened again with the right text: stored as well.
+    saveLedgerEntry(s.runId, { ...getLedgerEntry(s.runId, id)!, status: "fixed", ruling: null });
+    ok("sbr_ledger_update", { ledger_id: id, status: "open", note: "It came back.", fix: "Pale blue screen." }, fr);
+    expect(latestFinding(run(s.runId), id)!.fix).toBe("Pale blue screen.");
+    saveLedgerEntry(s.runId, { ...getLedgerEntry(s.runId, id)!, status: "open", pending_resolution: null });
+    ok("sbr_ledger_update", { ledger_id: id, status: "open", fix: "Blank blue screen." }, fr);
+    expect(asks().find((a) => a.ledger_id === id)!.fix).toBe("Blank blue screen.");
   });
 });
