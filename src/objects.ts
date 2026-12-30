@@ -356,12 +356,21 @@ function handIn(run: Run, r: ObjectSheet): string[] {
   ];
 }
 
+/// The why of a sheet that was in use until its description was corrected.
+const CORRECTED = "Its description was corrected: ";
+
+/// The newest such sheet: panes were painted from it, so its design goes on.
+function correctedSheet(r: ObjectSheet): ObjectSheet["versions"][number] | null {
+  return [...r.versions].reverse().find((v) => v.why.startsWith(CORRECTED)) ?? null;
+}
+
 function drawText(run: Run, r: ObjectSheet): string {
   const env = envOf(run);
   const item = env?.items.find((i) => r.items.includes(i.id));
   const panes = getPanes(run.id, run.sb_rev);
+  const base = correctedSheet(r);
+  const past = r.versions.filter((v) => v.why && !v.why.startsWith(CORRECTED));
   const best = r.best !== null ? panes[r.best] : null;
-  const past = r.versions.filter((v) => v.why);
   return [
     `Storyboarding run ${run.id}: the reference sheet of ${r.id}: ${r.name}.`,
     `What it looks like: ${r.looks}`,
@@ -369,6 +378,7 @@ function drawText(run: Run, r: ObjectSheet): string {
     ...(best?.image_path ? [`Pane ${r.best} (${best.label}) has it right: ${best.image_path}. LOOK at it (sbr_pane_image({ pane: ${r.best} })) and take the design from there; what it hides you complete, plainly.`] : []),
     ...(run.references.length ? [`References of the run: ${run.references.join(", ")}`] : []),
     ...decisions(run),
+    ...(base ? [`This CORRECTS a sheet that panes were painted from: ${base.path}. LOOK at it (sbr_object({ id: "${r.id}", version: ${base.v} })) and give it to the image tool. The correction: ${base.why.slice(CORRECTED.length)} Change that and nothing else: every other part, number, light, material and marking stays as on that sheet, also where the pane differs. If the description or the correction names an earlier sheet as the design, take that one instead.`] : []),
     ...(past.length ? ["Sheets before this one were rejected; none of it may come back:", ...past.map((v) => `- ${v.why}`)] : []),
     "",
     "Generate ONE image and end your turn:",
@@ -391,6 +401,10 @@ function checkText(run: Run, rows: ObjectSheet[]): string {
     "   Is the description itself wrong? Correct it: sbr_object_set({ objects: [{ id, name, looks }], why }), and the sheet is painted again.",
     "2. Is it that very object: shape, parts and their number, proportions, material, markings? Are its views of ONE object that agree with each other? Is there nothing else in the picture?",
     "   Does it show the object AT REST? A sheet with a prompt, an alarm or another passing state on it brings that state into every pane: reject it.",
+    ...rows.flatMap((r) => {
+      const base = correctedSheet(r);
+      return base ? [`   ${r.id} was CORRECTED: compare it with sbr_object({ id: "${r.id}", version: ${base.v} }), or the earlier sheet its description names. Only this may differ: ${base.why.slice(CORRECTED.length)} Another design is a reason to reject: panes were painted from the old one.`] : [];
+    }),
     "3. sbr_object_set({ object_id, accept: true, why }), or accept: false with why saying exactly what is wrong: it is painted again.",
     "A small thing the story never shows is no reason to reject. When you are through, end your turn.",
   ].join("\n");
@@ -627,7 +641,7 @@ function addObjects(run: Run, doc: ObjectsDoc, raw: unknown, why: string): strin
         known.at = nowIso();
         if (o.keep_sheet !== true || known.status !== "approved") {
           const v = known.versions[known.versions.length - 1];
-          if (v && !v.why) v.why = clip(`Its description was corrected: ${why}`, LIMITS.note);
+          if (v && !v.why) v.why = clip(`${CORRECTED}${why}`, LIMITS.note);
           Object.assign(known, { status: "wanted", tries: 0, sha: null, path: null });
           doc.fresh = doc.fresh.filter((x) => x !== id);
         }

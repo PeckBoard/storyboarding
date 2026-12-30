@@ -1919,6 +1919,10 @@ picture, assigned to it: panes are painted from it and judged by it. The
   plan (`statesAt`), which every painting brief, the arbiter's case and the objects
   reviewer's brief carry. The console's first sheet had the palm prompt on, and
   panes 80, 84 and 88 showed it long before pane 91 asks for it.
+- **A correction changes only what it names** (1.24.5). The painter and the curator
+  get the sheet that was in use (`correctedSheet`) and keep the rest of its design.
+  The console was to lose its palm prompt and came back as another console, which
+  would have put every pane painted from the old one in the wrong.
 - What a camera has in view is estimated from the items' middles and the walls
   (`itemsInView`): the block picture is exact and too slow for every pane.
 - Tools: `sbr_object` (look), `sbr_object_set` (curator, objects reviewer),

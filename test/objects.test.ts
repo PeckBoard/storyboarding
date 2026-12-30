@@ -294,6 +294,14 @@ describe("object sheets", () => {
     reviewAs(rv.id, "objects", me);
     timer();
     expect(job(s)).toMatchObject({ stage: "draw", current: "OVEN" });
+    // Only what was corrected changes: the painter and the curator get the old sheet.
+    const brief = said(s, job(s).painter!)[0];
+    expect(brief).toContain("This CORRECTS a sheet");
+    expect(brief).toContain('sbr_object({ id: "OVEN", version: 1 })');
+    expect(brief).not.toContain("none of it may come back");
+    paint(s);
+    expect(job(s).stage).toBe("check");
+    expect(said(s, curator(s).sessionId).join("\n")).toContain("OVEN was CORRECTED");
     expect(said(s, job(s).painter!)[0]).toContain("a sliding door");
   });
 
