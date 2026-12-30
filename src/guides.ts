@@ -589,7 +589,7 @@ export function checksOf(t: FixTicket): Check[] {
     { key: "depth", ask: "is what stands in front of what, and how large it is in the frame, as in the mock (within about 15%)?" },
     { key: "set", ask: "does the drawing add no large object or opening that the mock does not have?" },
     { key: "kept", ask: "LOOK at the pane as it is now next to it: is everything that was right there, and that no ask names, still so? Each object the same design and number (chair, rail, posts, lamps, doors, handles, screens, wreck pieces), nothing doubled, lost or turned into another thing, no passage longer or shorter, the light and the style the same." },
-    ...(t.objects?.length ? [{ key: "objects", ask: `LOOK at the sheet of each object with sbr_object({ id }): does the image show it as THAT object, the same shape, parts, number of parts, material and markings: ${t.objects.map((o) => `${o.id} (${o.name})`).join(", ")}? One that is not in the picture or too small to tell is fine.` }] : []),
+    ...(t.objects?.length ? [{ key: "objects", ask: `LOOK at the sheet of each object with sbr_object({ id }): does the image show it as THAT object, the same shape, parts, number of parts, material and markings: ${t.objects.map((o) => `${o.id} (${o.name})`).join(", ")}? One that is not in the picture or too small to tell is fine. What its screens show and what is lit or open is as fix_image.states says for THIS pane, not as on the sheet.` }] : []),
     ...(t.target ? [{ key: "target", ask: `is every point of the agreed target picture right in the image (sbr_target({ pane: ${t.pane} }) lists them), each thing about the size it has there against the people (within about 15%)?` }] : []),
   ];
 }

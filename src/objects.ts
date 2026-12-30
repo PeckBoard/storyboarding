@@ -49,6 +49,8 @@ export const OBJECT_LIMITS = {
   sessions: 2,
   /// Sheets one brief names.
   brief: 8,
+  /// States of the set one brief names.
+  states: 10,
   /// Share of the frame's height from which an object counts as seen.
   seen: 0.05,
 } as const;
@@ -154,6 +156,32 @@ export function objectsIn(run: Run, pane: number, env = envOf(run), rows = objec
   return ready.map((r) => ({ r, size: sizeOf(r) })).filter((x) => x.size > 0).sort((a, b) => b.size - a.size).map((x) => x.r);
 }
 
+/// What the set plan says of the moment: which screens show what, what is open,
+/// lit or worn. Not the rows that hold for their own pane only elsewhere, nor
+/// lists of numbers.
+export function statesAt(env: EnvModel | null, pane: number): string[] {
+  const out: string[] = [];
+  for (const s of env?.setStates ?? []) {
+    const own = /no carry-?over|only to named pane/i.test(`${s.motivatedBy ?? ""} ${s.label}`);
+    const v = own ? s.valuesByPane[String(pane)] : atPane(s.valuesByPane, pane);
+    if (!v || !/[a-z]{3}/i.test(v)) continue;
+    out.push(`${s.label}: ${clip(v, 180)}`);
+    if (out.length >= OBJECT_LIMITS.states) break;
+  }
+  return out;
+}
+
+/// The sheets once showed one moment of the story to every pane: the console's
+/// had the palm prompt on, and it came on in panes long before it is asked for.
+function momentLines(env: EnvModel | null, pane: number): string[] {
+  const states = statesAt(env, pane);
+  return [
+    "  THE SHEET SHOWS THE OBJECT, NOT THE MOMENT. What a screen shows, which lights burn, what is open, shut, empty or worn is never taken from the sheet, but from",
+    `  the shot row${states.length ? " and from the state of the set in THIS pane (what is not in view does not count):" : "."}`,
+    ...states.map((s) => `  - ${s}`),
+  ];
+}
+
 /// What a brief that paints a pane says of them.
 export function objectLines(run: Run, pane: number): string[] {
   const rows = objectsIn(run, pane);
@@ -164,7 +192,8 @@ export function objectLines(run: Run, pane: number): string[] {
     ...shown.map((r) => `- ${r.name}: ${r.path}: ${r.looks}`),
     ...(rows.length > shown.length ? [`- smaller in this pane: ${rows.slice(shown.length).map((r) => `${r.name} (${r.path})`).join(", ")}`] : []),
     "  Same shape, parts, NUMBER of parts, material and markings as on the sheet, seen from this pane's camera and in its light. Do not redesign, simplify or decorate one.",
-    "  Where the old drawing or another pane shows it differently, the sheet is right. Damage or an open or shut state the shot names is drawn on that same object.",
+    "  Where the old drawing or another pane shows it differently, the sheet is right. Damage the shot names is drawn on that same object.",
+    ...momentLines(envOf(run), pane),
   ];
 }
 
@@ -298,6 +327,8 @@ function listText(run: Run, doc: ObjectsDoc): string {
     "2. sbr_object_set({ objects: [{ id, name, items, looks, best_pane?, panes? }], not_needed: [item ids] }), in as many calls as you need:",
     "   - Things of ONE DESIGN are one object: twelve lockers are one object with twelve items, a rail in four pieces is one object with four.",
     `   - looks: what makes it THIS object, in at most ${OBJECT_LIMITS.looks} characters: shape, parts and HOW MANY of each, material, tone or colour, markings, wear.`,
+    "     The object AT REST: screens in their idle picture, doors shut, lights as they are most of the time. What changes in the story (a prompt on a",
+    "     screen, an alarm, an open door) is named in looks as a state with its panes (\"hand prompt on the centre screen from pane 91\"), not as part of it.",
     "   - Things that are carried or worn on and off and seen again (a tool, a mug, a helmet) are objects too: items [], and panes lists where they are.",
     "   - not_needed: what has no design of its own: openings, a view into space, plain walls and floors, loose dust.",
     "3. When every item above is in one or the other, end your turn.",
@@ -344,6 +375,7 @@ function drawText(run: Run, r: ObjectSheet): string {
     "\"A design reference sheet of one object, alone on a plain light grey background: large, in three-quarter view, and beside it the SAME object from the",
     "front, from the side and from behind, smaller, all in the same proportions. Every part, the number of parts, the material and the markings are clear.",
     `No people, no hands, no room, no other objects, no text, no labels, no arrows.${best ? " The drawing style, the line and the tones of the pane." : " The style of the storyboard: clean line art with greyscale shading, unless the references ask for colour."}\"`,
+    "The object is shown at rest: a screen has its idle picture, no prompt, alarm or message; a state its description gives to certain panes is left out.",
     "Next turn:",
     ...handIn(run, r),
   ].join("\n");
@@ -358,6 +390,7 @@ function checkText(run: Run, rows: ObjectSheet[]): string {
     "   COUNT the parts in every view of the sheet, against its description, the set plan and the decisions: a wrong number spreads into every pane.",
     "   Is the description itself wrong? Correct it: sbr_object_set({ objects: [{ id, name, looks }], why }), and the sheet is painted again.",
     "2. Is it that very object: shape, parts and their number, proportions, material, markings? Are its views of ONE object that agree with each other? Is there nothing else in the picture?",
+    "   Does it show the object AT REST? A sheet with a prompt, an alarm or another passing state on it brings that state into every pane: reject it.",
     "3. sbr_object_set({ object_id, accept: true, why }), or accept: false with why saying exactly what is wrong: it is painted again.",
     "A small thing the story never shows is no reason to reject. When you are through, end your turn.",
   ].join("\n");
@@ -513,6 +546,7 @@ export function objectsBrief(run: Run, scope: number[]): Record<string, unknown>
   return {
     object_sheets: rows.filter((r) => used.has(r.id)).map((r) => ({ id: r.id, name: r.name, looks: r.looks, sheet: r.path })),
     objects_in_pane: by.filter((b) => b.objects.length),
+    states_of_the_set: (env?.setStates ?? []).filter((s) => Object.values(s.valuesByPane).some((v) => /[a-z]{3}/i.test(v)) && !/no carry-?over|only to named pane/i.test(`${s.motivatedBy ?? ""} ${s.label}`)).map((s) => ({ state: s.label, from_pane: Object.fromEntries(Object.entries(s.valuesByPane).map(([k, v]) => [k, clip(v, 180)])) })),
     ...(decisions(run).length ? { decisions_on_objects: decisions(run) } : {}),
     objects_note: rows.some((r) => r.status === "approved") ? "By the set plan; the drawing may show more or fewer." : "No object has a sheet yet: compare the panes with each other.",
   };

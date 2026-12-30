@@ -6,7 +6,7 @@ import { forgetChecks } from "../src/autopilot";
 import { CORE_ROLES } from "../src/core";
 import { getRound, ticketBrief } from "../src/fixdesk";
 import { checksOf } from "../src/guides";
-import { itemsInView, objectsDoc, objectsIn, sheetChangedSince } from "../src/objects";
+import { itemsInView, objectsDoc, objectsIn, sheetChangedSince, statesAt } from "../src/objects";
 import { ledgerLite } from "../src/records";
 import { getEnv, listReviews, putEnv, putRun } from "../src/store";
 import { type EnvModel, REVIEWER_ROLES, emptyEnv } from "../src/types";
@@ -134,6 +134,23 @@ describe("a storyboard that is written", () => {
   });
 });
 
+describe("the state of the set", () => {
+  it("comes from the plan for each pane, carried on from the last change, without rows of other panes and numbers", () => {
+    const env = {
+      ...galley("r"),
+      setStates: [
+        { id: "DISPLAY", label: "Console", motivatedBy: "Authentication", valuesByPane: { "1": "Idle blue.", "4": "Palm prompt." } },
+        { id: "FRAMING", label: "Framing", motivatedBy: "Apply only to named pane, no carryover.", valuesByPane: { "2": "Slab ends at 55%." } },
+        { id: "XYZ", label: "Centres", motivatedBy: null, valuesByPane: { "0": "[[40,-6,0.7]]" } },
+      ],
+    } as EnvModel;
+    expect(statesAt(env, 0)).toEqual([]);
+    expect(statesAt(env, 2)).toEqual(["Console: Idle blue.", "Framing: Slab ends at 55%."]);
+    expect(statesAt(env, 3)).toEqual(["Console: Idle blue."]);
+    expect(statesAt(env, 6)).toEqual(["Console: Palm prompt."]);
+  });
+});
+
 describe("object sheets", () => {
   it("knows roughly what a camera has in view, walls and all", () => {
     const env = galley("r");
@@ -218,6 +235,7 @@ describe("object sheets", () => {
     for (const t of round.tickets) {
       const brief = ticketBrief(run(s.runId), t);
       expect(brief).toContain("OBJECT SHEETS");
+      expect(brief).toContain("THE SHEET SHOWS THE OBJECT, NOT THE MOMENT");
       expect(brief).toContain(sheet);
     }
     const whole = round.tickets.find((t) => t.whole && t.mock)!;

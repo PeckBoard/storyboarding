@@ -1914,6 +1914,11 @@ picture, assigned to it: panes are painted from it and judged by it. The
   measure, and findings filed against the old sheet may be settled
   (`sheetChangedSince`). Every story decision is given to whoever names, paints or
   checks an object, and goes before what a drawing shows.
+- **The object, not the moment** (1.24.4). A sheet shows its object at rest. What a
+  screen shows, what is lit, open or worn in a pane comes from the set states of the
+  plan (`statesAt`), which every painting brief, the arbiter's case and the objects
+  reviewer's brief carry. The console's first sheet had the palm prompt on, and
+  panes 80, 84 and 88 showed it long before pane 91 asks for it.
 - What a camera has in view is estimated from the items' middles and the walls
   (`itemsInView`): the block picture is exact and too slow for every pane.
 - Tools: `sbr_object` (look), `sbr_object_set` (curator, objects reviewer),

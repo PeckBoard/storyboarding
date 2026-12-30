@@ -38,6 +38,7 @@ import { decideSide, decideWords, planCases, wordCases } from "./rounds";
 import { decideTarget, targetCase, targetCases, targetEvidence } from "./target";
 import { similarFinder } from "./similar";
 import { STORY_LINES, fileFlaw, storyLines } from "./story";
+import { statesAt } from "./objects";
 import { arbiterApply, channelPosts, excuseRefused, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
 import { callerOf } from "./sessionTools";
@@ -314,6 +315,8 @@ export function arbiterPrompt(run: Run): string {
     ...STORY_LINES,
     "  A case that turns on such a question: record the decision FIRST, then decide the case by it.",
     "- Every object with a sheet looks as on that sheet: sbr_object({ id }) shows it. The sheet is right, whatever other panes show.",
+    "  But it shows the object at rest: what a screen shows, what is lit or open in a pane is the state of the set there (`states` of a",
+    "  fix image). An image with a prompt, an alarm or an open door that this pane does not have yet is wrong, also when the sheet shows it.",
     "  Only when the sheet itself was corrected after an objects finding was filed may that finding be called no problem.",
     "- An ANATOMY, ENVIRONMENT, GEOSPATIAL or OBJECTS finding is never excused: not \"resolved-by-evidence\", and not \"fixed\" on the",
     "  drawing it was found on (both are refused). It is \"open\" with must_change until a new image no longer has it. When the",
@@ -637,6 +640,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
         after: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, fix: "${t.id}" })`,
         ...(hasGuide(run, t) ? { expected: `sbr_pane_image({ pane: ${now?.index ?? t.pane}, guide: "${t.id}" })`, checks: checksOf(t) } : {}),
         ...(t.whole && hasGuide(run, t) ? { how_exact: "Within about 8% of the frame, and within about 15% in size, counts as where the expected picture has it. Clearly better than the pane now, figures right, but the set not all right yet or something small lost: accept, with ok: false on that check and keep naming what is not fixed." } : {}),
+        ...(statesAt(getEnv(run.id, Number(run.env_rev) || 0), now?.index ?? t.pane).length ? { states: statesAt(getEnv(run.id, Number(run.env_rev) || 0), now?.index ?? t.pane) } : {}),
         ...(t.anchor ? { set_reference: `The set in it was to look like pane ${t.anchor.pane} (${t.anchor.label}), an accepted drawing of the same room. A pane next to it that still has open findings on the set is no measure: where the two differ, the set plan and this reference decide.` } : {}),
         ...(showsPatch(t) ? { taken_whole: "this image was not patched in: LOOK at the whole pane, and reject it when anything the asks do not name has changed or moved" } : {}),
         ...(t.start ? { edit_of: t.start.current ? `an edit of the pane's own drawing, to change only this: ${t.start.why}` : `an edit of the nearly right image ${t.start.ticket}, to change only this: ${t.start.why}` } : {}),
