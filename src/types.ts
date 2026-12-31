@@ -361,6 +361,9 @@ export interface RunSettings {
   /// Anatomy, environment, geospatial and objects first, the others once those have
   /// nothing open (core.ts). Absent = true.
   core_first?: boolean;
+  /// A new image goes in when every reviewer with a finding on its pane agrees
+  /// (signoff.ts); false: the arbiter alone judges it. Absent = true.
+  sign_off?: boolean;
 }
 
 /// Does this run settle everything itself? (docs/WRITER.md, Autonomous Runs)
@@ -524,6 +527,8 @@ export interface Run {
   /// The reviewers agree on the target pictures of a round (target.ts).
   /// `pass` 1 and 2: they are asked; 3: what is still split waits for the arbiter.
   target_job?: { review_id: string; panes: number[]; pass: number; at: string; sessions: Record<string, string>; nudged?: string[]; silent?: string[] } | null;
+  /// The reviewers' sessions that look at new images (signoff.ts).
+  sign_job?: import("./signoff").SignJob | null;
   /// Panes the reviewers that come after the core ones still have to see (core.ts).
   later_panes?: number[];
   /// The object sheets being made, and the round that was started for (objects.ts).
@@ -756,6 +761,9 @@ export interface RoleState {
   /// Fresh sessions this role was given in this review because the one before
   /// went silent or was lost (autopilot.ts).
   replaced?: number;
+  /// Panes in scope it need not look at: it signed off this very image
+  /// (signoff.ts), and nothing beside it changed.
+  signed?: number[];
   briefed_at: string | null;
   finished_at: string | null;
 }

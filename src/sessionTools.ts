@@ -62,6 +62,7 @@ import { assertRelPath } from "./validate";
 import { correctFix, noteTriaged } from "./fixdesk";
 import { fixTexts } from "./rounds";
 import { fixImageSha, noteLooked } from "./arbiter";
+import { noteSignLook, signsAs } from "./signoff";
 import { takeTriageBatch } from "./autopilot";
 import { similarFinder } from "./similar";
 import { type SweepItem, owedText, planSweep, startSweep, sweepAsk, sweepsOwed } from "./sweep";
@@ -741,7 +742,9 @@ export function toolBrief(args: any, context: any): unknown {
     write && (wordsRole || framingRole)
       ? new Map((getShotPlan(fresh.id, Number(fresh.shot_plan_rev) || 0) ?? []).map((p) => [p.id, p]))
       : null;
-  const inScope = review.scope.map((i) => {
+  // What it signed off already is not looked at again.
+  const todo = state.signed?.length ? review.scope.filter((p) => !state.signed!.includes(p)) : review.scope;
+  const inScope = todo.map((i) => {
     const p = panes[i];
     const row = planRows && p ? planRows.get(p.label) : undefined;
     return {
@@ -789,7 +792,8 @@ export function toolBrief(args: any, context: any): unknown {
       round: review.round,
       sb_rev: review.sb_rev,
       env_rev: review.env_rev,
-      scope: review.scope,
+      scope: todo,
+      ...(state.signed?.length ? { signed_off: state.signed } : {}),
       changes: review.change_ids,
     },
     role,
@@ -803,7 +807,7 @@ export function toolBrief(args: any, context: any): unknown {
     instructions: [
       ...ROLE_BRIEFS[role],
       "",
-      ...reviewerInstructions(review, role, paneLabels(fresh, review, review.scope), showLedger, isAutonomous(fresh)),
+      ...reviewerInstructions(review, role, paneLabels(fresh, review, todo), showLedger, isAutonomous(fresh)),
       ...(write ? writeModeReviewerLines(role, redrawn) : []),
       ...(role === "character"
         ? characterLookLines(fresh, review.scope, (i) => panes[i]?.label ?? `pane ${i}`)
@@ -1322,6 +1326,11 @@ function noteLook(runId: string, sid: string, entry: SessionIndex, pane: number,
     runLocked(runId, LOCK_MS.call, () => noteLooked(runId, sid, at.looked));
     return;
   }
+  // Nor may a reviewer sign off an image it has not looked at.
+  if (signsAs(requireRun(runId), sid, entry.role)) {
+    runLocked(runId, LOCK_MS.call, () => noteSignLook(runId, sid, entry.role, pane, at.looked));
+    return;
+  }
   if (!entry.review_id) return;
   try {
     runLocked(runId, LOCK_MS.timer, () => {
@@ -1364,8 +1373,9 @@ export function toolPaneImage(args: any, context: any): unknown {
   const wantPage = optBool(a, "page") ?? false;
   const p = panes[pane];
   const guide = optString(a, "guide", 80);
+  const judge = entry.role === "arbiter" || signsAs(fresh, sid, entry.role);
   if (guide) {
-    if (entry.role !== "arbiter") throw new Error("guide is the arbiter's look at what a fix image was made from; leave it out");
+    if (!judge || entry.role === "cold_read") throw new Error("guide is the arbiter's look at what a fix image was made from; leave it out");
     const pic = guidePicture(fresh, findTicket(fresh.id, guide).ticket);
     if (!pic) throw new Error(`ticket ${guide} has no guide picture`);
     noteLook(fresh.id, sid, entry, pane, { looked: `guide:${guide}`, label: p.label, page: false });
@@ -1373,7 +1383,7 @@ export function toolPaneImage(args: any, context: any): unknown {
     return { pane, label: p.label, kind: "expected", ...rest, _image_base64: base64, _image_mime: "image/png" };
   }
   const ticket = optString(a, "fix", 80);
-  if (ticket && entry.role !== "arbiter") throw new Error("fix is the arbiter's look at a proposed fix image; leave it out");
+  if (ticket && !judge) throw new Error("fix is the arbiter's look at a proposed fix image; leave it out");
   const sha = ticket ? fixImageSha(fresh.id, ticket) : wantPage ? p.page_image : p.image;
   if (ticket && !sha) throw new Error(`ticket ${ticket} has no proposed fix image`);
   if (!sha) {

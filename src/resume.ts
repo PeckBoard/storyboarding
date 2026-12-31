@@ -1037,6 +1037,7 @@ export function resumeRun(body: ResumeInput, by: string, guard?: (state: string)
     run.closing = null;
     run.plan_job = null;
     run.target_job = null;
+    run.sign_job = null;
     run.object_job = null;
     delete run.object_round;
     run.extension = { rounds, changes: reviews.filter((r) => r.kind === "change" && r.status === "done").length, reviews: reviews.length, counts: [], routed: [], by, at: nowIso(), ...(targets ? { targets: true } : {}) };

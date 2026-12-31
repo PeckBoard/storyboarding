@@ -1867,6 +1867,30 @@ because the far better one had nine posts instead of eight and a lamp less.
 MINOR environment finding of its own (`story.ts` `fileFlaw`). S9-39 was rejected in
 three rounds, each time for another point nobody had filed.
 
+## Sign-Off
+
+**1.25.0** (`src/signoff.ts`). In an autonomous run a new image goes into the
+storyboard when EVERY reviewer with a finding on its ticket says it is good to go,
+and the anatomy reviewer too when somebody is in the shot. One no and it is painted
+again, from everything that was named. The arbiter judges an image only when nobody
+could be asked or somebody stayed silent. `settings.sign_off: false` leaves all
+images to the arbiter, as before.
+
+- **How**: one session per role (`run.sign_job`), at work while the fix desk paints
+  the next pane. `sbr_signoff({})` lists what waits; a word is refused before the
+  pane, the new image and what it was painted from were looked at. The panes beside
+  it are judged along with it, as one movement.
+- **Good to go with something small left**: `still` (own findings that stay open) or
+  `left` (something small lost or added; it comes back with the next image, or is
+  filed). Never a body, a hand or a face.
+- **Not looked at twice**: the next change review does not give a role the panes it
+  signed off, while that image, the panes beside it, the set plan and the looks are
+  the same (`RoleState.signed`). That is no word on its other findings there. The
+  last review still looks at everything.
+- **Poses**: the anatomy reviewer cannot agree to a target picture before everybody
+  in the shot is posed, and a pose seen from behind where the set plan has the front
+  (or the reverse) is refused (`guides.ts` `wrongWay`).
+
 ## Core Reviewers First
 
 **1.23.0** (`src/core.ts`). In an autonomous run anatomy, environment and

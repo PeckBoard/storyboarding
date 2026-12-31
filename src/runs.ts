@@ -224,7 +224,7 @@ function intField(obj: Record<string, any>, field: string, def: number, min: num
   return v;
 }
 
-const SETTINGS_FIELDS = ["batchWindowSec", "roundCap", "roles", "models", "fix_model", "fix_severities", "autonomous", "arbiter_model", "core_first"];
+const SETTINGS_FIELDS = ["batchWindowSec", "roundCap", "roles", "models", "fix_model", "fix_severities", "autonomous", "arbiter_model", "core_first", "sign_off"];
 /// Validate `settings`, filling the plan's defaults. Enabled roles keep
 /// REVIEWER_ROLES order; every enabled role ends with a model.
 export function parseSettings(raw: unknown, runModel: string, models: ModelChoice[]): RunSettings {
@@ -297,6 +297,9 @@ export function parseSettings(raw: unknown, runModel: string, models: ModelChoic
   if (s.core_first !== undefined && s.core_first !== null && typeof s.core_first !== "boolean") {
     throw new Error("settings.core_first must be true or false");
   }
+  if (s.sign_off !== undefined && s.sign_off !== null && typeof s.sign_off !== "boolean") {
+    throw new Error("settings.sign_off must be true or false");
+  }
   const arbiterModel = str(s.arbiter_model) ? chooseModel(s.arbiter_model, models, "settings.arbiter_model") : null;
 
   return {
@@ -309,6 +312,7 @@ export function parseSettings(raw: unknown, runModel: string, models: ModelChoic
     autonomous: s.autonomous !== false,
     ...(arbiterModel ? { arbiter_model: arbiterModel } : {}),
     ...(s.core_first === false ? { core_first: false } : {}),
+    ...(s.sign_off === false ? { sign_off: false } : {}),
   };
 }
 

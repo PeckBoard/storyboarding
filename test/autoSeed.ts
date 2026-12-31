@@ -91,6 +91,8 @@ export function seedAuto(opts: { roles?: string[]; roundCap?: number; fixModel?:
         roundCap: opts.roundCap ?? 3,
         // Everybody at once; core.test.ts has the core reviewers first.
         core_first: false,
+        // The arbiter judges images; signoff.test.ts has the reviewers do it.
+        sign_off: false,
         ...(opts.fixModel === null ? {} : { fix_model: opts.fixModel ?? FIX_MODEL }),
         ...(opts.settings ?? {}),
       },

@@ -68,7 +68,7 @@ export function storyLines(run: Run, panes: number[], max = 8): string[] {
   const mine = storyDecisions(run.id).filter((d) => d.panes.some((p) => at.has(p)));
   if (!mine.length) return [];
   return [
-    "STORY DECISIONS that hold here. The sources did not answer these; they are settled, so work by them and do not file or argue them again:",
+    "STORY DECISIONS that hold here. The sources did not answer these; they are settled, so work by them and do not file or argue them again. Where the words of a shot row, a point or an earlier decision say otherwise, the LATER decision holds:",
     ...mine.slice(-max).map((d) => `- ${d.id} (panes ${d.panes.join(", ")}): ${d.question} → ${holds(d)}${d.owner && !d.owner.kept ? " [FINAL]" : ""}`),
   ];
 }
@@ -161,7 +161,7 @@ export function fileFlaw(runId: string, pane: number, text: string): string | nu
   const review = filingReview(run);
   if (!review) return null;
   const words = clip(text, LIMITS.fix);
-  const input: FindingInput = { role: "environment", pane, severity: "MINOR", message: clip(`Lost or added when the pane was repainted: ${text}`, LIMITS.message), evidence: "The arbiter, comparing the pane before and after", fix: clip(`Put this right and change nothing else: ${text}`, LIMITS.fix), box: null, decision: true };
+  const input: FindingInput = { role: "environment", pane, severity: "MINOR", message: clip(`Lost or added when the pane was repainted: ${text}`, LIMITS.message), evidence: "The pane before and after, compared when the new image was accepted", fix: clip(`Put this right and change nothing else: ${text}`, LIMITS.fix), box: null, decision: true };
   const ex: Example = { kind: "words", pane, note: "what has to be put right", sha: getPanes(run.id, run.sb_rev)[pane]?.image ?? null, env_rev: Number(run.env_rev) || 0, words, by_session: "", at: nowIso() };
   const f = recordFinding(run, review, input, (x) => [exampleOp(run.id, x.ledger_id, ex)]);
   noteTriaged(requireRun(run.id), f.ledger_id);

@@ -403,6 +403,22 @@ export function isBlockTicket(t: Pick<FixTicket, "whole" | "mock">): boolean {
   return !!t.whole && !!t.mock;
 }
 
+/// Is a figure posed with its back where the set plan has its front, or the other
+/// way round (1.25.0)? Facing the camera, somebody's own right shoulder is on the
+/// left of the picture. S9-07 to S9-11 were painted from mannequins seen from
+/// behind, reaching for both grips behind their back.
+export function wrongWay(f: Pick<Pose, "joints">, facingDeg: number, yawDeg: number): string | null {
+  const { r_shoulder: r, l_shoulder: l, neck, pelvis } = f.joints;
+  if (!r || !l || (neck && pelvis && neck[1] >= pelvis[1])) return null;
+  const away = Math.cos(((facingDeg - yawDeg) * Math.PI) / 180);
+  // Nearly side on either way says nothing.
+  if (!(Math.abs(away) > 0.5) || Math.abs(r[0] - l[0]) < 0.015) return null;
+  if (away < 0 === r[0] < l[0]) return null;
+  return away < 0
+    ? "faces TOWARD the camera in the set plan, but is posed from behind: their own right shoulder belongs on the left of the picture"
+    : "faces AWAY from the camera in the set plan, but is posed from the front: their own right shoulder belongs on the right of the picture";
+}
+
 /// The set of a pane as blocks, with its characters posed in it.
 export function blockOut(run: Run, pane: number, g: PoseGuide & { absent?: string[] }, bare = false): { mock: SetMock; problems: string[]; lengths: Record<string, number>; heights: Record<string, number> } {
   const env = getEnv(run.id, Number(run.env_rev) || 0);
@@ -429,6 +445,8 @@ export function blockOut(run: Run, pane: number, g: PoseGuide & { absent?: strin
       problems.push(`${c.id} has no place in front of this pane's camera in the set plan: give their standing height, as a share of the pane's height`);
       continue;
     }
+    const turned = at && at.posture !== "lying" ? wrongWay(f, at.facingDeg, cam.yawDeg) : null;
+    if (turned) problems.push(`${c.id} ${turned}`);
     // The plan's own size: a head drawn too large is the commonest fault.
     const height = plan?.height ?? f.height;
     heights[c.id] = Math.round(height * 100) / 100;

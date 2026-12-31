@@ -29,6 +29,7 @@ import { ROOM_TOOL_SCHEMAS } from "../src/room";
 import { ARBITER_TOOL_SCHEMAS } from "../src/arbiter";
 import { ASK_TOOL_SCHEMAS } from "../src/ask";
 import { TARGET_TOOL_SCHEMAS } from "../src/target";
+import { SIGNOFF_TOOL_SCHEMAS } from "../src/signoff";
 import { STORY_TOOL_SCHEMAS } from "../src/story";
 import { OBJECT_TOOL_SCHEMAS } from "../src/objects";
 import { REVIEWER_ROLES } from "../src/types";
@@ -59,6 +60,7 @@ function codeTools(): {
     ...ARBITER_TOOL_SCHEMAS,
     ...ASK_TOOL_SCHEMAS,
     ...TARGET_TOOL_SCHEMAS,
+    ...SIGNOFF_TOOL_SCHEMAS,
     ...STORY_TOOL_SCHEMAS,
     ...OBJECT_TOOL_SCHEMAS,
   ].map((t: any) => {
@@ -128,7 +130,7 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.24.9");
+    expect(manifest.version).toBe("1.25.0");
     expect(manifest.concurrency).toBe(1);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
@@ -257,6 +259,7 @@ describe("manifest.json", () => {
       "sbr_owner_finding",
       "sbr_target",
       "sbr_measure",
+      "sbr_signoff",
       "sbr_story_decision",
       "sbr_object",
       "sbr_object_set",

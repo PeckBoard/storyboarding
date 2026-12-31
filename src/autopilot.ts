@@ -34,6 +34,7 @@ import { askOriginators, clearRoom, clearRoomFrom, escalateUnowned, owedBy, wake
 import { capReason, extended, planBusy, roundWaits, routeRound } from "./rounds";
 import { allPanes, closingReasons } from "./rules";
 import { targetsBusy } from "./target";
+import { pumpSigners, signBusy, signSessions } from "./signoff";
 import { failRun, resumeFromPause } from "./runs";
 import { latestSeq, tailState } from "./sessionsView";
 import { appendActivity, clip, getRun, getSessionIndex, isStorageError, listReviews, listRuns, nowIso, putReview, putRun, requireRun } from "./store";
@@ -346,7 +347,7 @@ function roomWaits(run: Run): boolean {
 /// made: the fix desk paints, the arbiter judges images, the artist redraws.
 export function holdsBatch(run: Run): boolean {
   if (!isAutonomous(run)) return false;
-  return !!run.closing || !!run.plan_job || !!run.target_job || !!run.object_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || arbiterBusy(run);
+  return !!run.closing || !!run.plan_job || !!run.target_job || !!run.object_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || signBusy(run) || arbiterBusy(run);
 }
 
 let advancing = false;
@@ -369,6 +370,8 @@ export function advance(given: Run): void {
 
 function step(first: Run): void {
   let run = first;
+  pumpSigners(run);
+  run = requireRun(run.id);
   pumpArbiter(run, () => mayReplace(run.id, "arbiter"));
   run = requireRun(run.id);
   if (run.status !== "reviewing") return;
@@ -403,7 +406,7 @@ function step(first: Run): void {
     pumpArbiter(run, () => mayReplace(run.id, "arbiter"));
     run = requireRun(run.id);
   }
-  if (arbiterBusy(run) || roomWaits(run) || threadsBusy(run) || artistBusy(run) || fixDeskBusy(run)) return;
+  if (signBusy(run) || arbiterBusy(run) || roomWaits(run) || threadsBusy(run) || artistBusy(run) || fixDeskBusy(run)) return;
 
   if (!run.closing && startOthers(run)) return;
   if (!run.closing) {
@@ -501,6 +504,7 @@ function awaited(run: Run): Set<string> {
   if (threadsAwaitingCommit(run.id).length || (run.phase === "environment" && !run.env_rev)) add(run.env_session_id);
   add(run.plan_job?.session_id);
   for (const s of objectSessions(run)) add(s);
+  for (const s of signSessions(run)) add(s);
   for (const e of ledgerLite(run.id)) add(owedBy(run, e));
   for (const t of listThreads(run.id)) {
     if (t.status !== "open") continue;

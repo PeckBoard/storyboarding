@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.24.9",
+  "version": "1.25.0",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -105,6 +105,10 @@
               "autonomous": {
                 "type": "boolean",
                 "description": "Default true: the run goes from start to finish without asking anybody. What its sessions cannot settle an independent arbiter session decides, and it closes with a report of what is still open. false: disputes, fix images and the round cap wait for the owner on the page."
+              },
+              "sign_off": {
+                "type": "boolean",
+                "description": "Default true (autonomous runs): a new image goes into the storyboard only when every reviewer with a finding on its pane, and anatomy when somebody is in the shot, says it is good to go. false: the arbiter alone judges it."
               },
               "core_first": {
                 "type": "boolean",
@@ -3252,6 +3256,47 @@
           "pane",
           "marks"
         ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "sbr_signoff",
+      "description": "For the reviewers the plugin asks about a NEW IMAGE of a pane they had findings on: without arguments, the images that wait for you with what each was to fix; with ticket_id, your word on one after looking at it. It goes into the storyboard only when everybody asked says ok: true; one ok: false and it is painted again from what was named.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "description": "The image's fix ticket. Leave it out to list what waits for you."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "true: good to go for your subject. false: it is not, and change says why."
+          },
+          "saw": {
+            "type": "string",
+            "description": "What you SEE in the new image that settles it (20 to 400 characters)."
+          },
+          "still": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "With ok: true: your own findings it does not fix yet; they stay open."
+          },
+          "left": {
+            "type": "string",
+            "description": "With ok: true: something small it lost or added, put right with the next image. Never a body, a hand or a face."
+          },
+          "change": {
+            "type": "string",
+            "description": "With ok: false: everything of your subject that has to change, and how (max 500 characters). Start with POSE: when a figure is posed wrong."
+          },
+          "nearly": {
+            "type": "boolean",
+            "description": "With ok: false: the layout is right and only what change names is wrong, so this image is edited instead of painted anew."
+          }
+        },
         "additionalProperties": false
       }
     },

@@ -559,7 +559,8 @@ export function roleNudgeMessage(
 /// What to spawn for a review that has just started: one line per role, each
 /// with its model and its one-line prompt.
 export function spawnMessage(run: Run, review: Review): string {
-  const lines = Object.values(review.roles).map(
+  // A reviewer who signed off every image in scope is done already.
+  const lines = Object.values(review.roles).filter((r) => !(r.signed && r.status === "clear")).map(
     (r) => `- role ${r.role} · model ${r.model} · prompt: ${briefPrompt(review.id, r.role)}`,
   );
   return [

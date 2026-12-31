@@ -370,6 +370,12 @@ export const RUN_TOOL_SCHEMAS = [
                 "independent arbiter session decides, and it closes with a report of what is still open. false: disputes, " +
                 "fix images and the round cap wait for the owner on the page.",
             },
+            sign_off: {
+              type: "boolean",
+              description:
+                "Default true (autonomous runs): a new image goes into the storyboard only when every reviewer with a finding on its pane, " +
+                "and anatomy when somebody is in the shot, says it is good to go. false: the arbiter alone judges it.",
+            },
             core_first: {
               type: "boolean",
               description:

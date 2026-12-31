@@ -21,6 +21,7 @@ import { LOCK_MS, beginLockScope, endLockScope, isBusyError, runLocked, takeNeed
 import { ARBITER_TOOLS } from "./arbiter";
 import { ASK_TOOLS } from "./ask";
 import { TARGET_TOOLS } from "./target";
+import { SIGNOFF_TOOLS } from "./signoff";
 import { OBJECT_TOOLS } from "./objects";
 import { STORY_TOOLS } from "./story";
 import { recordToolCall } from "./sessionsView";
@@ -110,6 +111,7 @@ export const TOOLS: Record<string, (args: any, context: any) => unknown> = {
   ...ARBITER_TOOLS,
   ...ASK_TOOLS,
   ...TARGET_TOOLS,
+  ...SIGNOFF_TOOLS,
   ...STORY_TOOLS,
   ...OBJECT_TOOLS,
 };

@@ -10,6 +10,7 @@
 // counter is reset instead.
 
 import { targetEnded } from "./target";
+import { signSessions, signerEnded } from "./signoff";
 import { objectSessions, objectsEnded } from "./objects";
 import { orchestrateSend } from "./host";
 import { failRun, pauseForOwner, resumeFromPause } from "./runs";
@@ -156,6 +157,11 @@ function agentEnded(payload: any): Record<string, unknown> {
     const limit = limitReason(payload);
     if (limit) return pauseForLimit(fresh, sid, entry.role, limit);
     return objectsEnded(getRun(fresh.id) ?? fresh, sid) ?? { ok: true };
+  }
+  if (signSessions(fresh).includes(sid)) {
+    const limit = limitReason(payload);
+    if (limit) return pauseForLimit(fresh, sid, entry.role, limit);
+    return signerEnded(getRun(fresh.id) ?? fresh, sid) ?? { ok: true };
   }
   if (entry.role === "object_artist") return { ok: true };
   if (entry.role === "orchestrator") return orchestratorEnded(fresh, sid, payload);

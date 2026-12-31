@@ -795,7 +795,9 @@ function ownerApply(run: Run, entry: LedgerEntry, status: LedgerStatus, by: stri
 /// it unsettled with what must change (`ruling`). It never waives and never
 /// touches a severity; the owner may overturn it any time (`ownerApply`).
 /// `counted` false: a side effect of another case (a thread, a fix image).
-export function arbiterApply(run: Run, id: string, status: "fixed" | "resolved-by-evidence" | "open", sid: string, rationale: string, ruling: string | null, counted = true): LedgerEntry {
+export function arbiterApply(run: Run, id: string, status: "fixed" | "resolved-by-evidence" | "open", sid: string, rationale: string, ruling: string | null, counted = true, signer: string | null = null): LedgerEntry {
+  // `signer`: the reviewer who signed the new image off, not the arbiter.
+  const who = signer ? `the ${roleName(signer).toLowerCase()} reviewer` : "the arbiter";
   const entry = getLedgerEntry(run.id, id);
   if (!entry) throw new Error(`ledger entry ${id} is not in run ${run.id}'s ledger`);
   if (entry.status === "waived") throw new Error(`${id} was waived by the owner; only the owner can change that`);
@@ -803,7 +805,7 @@ export function arbiterApply(run: Run, id: string, status: "fixed" | "resolved-b
   if (excuse) throw new Error(`${excuse}. Decide it "open" with must_change`);
   const fp = evidenceOf(run, entry.pane);
   const p = entry.pending_resolution ?? null;
-  if (status !== entry.status) writeLedgerStatus(run, entry.id, status, "the arbiter", rationale);
+  if (status !== entry.status) writeLedgerStatus(run, entry.id, status, who, rationale);
   const e = saveEntry(run.id, entry.id, (x) => {
     x.pending_resolution = null;
     if (counted) x.arbitrated = { n: x.arbitrated && sameEvidence(x.arbitrated.fp, fp) ? x.arbitrated.n + 1 : 1, fp };
@@ -811,14 +813,14 @@ export function arbiterApply(run: Run, id: string, status: "fixed" | "resolved-b
     if (status === "open") x.ruling = ruling ? { text: clip(ruling, LIMITS.fix), at: nowIso(), routed: false } : (x.ruling ?? null);
     else {
       x.ruling = null;
-      x.settled = { status, kind: "arbiter", rationale: clip(rationale, LIMITS.note), evidence: fp, by_role: "arbiter", by_session: sid, at: nowIso() };
+      x.settled = { status, kind: signer ? "agree" : "arbiter", rationale: clip(rationale, LIMITS.note), evidence: fp, by_role: signer ?? "arbiter", by_session: sid, at: nowIso() };
     }
   });
   appendPost(run, entry.id, {
     kind: "decision",
-    author_role: "arbiter",
+    author_role: signer ?? "arbiter",
     author_session: sid,
-    text: `The arbiter decided ${entry.id}: ${status}${p ? ` (pending ${p.id} ${p.status} closed)` : ""}. ${rationale}${status === "open" && ruling ? ` Must change: ${ruling}` : ""}`,
+    text: `${who[0].toUpperCase()}${who.slice(1)} decided ${entry.id}: ${status}${p ? ` (pending ${p.id} ${p.status} closed)` : ""}. ${rationale}${status === "open" && ruling ? ` Must change: ${ruling}` : ""}`,
     proposal_id: p?.id ?? null,
     proposed_status: status,
     fingerprint: fp,

@@ -39,6 +39,7 @@ import { decideTarget, targetCase, targetCases, targetEvidence } from "./target"
 import { similarFinder } from "./similar";
 import { STORY_LINES, fileFlaw, storyLines } from "./story";
 import { statesAt } from "./objects";
+import { forArbiter } from "./signoff";
 import { arbiterApply, channelPosts, excuseRefused, originatorOf, sameEvidence } from "./room";
 import { failRun, pickDefaultModel, safeModels } from "./runs";
 import { callerOf } from "./sessionTools";
@@ -168,7 +169,9 @@ export function openCases(run: Run): CaseRef[] {
         out.push({ id: `conflict:${t.id}:${i}`, kind: "conflict", ledger_ids: ids, ref: t.id, round: round.review_id, index: i });
       });
       // Judged when no review runs, so accepted images join ONE change.
-      if (t.status === "proposed" && !reviewing) {
+      // The reviewers sign an image off themselves (signoff.ts); what they
+      // could not is judged here.
+      if (t.status === "proposed" && !reviewing && forArbiter(run, t)) {
         images.push({ id: `fix:${t.id}`, kind: "fix_image", ledger_ids: t.asks.map((a) => a.ledger_id), ref: t.id, round: round.review_id });
       }
     }
@@ -657,7 +660,7 @@ function describe(run: Run, c: CaseRef, more: CaseRef[] = []): Record<string, un
 const SET_CHECKS: readonly string[] = ["sides", "depth", "set", "target", "objects", "kept"];
 
 /// Was the image made from a picture of what is expected?
-function hasGuide(run: Run, t: FixTicket): boolean {
+export function hasGuide(run: Run, t: FixTicket): boolean {
   return t.kind === "limb" ? !!t.pose : !!t.mock && !!paneCamera(run, t.pane);
 }
 

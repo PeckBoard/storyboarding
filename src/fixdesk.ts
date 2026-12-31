@@ -182,6 +182,8 @@ export interface FixTicket {
   /// and what the next image of the pane brings back because of that.
   lost?: string;
   restore?: string;
+  /// What the reviewers say of its image (signoff.ts).
+  signoff?: import("./signoff").SignOff;
   /// Sessions that stopped on this ticket without handing anything in.
   stalls?: number;
   /// The version of the pane's target picture the reviewers agreed on
@@ -1331,15 +1333,16 @@ export function toolFixConflict(args: any, context: any): unknown {
 
 /// Who decided a ticket first, for the one who comes second.
 function decidedBy(t: FixTicket): string {
-  return t.decided ? ` (decided already by ${t.decided.by.startsWith("the arbiter") ? "the arbiter" : "the owner"}${t.decided.note ? `: ${t.decided.note}` : ""})` : "";
+  return t.decided ? ` (decided already by ${t.decided.by.startsWith("the arbiter") ? "the arbiter" : t.decided.by.startsWith("the reviewers") ? "the reviewers" : "the owner"}${t.decided.note ? `: ${t.decided.note}` : ""})` : "";
 }
 
 // ── Accept / reject ─────────────────────────────────────────────────────────
 
 /// Accept a proposed fix: a new storyboard revision with the fixed pane, and
 /// one change for every fix accepted while its change review still batches.
-/// `arb`: the arbiter accepts it (arbiter.ts), not the owner.
-export function acceptTicket(runId: string, ticketId: string, by: string, arb?: { sid: string; reason: string; keep?: string[] }): Record<string, unknown> {
+/// `arb`: the arbiter accepts it (arbiter.ts), not the owner; with `signers`
+/// the reviewers who were asked do, each for its own findings (signoff.ts).
+export function acceptTicket(runId: string, ticketId: string, by: string, arb?: { sid: string; reason: string; keep?: string[]; signers?: Record<string, { sid: string; saw: string }> }): Record<string, unknown> {
   const run = requireRun(runId);
   tick(run);
   const fresh = requireRun(run.id);
@@ -1442,7 +1445,9 @@ export function acceptTicket(runId: string, ticketId: string, by: string, arb?: 
     try {
       if (arb) {
         const e = getLedgerEntry(fresh.id, id);
-        if (e && !isLedgerSettled(e.status)) arbiterApply(requireRun(fresh.id), id, "fixed", arb.sid, `fix image ${ticket.id} on ${ticket.label} accepted: ${arb.reason}`, null, false);
+        const role = arb.signers ? (arb.signers[e?.role ?? ""] ? e!.role : Object.keys(arb.signers)[0]) : null;
+        const mine = role ? arb.signers![role] : null;
+        if (e && !isLedgerSettled(e.status)) arbiterApply(requireRun(fresh.id), id, "fixed", mine?.sid ?? arb.sid, `fix image ${ticket.id} on ${ticket.label} accepted: ${mine?.saw ?? arb.reason}`, null, false, role);
         continue;
       }
       requestLedgerStatus(requireRun(fresh.id), id, "fixed", { kind: "owner", by }, `the owner accepted fix ${ticket.id} on ${ticket.label}`);

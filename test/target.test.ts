@@ -9,12 +9,13 @@ import { forgetChecks } from "../src/autopilot";
 import { getRound, ticketBrief } from "../src/fixdesk";
 import { ledgerLite } from "../src/records";
 import { drawSetMock } from "../src/setMock";
+import { wrongWay } from "../src/guides";
 import { getEnv, getPanes, getReview, putDoc, putEnv, putRun, putShotPlan } from "../src/store";
 import { buildPaneTickets } from "../src/rounds";
 import { ORC } from "./seed";
 import { TARGET_LIMITS, getTarget } from "../src/target";
 import { type EnvModel, REVIEWER_ROLES, emptyEnv } from "../src/types";
-import { type Auto, BOX, FIX_MODEL, USER, arb, arbitrate, ended, err, get, ok, png, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
+import { type Auto, BOX, FIX_MODEL, USER, arb, arbitrate, ended, err, expireWindow, get, ok, png, post, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 
 function size(b64: string): [number, number] {
   const b = Buffer.from(b64, "base64");
@@ -53,8 +54,8 @@ const OLD_A = { sessionId: "r-a" };
 const OLD_E = { sessionId: "r-e" };
 
 /// A closed run with a wrong hand and a wrong set on pane 3, and a set plan.
-function closed(): Auto {
-  const s = seedAuto({ fixModel: null, roles: ["anatomy", "environment"] });
+function closed(settings: Record<string, unknown> = {}): Auto {
+  const s = seedAuto({ fixModel: null, roles: ["anatomy", "environment"], settings });
   reviewAs(s.reviewId, "anatomy", OLD_A, { 3: [{ message: "Six fingers", box: BOX }] });
   reviewAs(s.reviewId, "environment", OLD_E, { 3: [{ message: "RESTAGE: Oven is on the wrong side" }] });
   triage(s, s.reviewId, { sessionId: "fr-1" }, () => ({ status: "open" }));
@@ -98,6 +99,129 @@ const desk = (s: Auto) => {
 /// Is the fix desk at work on this review?
 const painting = (s: Auto) => getRound(s.runId, s.reviewId)?.status === "working";
 const said = (s: Auto, sid: string) => s.host.sent.filter((m) => m.session_id === sid).map((m) => m.text);
+
+describe("signing a new image off", () => {
+  /// A round with one whole-pane ticket on pane 3, and the images handed in for it.
+  function round(): { s: Auto; hand: (salt: string) => any; as: (role: string) => { sessionId: string }; lookAt: (t: any, role: string) => void; image: () => string | null } {
+    const s = closed({ sign_off: true });
+    begin(s);
+    vi.setSystemTime(Date.now() + TARGET_LIMITS.passMs + 1000);
+    timer();
+    // A trial pauses at its end; this is a round like any other.
+    const r = run(s.runId);
+    putRun({ ...r, trial: null, extension: { ...r.extension!, routed: [s.reviewId] } } as any);
+    const hand = (salt: string) => {
+      const { t, sid } = desk(s);
+      ok("sbr_pose", { ticket_id: t.id, figures: [STANDS] }, sid);
+      const path = `.storyboards/${s.runId}/fixes/${t.id}.png`;
+      s.host.files[path] = png(100, 80, salt);
+      ok("sbr_fix_proposed", { ticket_id: t.id, path }, sid);
+      ended(sid);
+      timer();
+      return t;
+    };
+    const as = (role: string) => ({ sessionId: run(s.runId).sign_job!.sessions[role].sid });
+    const lookAt = (t: any, role: string) => {
+      for (const x of [{ pane: 3 }, { pane: 3, fix: t.id }, { pane: 3, guide: t.id }]) ok("sbr_pane_image", x, as(role));
+    };
+    return { s, hand, as, lookAt, image: () => getPanes(s.runId, run(s.runId).sb_rev)[3].image };
+  }
+  const SAW = "Alex stands before the counter with five fingers on each hand.";
+  const statusOf = (s: Auto, m: string) => ledgerLite(s.runId).find((e) => e.message.includes(m))!.status;
+
+  it("puts an image in only when everybody who had something wrong with the pane agrees, without the arbiter", () => {
+    const { s, hand, as, lookAt, image } = round();
+    const old = image();
+    const one = hand("one");
+    expect(Object.keys(run(s.runId).sign_job!.sessions).sort()).toEqual(["anatomy", "environment"]);
+    expect(said(s, as("anatomy").sessionId).pop()).toContain(one.id);
+    const list = ok("sbr_signoff", {}, as("environment"));
+    expect(list).toMatchObject({ waiting: 1, images: [{ ticket_id: one.id, also_asked: ["Anatomy"], expected: expect.any(String) }] });
+    expect(err("sbr_signoff", { ticket_id: one.id, ok: true, saw: SAW }, as("anatomy"))).toContain("LOOK first");
+    expect(err("sbr_signoff", { ticket_id: one.id, ok: true, saw: SAW }, OLD_A)).toContain("was not asked");
+    lookAt(one, "anatomy");
+    lookAt(one, "environment");
+    expect(err("sbr_signoff", { ticket_id: one.id, ok: true, saw: SAW, left: "a thumb" }, as("anatomy"))).toContain("never small");
+    expect(err("sbr_signoff", { ticket_id: one.id, ok: false, saw: SAW }, as("anatomy"))).toContain("change is required");
+    // One is content: nothing goes in yet. The other is not: painted again from what it named.
+    expect(ok("sbr_signoff", { ticket_id: one.id, ok: true, saw: SAW }, as("environment"))).toMatchObject({ image: "waits for Anatomy" });
+    expect(image()).toBe(old);
+    expect(err("sbr_signoff", { ticket_id: one.id, ok: true, saw: SAW }, as("environment"))).toContain("answered already");
+    expect(ok("sbr_signoff", { ticket_id: one.id, ok: false, saw: SAW, change: "POSE: both arms in front of the body, not behind it." }, as("anatomy"))).toMatchObject({ image: "painted again" });
+    expect(image()).toBe(old);
+    ended(as("anatomy"));
+    ended(as("environment"));
+    expect(desk(s).t).toMatchObject({ again: "POSE: both arms in front of the body, not behind it." });
+
+    // The second image: both agree, the environment reviewer keeps its own finding open.
+    const two = hand("two");
+    expect(two.id).not.toBe(one.id);
+    lookAt(two, "anatomy");
+    lookAt(two, "environment");
+    const oven = ledgerLite(s.runId).find((e) => e.message.includes("Oven is on"))!.id;
+    expect(err("sbr_signoff", { ticket_id: two.id, ok: true, saw: SAW, still: [oven] }, as("anatomy"))).toContain("your own findings");
+    ok("sbr_signoff", { ticket_id: two.id, ok: true, saw: SAW }, as("anatomy"));
+    expect(ok("sbr_signoff", { ticket_id: two.id, ok: true, saw: "Far better; the oven is still a little too far left.", still: [oven] }, as("environment"))).toMatchObject({ image: "accepted: everybody who was asked agrees" });
+    expect(image()).not.toBe(old);
+    expect([statusOf(s, "Six fingers"), statusOf(s, "Oven is on")]).toEqual(["fixed", "open"]);
+    const e = ledgerLite(s.runId).find((x) => x.message.includes("Six fingers"))!;
+    expect(e.settled).toMatchObject({ kind: "agree" });
+
+    // The next review does not have them look at that very image again.
+    ended(as("anatomy"));
+    ended(as("environment"));
+    vi.setSystemTime(Date.now() + 120_000);
+    timer();
+    const ids = run(s.runId).review_ids!;
+    if (getReview(s.runId, ids[ids.length - 1])!.status === "batching") expireWindow(s, ids[ids.length - 1]);
+    const next = getReview(s.runId, ids[ids.length - 1])!;
+    expect(next.status).toBe("running");
+    expect(next).toMatchObject({ kind: "change", scope: expect.arrayContaining([3]) });
+    expect(next.roles.anatomy.signed).toEqual([3]);
+    expect(next.roles.environment.signed).toEqual([3]);
+    expect(next.roles.scale?.signed).toBeUndefined();
+    // Not looking again is no word that the oven is fixed.
+    expect(statusOf(s, "Oven is on")).toBe("open");
+  });
+
+  it("goes to the arbiter when somebody stays silent, and never waits for ever", () => {
+    const { s, hand, as, lookAt } = round();
+    const t = hand("one");
+    lookAt(t, "environment");
+    ok("sbr_signoff", { ticket_id: t.id, ok: true, saw: SAW }, as("environment"));
+    ended(as("environment"));
+    const first = as("anatomy").sessionId;
+    ended(first);
+    expect(as("anatomy").sessionId).toBe(first);
+    ended(first);
+    const second = as("anatomy").sessionId;
+    expect(second).not.toBe(first);
+    ended(second);
+    ended(second);
+    timer();
+    expect(ok("sbr_arbiter_next", {}, arb(s)).case).toMatchObject({ kind: "fix_image", fix_image: { ticket: t.id } });
+  });
+});
+
+describe("the way a figure faces", () => {
+  it("is the set plan's: from behind is refused where the plan has the front", () => {
+    const at = (rx: number, lx: number) => ({ joints: { r_shoulder: [rx, 0.3], l_shoulder: [lx, 0.3], neck: [0.5, 0.28], pelvis: [0.5, 0.6] } }) as any;
+    // S9-07: Alex faces 70, the camera looks to 288.
+    expect(wrongWay(at(0.4, 0.6), 70, 288)).toBeNull();
+    expect(wrongWay(at(0.6, 0.4), 70, 288)).toContain("posed from behind");
+    expect(wrongWay(at(0.4, 0.6), 280, 288)).toContain("posed from the front");
+    expect(wrongWay(at(0.6, 0.4), 15, 288)).toBeNull();
+  });
+
+  it("is posed before the anatomy reviewer can agree to a target picture", () => {
+    const s = closed();
+    const RA = { sessionId: begin(s).sessions.anatomy };
+    ok("sbr_target", { pane: 3 }, RA);
+    expect(err("sbr_target", { pane: 3, agree: true }, RA)).toContain("yours to pose before you agree");
+    ok("sbr_target", { pane: 3, change: { why: "Alex stands.", figures: [STANDS] } }, RA);
+    ok("sbr_target", { pane: 3, agree: true }, RA);
+  });
+});
 
 describe("the scale reviewer", () => {
   it("is a reviewer role with a brief and a report of its own", () => {

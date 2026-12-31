@@ -203,7 +203,7 @@ function targetPrompt(run: Run, role: string): string {
 
 const ROLE_LINE: Record<string, string> = {
   scale: "As the scale reviewer: is everything at the SIZE the set plan gives it, against the people and against the panes before and after? Measure the drawing with sbr_measure({ pane, marks }) and put what is off into the points, with numbers.",
-  anatomy: "As the anatomy reviewer: is every figure posed as a body can be, resting ON what carries it, each hand on what it holds? Correct the pose with change.figures.",
+  anatomy: "As the anatomy reviewer YOU pose whoever is in the shot: nobody stays a stand-in block. Chest and head face the way the set plan has them; the body rests ON what carries it; each hand is on what it holds, with an arm that gets there in front of the body and a wrist that can close across the thing. Carry the pose on from the pane before. Pose with change.figures; you cannot agree before that.",
   character: "As the character reviewer: do the points say what each character wears and carries in this pane, where that was wrong?",
 };
 
@@ -623,6 +623,11 @@ function writeTarget(runId: string, pane: number, a: Record<string, any>, sid: s
     if (a.agree !== true) throw new Error("agree must be true; to object, change the target and say why");
     if (want !== null && want !== L.v) throw new Error(`version ${want} is not the newest any more: look at version ${L.v} with sbr_target({ pane: ${pane} })`);
     if (t.shown[role] !== L.v) throw new Error(`LOOK at version ${L.v} first: sbr_target({ pane: ${pane} }). You agree to what you saw`);
+    // Nobody can say of a stand-in block that a body can do this (1.25.0).
+    if (role === "anatomy") {
+      const off = blockOut(run, pane, { figures: L.figures, cover: [], move: null, absent: L.absent }).problems;
+      if (off.length) throw new Error(`the figures are yours to pose before you agree, with both hands on what they hold: sbr_target({ pane: ${pane}, change: { why, figures, absent? } }). ${off.join("; ")}`);
+    }
     t.agreed[role] = { v: L.v, at: nowIso() };
     t.answered[role] = job.pass;
     putTarget(run.id, t);
