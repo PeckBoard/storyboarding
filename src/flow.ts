@@ -84,7 +84,7 @@ import {
   isLive,
 } from "./types";
 import { artistBusy } from "./writeTools";
-import { signedPanes } from "./signoff";
+import { seenPanes, signedPanes } from "./signoff";
 import { advance, finishRun, holdsBatch, reviewBound, startClosing } from "./autopilot";
 import { capReason, unchangedSince } from "./rounds";
 import { clearRoom, clearRoomFrom, requestLedgerStatus, roomSystemPost, wakeAfterPause } from "./room";
@@ -247,11 +247,11 @@ function freezeAndStaff(run: Run, review: Review): void {
   const signed = review.kind === "change" && review.stage !== "objects" ? signedPanes(run, review.scope) : {};
   for (const role of rolesFor(run, review.stage)) {
     const state = freshRoleState(run, role, review.scope);
-    const mine = signed[role] ?? [];
+    const mine = review.kind === "change" && review.stage !== "objects" ? [...new Set([...(signed[role] ?? []), ...seenPanes(run, review, role)])].sort((a, b) => a - b) : [];
     if (mine.length) {
       state.signed = mine;
       for (const p of mine) state.panes[String(p)] = "clear";
-      if (mine.length === review.scope.length) Object.assign(state, { status: "clear", reports: 1, finished_at: nowIso(), activity: "Signed these images off before they went in" });
+      if (mine.length === review.scope.length) Object.assign(state, { status: "clear", reports: 1, finished_at: nowIso(), activity: "Has seen all of these as they are now" });
     }
     review.roles[role] = state;
   }

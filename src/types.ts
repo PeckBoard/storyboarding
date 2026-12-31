@@ -761,8 +761,8 @@ export interface RoleState {
   /// Fresh sessions this role was given in this review because the one before
   /// went silent or was lost (autopilot.ts).
   replaced?: number;
-  /// Panes in scope it need not look at: it signed off this very image
-  /// (signoff.ts), and nothing beside it changed.
+  /// Panes in scope it need not look at: it signed off this very image, or gave
+  /// a result for it before, and nothing it goes by changed (signoff.ts).
   signed?: number[];
   briefed_at: string | null;
   finished_at: string | null;

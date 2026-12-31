@@ -180,6 +180,24 @@ describe("signing a new image off", () => {
     expect(next.roles.anatomy.signed).toEqual([3]);
     expect(next.roles.environment.signed).toEqual([3]);
     expect(next.roles.scale?.signed).toBeUndefined();
+    // The panes beside it are new to nobody but for this image: looked at again.
+    expect(next.roles.anatomy.panes["2"]).toBe("pending");
+
+    // A plan change for pane 5 alone stops this review; what was looked at stays looked at.
+    const RA = { sessionId: "r-a2" };
+    ok("sbr_brief", { review_id: next.id, role: "anatomy" }, RA);
+    ok("sbr_pane_start", { pane: 2 }, RA);
+    ok("sbr_pane_done", { pane: 2, result: "clear" }, RA);
+    ok("sbr_submit_change", { summary: "Pane 4 looked at again.", panes: [4] }, ORC);
+    const ids2 = run(s.runId).review_ids!;
+    expect(getReview(s.runId, next.id)!.status).toBe("superseded");
+    expireWindow(s, ids2[ids2.length - 1]);
+    const third = getReview(s.runId, ids2[ids2.length - 1])!;
+    expect(third.status).toBe("running");
+    expect(third.scope).toEqual(expect.arrayContaining([2, 3, 4]));
+    expect(third.roles.anatomy.signed).toEqual([2, 3]);
+    expect(third.roles.anatomy.panes["4"]).toBe("pending");
+    expect(third.roles.environment.panes["2"]).toBe("pending");
     // Not looking again is no word that the oven is fixed.
     expect(statusOf(s, "Oven is on")).toBe("open");
   });

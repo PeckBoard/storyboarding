@@ -347,7 +347,13 @@ function roomWaits(run: Run): boolean {
 /// made: the fix desk paints, the arbiter judges images, the artist redraws.
 export function holdsBatch(run: Run): boolean {
   if (!isAutonomous(run)) return false;
-  return !!run.closing || !!run.plan_job || !!run.target_job || !!run.object_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || signBusy(run) || arbiterBusy(run);
+  return !!run.closing || !!run.plan_job || !!run.target_job || !!run.object_job || roundWaits(run) || fixDeskBusy(run) || artistBusy(run) || signBusy(run) || arbiterBusy(run) || planThreadOpen(run);
+}
+
+/// A thread that may change the set plan: its commit would stop a review that
+/// starts now (1.25.1). Threads end by themselves, so this does too.
+function planThreadOpen(run: Run): boolean {
+  return run.settings.sign_off !== false && threadsBusy(run);
 }
 
 let advancing = false;

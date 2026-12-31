@@ -21,10 +21,12 @@ import { hasGuide } from "./arbiter";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
 import { statesAt } from "./objects";
 import { AUTONOMOUS_LINE } from "./prompt";
+import { shortHash } from "./records";
+import { canonical } from "./threads";
 import { callerOf } from "./sessionTools";
 import { storyLines } from "./story";
-import { appendActivity, clearSessionIdle, clip, getDoc, getEnv, getPanes, listReviews, nowIso, putDoc, putRun, putSessionIndex, requireRun } from "./store";
-import { type ReviewerRole, type Run, LIMITS, REVIEWER_ROLES, drawingModel, isAutonomous, isLive, roleName } from "./types";
+import { appendActivity, clearSessionIdle, clip, getChange, getDoc, getEnv, getPanes, listReviews, nowIso, putDoc, putRun, putSessionIndex, requireRun } from "./store";
+import { type Review, type ReviewerRole, type Run, LIMITS, REVIEWER_ROLES, drawingModel, isAutonomous, isLive, roleName } from "./types";
 import { argsOf, optString, reqString, str } from "./validate";
 
 export const SIGN_LIMITS = {
@@ -341,6 +343,57 @@ function noteSigned(run: Run, t: FixTicket, roles: string[]): void {
   const entry: Signed = { sha: t.proposal!.sha, near: nearOf(getPanes(run.id, run.sb_rev), t.pane), env: Number(run.env_rev) || 0, looks: Number(run.looks_rev) || 0 };
   for (const r of roles) all[r] = { ...(all[r] ?? {}), [String(t.pane)]: entry };
   putDoc(GUIDE, signedKey(run.id), all);
+}
+
+/// The value a set state (or an item's place) has at a pane: the last one given.
+function valueAt(values: Record<string, unknown> | null | undefined, pane: number): unknown {
+  const at = Object.keys(values ?? {}).map(Number).filter((k) => Number.isInteger(k) && k <= pane);
+  return at.length ? values![String(Math.max(...at))] : null;
+}
+
+/// Everything a reviewer of a pane goes by, at two revisions, as one key: its
+/// drawing and those beside it, their cameras and people, and the set as it is
+/// THERE. A text that changed for another pane changes nothing here.
+function viewKeys(run: Run): (sbRev: number, envRev: number, pane: number) => string {
+  const images = new Map<number, (string | null)[]>();
+  const envs = new Map<number, { env: ReturnType<typeof getEnv>; set: string }>();
+  return (sbRev, envRev, pane) => {
+    if (!images.has(sbRev)) images.set(sbRev, getPanes(run.id, sbRev).map((p) => p.image ?? p.page_image ?? null));
+    if (!envs.has(envRev)) {
+      const env = envRev > 0 ? getEnv(run.id, envRev) : null;
+      envs.set(envRev, { env, set: env ? shortHash(canonical([env.rooms, env.walls, env.doors, env.characters, env.items.map((i) => ({ ...i, positionsByPane: null }))])) : "" });
+    }
+    const img = images.get(sbRev)!;
+    const { env, set } = envs.get(envRev)!;
+    const near = [pane - 1, pane, pane + 1];
+    return shortHash(
+      canonical([
+        near.map((p) => [img[p] ?? null, env?.cameras[String(p)] ?? null, env?.positions[String(p)] ?? null]),
+        set,
+        (env?.setStates ?? []).map((s) => [s.id, valueAt(s.valuesByPane, pane)]),
+        (env?.items ?? []).map((i) => valueAt(i.positionsByPane as Record<string, unknown> | null, pane)),
+      ]),
+    );
+  };
+}
+
+/// The panes of a change review a role has nothing new to see on (1.25.1): it
+/// gave a result for each before, in a review that is done or was superseded, and
+/// all it goes by there is as it was. Not the panes the change itself names.
+export function seenPanes(run: Run, review: Review, role: string): number[] {
+  if (!signs(run)) return [];
+  const named = new Set(review.change_ids.flatMap((id) => getChange(run.id, id)?.panes ?? []));
+  const key = viewKeys(run);
+  const looks = Number(run.looks_rev) || 0;
+  const past = listReviews(run)
+    .filter((r) => r.id !== review.id && (r.status === "done" || r.status === "superseded") && r.sb_rev > 0 && !!r.roles[role] && r.stage !== "objects")
+    .reverse();
+  const gave = (r: Review, p: number) => r.scope.includes(p) && (r.roles[role].panes[String(p)] === "clear" || r.roles[role].panes[String(p)] === "finding");
+  return review.scope.filter((p) => {
+    if (named.has(p)) return false;
+    const r = past.find((x) => gave(x, p));
+    return !!r && (Number(r.looks_rev) || 0) === looks && key(r.sb_rev, r.env_rev, p) === key(Number(run.sb_rev) || 0, Number(run.env_rev) || 0, p);
+  });
 }
 
 /// The panes of a scope a role approved exactly as they are now, with the same

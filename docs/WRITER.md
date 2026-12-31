@@ -1886,7 +1886,12 @@ images to the arbiter, as before.
 - **Not looked at twice**: the next change review does not give a role the panes it
   signed off, while that image, the panes beside it, the set plan and the looks are
   the same (`RoleState.signed`). That is no word on its other findings there. The
-  last review still looks at everything.
+  last review still looks at everything. **1.25.1** (`seenPanes`): nor the panes it
+  gave a result for in any earlier review, a superseded one included, while the
+  drawing, those beside it, their cameras and people, and the set as it is at that
+  pane are the same; the panes a change names are always looked at. A change review
+  also waits while an issue thread is open or not applied yet: its commit would stop
+  the reviewers half-way.
 - **Poses**: the anatomy reviewer cannot agree to a target picture before everybody
   in the shot is posed, and a pose seen from behind where the set plan has the front
   (or the reverse) is refused (`guides.ts` `wrongWay`).
