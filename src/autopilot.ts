@@ -137,7 +137,7 @@ export function approvalHold(run: Run, sid: string, role: string): boolean {
 /// set, or null: none, all set, given up on with the model it would get now,
 /// or the run is in its last review (whose findings are reported, not worked).
 export function triagePending(run: Run): { review: Review; left: string[] } | null {
-  if (!isAutonomous(run) || run.closing?.final_review_id) return null;
+  if (!isAutonomous(run) || run.closing?.final_review_id || run.closing?.others_review_id) return null;
   const review = [...listReviews(run)].reverse().find((r) => r.status === "done");
   if (!review || !findingRows(run.id, review.id).length) return null;
   if (run.triage?.review_id === review.id && run.triage.given_up && run.triage.model === (drawingModel(run) ?? run.model)) return null;
@@ -437,6 +437,9 @@ function step(first: Run): void {
   }
   const closing = run.closing!;
   if (!closing.final_review_id && changedSinceFull(run, reviews) && startLastReview(run, reviews)) return;
+  // Core findings are left, but the others look once at what changed (1.24.9).
+  run = requireRun(run.id);
+  if (!run.closing!.others_review_id && startOthers(run, true)) return;
   closeRun(requireRun(run.id), listReviews(run), closing.reason);
 }
 

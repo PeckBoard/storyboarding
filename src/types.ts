@@ -385,6 +385,9 @@ export interface RunClosing {
   at: string;
   /// The one last review, once it was started.
   final_review_id: string | null;
+  /// The other reviewers' one look before a run closes with core findings open
+  /// (core.ts, 1.24.9).
+  others_review_id?: string | null;
 }
 
 /// More fix rounds (rounds.ts): how many, the change reviews and reviews the

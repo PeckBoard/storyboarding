@@ -10,7 +10,7 @@
 // next thing that happens, whatever that is.
 
 import { REVIEWER_ROLES, drawingModel } from "./types";
-import { changesDone, coreApproved, laterChanges, laterPanes, noteSeen, rolesFor, staged, stageFor } from "./core";
+import { changesDone, coreApproved, isLastLook, laterChanges, laterPanes, noteSeen, rolesFor, staged, stageFor } from "./core";
 import { computedFindings, geoForReview } from "./geo";
 import { orchestrateSend, orchestrateTerminate } from "./host";
 import { noteRun, onDemand, unlocked } from "./lock";
@@ -785,7 +785,7 @@ export function finishReviewIfDone(run: Run, review: Review): boolean {
     // can agree (room.ts, requestLedgerStatus).
     // The last review of a closing run is reported, not worked: what it no
     // longer saw is said in the report, and nobody is asked again.
-    const last = run.closing?.final_review_id === review.id;
+    const last = isLastLook(run, review.id);
     // Not filed again on a pane where nothing changed is no sign of a fix.
     const rows = new Map(entries.map((e) => [e.id, e]));
     const same = unchangedSince(run, review);
@@ -1153,15 +1153,17 @@ function maybeStartFinalReview(run: Run, started: string[]): void {
 }
 
 /// The core reviewers have nothing open on any pane: the others look now, at
-/// every pane that changed since they last did (core.ts).
-export function startOthers(run: Run): boolean {
+/// every pane that changed since they last did (core.ts). `last`: the rounds are
+/// used up and core findings are left: they look once before the run closes.
+export function startOthers(run: Run, last = false): boolean {
   const scope = laterPanes(run).filter((p) => p < run.pane_count);
-  if (!staged(run) || !scope.length || !coreApproved(run)) return false;
+  if (!staged(run) || !scope.length || (!last && !coreApproved(run))) return false;
   const review = createReview(run, "change", scope, laterChanges(run), null, "rest");
+  if (last) run.closing!.others_review_id = review.id;
   run.phase = "review";
   run.now = clip(`${review.label}: ${scope.length} pane${scope.length === 1 ? "" : "s"}, ${Object.keys(review.roles).length} reviewers`, LIMITS.activityLine);
   touchRun(run);
-  appendActivity(run.id, `The core reviewers have nothing open; ${review.label} started on ${scope.length} panes`, "info");
+  appendActivity(run.id, `${last ? "No more fixes: the other reviewers look once before the run closes" : "The core reviewers have nothing open"}; ${review.label} started on ${scope.length} panes`, "info");
   tell(run, spawnMessage(run, review));
   return true;
 }

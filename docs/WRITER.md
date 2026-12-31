@@ -1877,8 +1877,9 @@ are. Once nothing of theirs is open, the other reviewers get a review of their
 own (`stage` `rest`, `startOthers`) of every pane that changed since they last
 looked (`run.later_panes`). A drawing changed after that goes past the core
 reviewers first again. The round cap counts for each kind by itself. A run that
-closes with core findings open has its last review with the core reviewers only,
-and says how many panes the others did not see. `settings.core_first: false`
+closes with core findings open has its last review with the core reviewers only;
+then the others look once, at the panes whose drawing changed since they last saw
+it (`closing.others_review_id`, 1.24.9). What they find is reported, not worked. `settings.core_first: false`
 has everybody look at once.
 
 ## The Room Is Emptied Between Rounds

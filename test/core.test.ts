@@ -82,14 +82,22 @@ describe("core reviewers first", () => {
     expect(Object.keys(seen[0].roles)).toEqual(["anatomy", "environment", "geospatial"]);
   });
 
-  it("closes without the others when the core findings cannot be fixed", () => {
+  it("has the others look once before it closes when the core findings cannot be fixed", () => {
     const s = seedAuto({ roles: ROLES, fixModel: null, settings: { core_first: true } });
     core(s, s.reviewId, "1", { 2: [{ message: "Thumb on the wrong side", box: BOX }] });
     triage(s, s.reviewId, { sessionId: "fr-1" }, () => ({ status: "open" }));
     ended("fr-1");
     timer();
-    expect(run(s.runId)).toMatchObject({ status: "closed", outcome: "closed_with_open_findings" });
-    expect(reviews(s).every((r) => r.stage === "core")).toBe(true);
+    const rest = newest(s);
+    expect(run(s.runId)).toMatchObject({ status: "reviewing", closing: { others_review_id: rest.id } });
+    expect(rest).toMatchObject({ kind: "change", stage: "rest", status: "running", scope: [0, 1, 2, 3, 4, 5, 6] });
+    expect(roles(s)).toEqual(["character", "framing"]);
+    // What they find is reported, not worked, and they are not asked twice.
+    reviewAs(rest.id, "character", { sessionId: "c-1" }, { 3: [{ message: "Her jacket has another collar", box: BOX }] });
+    reviewAs(rest.id, "framing", { sessionId: "f-1" });
+    timer();
+    expect(run(s.runId)).toMatchObject({ status: "closed", outcome: "closed_with_open_findings", open_findings: 2, later_panes: [] });
+    expect(newest(s).id).toBe(rest.id);
   });
 
   it("lets the others look once the last core finding is settled", () => {

@@ -9,7 +9,7 @@
 // `settings.core_first: false` has everybody look at once.
 
 import { ledgerLite } from "./records";
-import { listReviews } from "./store";
+import { getPanes, listReviews } from "./store";
 import { type LedgerLite, type Review, type ReviewKind, type ReviewerRole, type Run, isAutonomous, isLedgerSettled } from "./types";
 
 export const CORE_ROLES: readonly string[] = ["anatomy", "environment", "geospatial", "objects"];
@@ -61,10 +61,30 @@ export function rolesFor(run: Run, stage: Review["stage"]): ReviewerRole[] {
   return run.settings.roles.filter((r) => CORE_ROLES.includes(r) === (stage === "core"));
 }
 
+/// Is this one of the last looks of a run on its way to its end? What they find
+/// is reported, not worked.
+export function isLastLook(run: Run, reviewId: string): boolean {
+  return !!run.closing && (run.closing.final_review_id === reviewId || run.closing.others_review_id === reviewId);
+}
+
+/// Has the drawing of a pane changed since the other reviewers last saw it?
+function changedForOthers(run: Run): (pane: number) => boolean {
+  const theirs = listReviews(run).filter((r) => r.status === "done" && r.stage !== "core" && r.stage !== "objects").reverse();
+  const now = getPanes(run.id, run.sb_rev);
+  return (pane) => {
+    const seen = theirs.find((r) => r.scope.includes(pane));
+    return !seen || (getPanes(run.id, seen.sb_rev)[pane]?.image ?? null) !== (now[pane]?.image ?? null);
+  };
+}
+
 /// A review is done: which panes the other reviewers still have to see.
 export function noteSeen(run: Run, review: Review): void {
   if (review.stage === "objects") return;
-  if (review.stage === "core") run.later_panes = [...new Set([...laterPanes(run), ...review.scope])].sort((a, b) => a - b);
+  if (review.stage === "core") {
+    // A last review looks at every pane again; the others only owe what changed.
+    const scope = review.kind === "final" ? review.scope.filter(changedForOthers(run)) : review.scope;
+    run.later_panes = [...new Set([...laterPanes(run), ...scope])].sort((a, b) => a - b);
+  }
   else if (laterPanes(run).length) run.later_panes = laterPanes(run).filter((p) => !review.scope.includes(p));
 }
 

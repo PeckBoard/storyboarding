@@ -154,6 +154,11 @@ export function writeReport(run: Run, end: { outcome: RunOutcome | null; reason:
     const panes = getPanes(run.id, run.sb_rev);
     const last = run.closing?.final_review_id ?? ([...reviews].reverse().find((r) => r.kind === "final" && r.status === "done")?.id ?? null);
     const looked = new Set(Object.values(reviews.find((r) => r.id === last)?.roles ?? {}).filter((r) => r.status === "clear" || r.status === "findings").map((r) => r.role as string));
+    // The other reviewers' last look, when they had one of their own (core.ts).
+    const theirs = reviews.find((r) => r.id === run.closing?.others_review_id) ?? null;
+    for (const r of Object.values(theirs?.roles ?? {})) if (r.status === "clear" || r.status === "findings") looked.add(r.role as string);
+    const lastOf = (e: LedgerLite) => (theirs?.roles[e.role] ? theirs.id : last);
+    const sawPane = (e: LedgerLite) => !theirs?.roles[e.role] || theirs.scope.includes(e.pane);
     let tickets = new Map<string, string>();
     try {
       tickets = ticketNotes(listRounds(run.id));
@@ -177,7 +182,7 @@ export function writeReport(run: Run, end: { outcome: RunOutcome | null; reason:
             severity: e.severity,
             status: e.status,
             message: e.message,
-            why_open: whyOpen(e, last, looked.has(e.role) && e.last_review !== last, tickets),
+            why_open: whyOpen(e, lastOf(e), looked.has(e.role) && sawPane(e) && e.last_review !== lastOf(e), tickets),
           }),
         ),
       });
