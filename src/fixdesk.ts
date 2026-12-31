@@ -1460,7 +1460,9 @@ export function acceptTicket(runId: string, ticketId: string, by: string, arb?: 
   return { ticket_id: ticket.id, status: ticket.status, sb_rev: reg.sb_rev, change_id: changeId, review_id: reviewId, joined: joining, ...(keep.length ? { still_open: keep } : {}), ...(next ? { next_ticket: next } : {}) };
 }
 
-/// Images one pane may get in a round of an extended run.
+/// Images one pane may get in a round of an extended run; one more when the last
+/// was rejected as nearly right (1.25.4): S9-10 would have kept a drawing with
+/// impossible grips because a door leaf was missing behind a handle.
 export const PANE_IMAGES = 2;
 
 /// One more ticket on a pane of an extended run, on the pane as it is now:
@@ -1473,7 +1475,7 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
   if (!round || !t || !round.model) return null;
   const ledger = ledgerLiteMap(run.id);
   const open = asks.filter((k) => ledger[k.ledger_id]?.status === "open" && !ledger[k.ledger_id]?.pending_resolution);
-  if (!open.length || round.tickets.filter((x) => x.label === t.label && x.proposal && x.ext === t.ext).length >= PANE_IMAGES) return null;
+  if (!open.length || round.tickets.filter((x) => x.label === t.label && x.proposal && x.ext === t.ext).length >= PANE_IMAGES + (again && t.status === "rejected" && t.decided?.near ? 1 : 0)) return null;
   const pane = getPanes(run.id, run.sb_rev).find((p) => p.label === t.label);
   const meta = pane?.image && pane.image_path ? getImageMeta(pane.image) : null;
   if (!pane?.image || !pane.image_path || !meta || !(meta.width > 0) || !(meta.height > 0)) return null;

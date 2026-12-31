@@ -1893,6 +1893,9 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.4**: a pane gets a third image in a round when the second was nearly right
+  (it is edited once more); one bolt, hole, slot, lamp or stroke too many is never a
+  no by itself; a story decision that a later one replaces by name says so.
 - **Poses**: the anatomy reviewer cannot agree to a target picture before everybody
   in the shot is posed, and a pose seen from behind where the set plan has the front
   (or the reverse) is refused (`guides.ts` `wrongWay`).

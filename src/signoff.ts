@@ -139,7 +139,10 @@ function signPrompt(run: Run, role: string): string {
     "   fix; they stay open) or in left (something small it lost or added: a lamp, a canister). Both are put right with the next image.",
     "   Within about 8% of the frame, or about 15% in size, a thing is where and as large as it should be. Never no for less.",
     "NOT SMALL, ever: a body, a hand or a face that is wrong; a hand that holds the wrong thing or cannot be held like that; somebody or something",
-    "   that faces the wrong way or stands on the wrong side; another design or number of an object's main parts.",
+    "   that faces the wrong way or stands on the wrong side; another design or number of an object's MAIN parts (a rail's posts, a chair's pads, screens).",
+    "ALWAYS SMALL, never a no by itself: one fitting, bolt, hole, slot, lamp, key or stroke too many or too few, a seam or a tab. Say ok: true and name it in",
+    "   still or left. Only when such a thing was ALL the image was made for and it is unchanged is that a no.",
+    "A pane that is not taken after its last try keeps its OLD drawing. Look at that one once more before you say no.",
     ...(role === "anatomy"
       ? [
           "AS THE ANATOMY REVIEWER judge the WHOLE BODY first, then the hands: which way do chest and head face, and does the set plan have them face that way?",
@@ -523,7 +526,7 @@ export function toolSignoff(args: any, context: any): unknown {
   return {
     ticket_id: t.id,
     recorded: a.ok ? "good to go" : "no",
-    image: out ? (out.status === "accepted" ? "accepted: everybody who was asked agrees" : "painted again") : wait.length ? `waits for ${wait.map(roleName).join(", ")}` : "goes to the arbiter: somebody did not answer",
+    image: out ? (out.status === "accepted" ? "accepted: everybody who was asked agrees" : out.next_ticket ? "painted again" : "not taken; the pane keeps its drawing for this round, and the next round goes on from what you named") : wait.length ? `waits for ${wait.map(roleName).join(", ")}` : "goes to the arbiter: somebody did not answer",
     waiting: rest.length,
     next: rest.length ? `Take the next: ${rest.slice(0, 5).map((x) => x.id).join(", ")} (sbr_signoff({}) shows them).` : "Nothing else waits for you. End your turn.",
   };

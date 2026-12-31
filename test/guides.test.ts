@@ -400,17 +400,7 @@ describe("a round of guided fixes", () => {
     expect(err("sbr_arbiter_decide", b.say, b.me)).toContain("checks.rests must be ok");
     expect(err("sbr_arbiter_decide", { ...b.say, checks: checks(["depth"]) }, b.me)).toContain("checks.depth must be ok");
     ok("sbr_arbiter_decide", { ...b.say, checks: checks(["figure"]) }, b.me);
-    timer();
-    expect(run(s.runId)).toMatchObject({ status: "needs-owner", trial: null });
-    // Rejected images never become the pane's drawing.
-    const first = getRound(s.runId, s.reviewId)!.tickets.find((t) => t.id === one)!;
-    expect(getPanes(s.runId, run(s.runId).sb_rev)[3].image).toBe(first.orig_sha);
-
-    // The next round, another day: it goes on from the second image.
-    vi.setSystemTime(Date.now() + 3_600_000);
-    resume(s, { more_rounds: 3, trial_panes: [3] });
-    timer();
-    arbitrate(s, () => ({ decision: "drawing", must_change: points }));
+    // The second was nearly right: a third image in the same round, an edit of it.
     const third = desk(s);
     expect(third.t).toMatchObject({ start: { ticket: two, why: b.say.reason }, before: ["The rail is far too low in this image."] });
     expect(brief()).toContain("EDIT THAT IMAGE");
@@ -435,19 +425,26 @@ describe("a round of guided fixes", () => {
     const c = judge({ reason: "The chair has moved to the left edge." });
     expect(c.c.fix_image).toMatchObject({ edit_of: expect.stringContaining(two), expected: expect.any(String) });
     ok("sbr_arbiter_decide", c.say, c.me);
+    // Not a fourth one.
+    timer();
+    expect(run(s.runId)).toMatchObject({ status: "needs-owner", trial: null });
+    // Rejected images never become the pane's drawing.
+    const first = getRound(s.runId, s.reviewId)!.tickets.find((t) => t.id === one)!;
+    expect(getPanes(s.runId, run(s.runId).sb_rev)[3].image).toBe(first.orig_sha);
+
+    // The next round, another day: it goes on from the second image still.
+    vi.setSystemTime(Date.now() + 3_600_000);
+    resume(s, { more_rounds: 3, trial_panes: [3] });
+    timer();
+    arbitrate(s, () => ({ decision: "drawing", must_change: points }));
     expect(desk(s).t).toMatchObject({ start: { ticket: two }, again: "The chair has moved to the left edge." });
     expect(brief()).toContain("- The chair has moved to the left edge.");
     edit("edit 2");
     const d = judge({ reason: "The chair is still at the left edge." });
     ok("sbr_arbiter_decide", d.say, d.me);
-    timer();
 
     // Two edits of it failed: the next try starts from nothing, and still
     // knows all that went wrong. It never stops trying.
-    vi.setSystemTime(Date.now() + 3_600_000);
-    resume(s, { more_rounds: 3, trial_panes: [3] });
-    timer();
-    arbitrate(s, () => ({ decision: "drawing", must_change: points }));
     const fifth = desk(s).t;
     expect(fifth.start).toBeUndefined();
     expect(fifth.hint).toBeDefined();

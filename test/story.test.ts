@@ -6,10 +6,19 @@
 import { describe, expect, it } from "vitest";
 import { ledgerLite } from "../src/records";
 import { getReview, putReview } from "../src/store";
-import { storyLines } from "../src/story";
+import { replacedBy, storyLines } from "../src/story";
 import { BOX, ORC, USER, err, get, ok, post, reviewAs, run, seedAuto } from "./autoSeed";
 
 const CHAIR = { question: "Which way does the command chair face?", answer: "Toward the console.", why: "S4-06 shows the seat back toward the hatch.", panes: [3, 4], options: ["Toward the hatch."] };
+
+describe("a decision that replaces others", () => {
+  it("names them, single ones and ranges, earlier ones only", () => {
+    const d = (id: string, answer: string) => ({ id, answer, owner: null }) as any;
+    const by = replacedBy([d("SD-13", "Left."), d("SD-15", "Left again."), d("SD-36", "Right on the pull. Replaces SD-14 to SD-16 and hand clauses of SD-13, SD-28 to SD-32 and shot rows. See SD-3."), d("SD-37", "As SD-36.")]);
+    expect([...by.keys()]).toEqual(["SD-14", "SD-15", "SD-16", "SD-13", "SD-28", "SD-29", "SD-30", "SD-31", "SD-32"]);
+    expect(by.get("SD-13")).toBe("SD-36");
+  });
+});
 
 describe("a story decision", () => {
   it("is recorded by a session of the run, holds for the others, and is not asked twice", () => {

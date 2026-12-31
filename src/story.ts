@@ -65,12 +65,30 @@ export const holds = (d: StoryDecision): string => (d.owner && !d.owner.kept ? d
 /// The decisions that touch these panes, for a brief: one line each.
 export function storyLines(run: Run, panes: number[], max = 8): string[] {
   const at = new Set(panes);
-  const mine = storyDecisions(run.id).filter((d) => d.panes.some((p) => at.has(p)));
+  const all = storyDecisions(run.id);
+  const mine = all.filter((d) => d.panes.some((p) => at.has(p)));
+  const by = replacedBy(all);
   if (!mine.length) return [];
   return [
     "STORY DECISIONS that hold here. The sources did not answer these; they are settled, so work by them and do not file or argue them again. Where the words of a shot row, a point or an earlier decision say otherwise, the LATER decision holds:",
-    ...mine.slice(-max).map((d) => `- ${d.id} (panes ${d.panes.join(", ")}): ${d.question} → ${holds(d)}${d.owner && !d.owner.kept ? " [FINAL]" : ""}`),
+    ...mine.slice(-max).map((d) => `- ${d.id} (panes ${d.panes.join(", ")}): ${d.question} → ${holds(d)}${d.owner && !d.owner.kept ? " [FINAL]" : by.has(d.id) ? ` [REPLACED by ${by.get(d.id)} wherever the two differ]` : ""}`),
   ];
+}
+
+/// Decisions a later one says it replaces ("Replaces SD-14 to SD-16 and the hand
+/// clauses of SD-13"): a painter read two opposite texts side by side (1.25.4).
+export function replacedBy(all: Pick<StoryDecision, "id" | "answer" | "owner">[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const num = (id: string) => Number(id.replace(/\D+/g, ""));
+  for (const d of all) {
+    const said = /\b(?:replaces|supersedes)\b([^.]*)/i.exec(holds(d as StoryDecision))?.[1] ?? "";
+    for (const m of said.matchAll(/SD-(\d+)(?:\s*(?:to|–|-)\s*(?:SD-)?(\d+))?/g)) {
+      const from = Number(m[1]);
+      const to = Math.min(Number(m[2] ?? m[1]), from + 40);
+      for (let n = from; n <= to; n++) if (n < num(d.id)) out.set(`SD-${n}`, d.id);
+    }
+  }
+  return out;
 }
 
 /// The standing rule every deciding session gets (prompt.ts).
