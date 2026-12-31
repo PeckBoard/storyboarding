@@ -10,7 +10,8 @@ import { getRound, ticketBrief } from "../src/fixdesk";
 import { ledgerLite } from "../src/records";
 import { drawSetMock } from "../src/setMock";
 import { wrongWay } from "../src/guides";
-import { getEnv, getPanes, getReview, putDoc, putEnv, putRun, putShotPlan } from "../src/store";
+import { seenPanes } from "../src/signoff";
+import { getChange, getEnv, getPanes, getReview, putChange, putDoc, putEnv, putRun, putShotPlan } from "../src/store";
 import { buildPaneTickets } from "../src/rounds";
 import { ORC } from "./seed";
 import { TARGET_LIMITS, getTarget } from "../src/target";
@@ -198,6 +199,14 @@ describe("signing a new image off", () => {
     expect(third.roles.anatomy.signed).toEqual([2, 3]);
     expect(third.roles.anatomy.panes["4"]).toBe("pending");
     expect(third.roles.environment.panes["2"]).toBe("pending");
+    expect(s.host.sent.some((m) => m.text.includes("do not resume or replace them"))).toBe(true);
+    // The patch of a thread lists panes it did not change: that alone is no reason to look again.
+    const c = getChange(s.runId, third.change_ids[0])!;
+    expect(seenPanes(run(s.runId), { ...third, change_ids: [] }, "anatomy")).toContain(2);
+    putChange({ ...c, panes: [2, 4] });
+    expect(seenPanes(run(s.runId), third, "anatomy")).not.toContain(2);
+    putChange({ ...c, panes: [2, 4], thread_id: "T-1", env_touched: true });
+    expect(seenPanes(run(s.runId), third, "anatomy")).toContain(2);
     // Not looking again is no word that the oven is fixed.
     expect(statusOf(s, "Oven is on")).toBe("open");
   });

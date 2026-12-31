@@ -382,7 +382,9 @@ function viewKeys(run: Run): (sbRev: number, envRev: number, pane: number) => st
 /// all it goes by there is as it was. Not the panes the change itself names.
 export function seenPanes(run: Run, review: Review, role: string): number[] {
   if (!signs(run)) return [];
-  const named = new Set(review.change_ids.flatMap((id) => getChange(run.id, id)?.panes ?? []));
+  // A thread's plan change names every pane its patch lists, changed or not: what
+  // the plan says at a pane decides (`viewKeys`), so those count for nothing here.
+  const named = new Set(review.change_ids.map((id) => getChange(run.id, id)).flatMap((c) => (c && !(c.thread_id && c.env_touched) ? c.panes : [])));
   const key = viewKeys(run);
   const looks = Number(run.looks_rev) || 0;
   const past = listReviews(run)

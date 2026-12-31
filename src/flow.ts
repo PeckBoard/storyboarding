@@ -310,6 +310,7 @@ export function supersede(run: Run, review: Review, bySupersedingId: string): vo
   }
   putReview(review);
   appendActivity(run.id, `${review.label} superseded by a new change`, "info");
+  if (isAutonomous(run)) tell(run, `Storyboarding run ${run.id}: ${review.label} (${review.id}) was replaced by the next change review (${bySupersedingId}), because something it was checking changed. The plugin stopped its reviewers; do not resume or replace them. What they filed stays, and what they looked at counts. The next review is announced to you when it starts. End your turn.`);
 }
 
 // ── Findings and the ledger ─────────────────────────────────────────────────
