@@ -39,6 +39,9 @@ export const TARGET_LIMITS = {
   versions: 12,
   /// A pass ends after this long, whoever has not answered.
   passMs: 25 * 60_000,
+  /// Unless the anatomy reviewer is at work and somebody is not posed yet: then
+  /// after this long. Fifteen panes to pose took longer than a pass (1.25.3).
+  poseMs: 120 * 60_000,
   /// Somebody who has not answered is reminded once after this long.
   nudgeMs: 8 * 60_000,
   /// More than this off against each other is a scale finding.
@@ -257,7 +260,7 @@ function ask(run: Run, review: Review, role: string, text: string, known?: strin
 
 // ── The job ─────────────────────────────────────────────────────────────────
 
-type Job = NonNullable<Run["target_job"]> & { silent?: string[] };
+type Job = NonNullable<Run["target_job"]> & { silent?: string[]; given?: Record<string, number> };
 
 function targetsOf(run: Run, job: Job): Target[] {
   return job.panes.map((p) => getTarget(run.id, p)).filter((t): t is Target => !!t && t.review_id === job.review_id);
@@ -384,7 +387,8 @@ export function targetsBusy(run: Run): boolean {
   }
   const waiting = targets.filter((t) => owes(t, job).length);
   const age = Date.now() - Date.parse(job.at);
-  if (waiting.length && age < TARGET_LIMITS.passMs) {
+  const posing = targets.some((t) => t.shown.anatomy !== undefined) && waiting.some((t) => owes(t, job).includes("anatomy") && !latest(t).figures.length && !latest(t).absent.length);
+  if (waiting.length && age < (posing ? TARGET_LIMITS.poseMs : TARGET_LIMITS.passMs)) {
     if (age >= TARGET_LIMITS.nudgeMs) remind(run, job, waiting);
     return true;
   }
@@ -422,6 +426,12 @@ export function targetEnded(run: Run, sid: string): Record<string, unknown> | nu
   if (!role) return null;
   const waiting = targetsOf(run, job).filter((t) => owes(t, job).includes(role));
   if (!waiting.length) return { ok: true, target: "answered" };
+  // A turn that answered some of a long list is no silent one (1.25.3).
+  const given = targetsOf(run, job).filter((t) => t.answered[role] === job.pass).length;
+  if (given > (job.given?.[`${job.pass}:${role}`] ?? 0)) {
+    job.given = { ...(job.given ?? {}), [`${job.pass}:${role}`]: given };
+    job.nudged = (job.nudged ?? []).filter((x) => x !== `${job.pass}:${role}`);
+  }
   if (!(job.nudged ?? []).includes(`${job.pass}:${role}`)) {
     remind(run, job, waiting, role);
     return { ok: true, target: "reminded" };

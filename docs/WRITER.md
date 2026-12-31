@@ -1760,7 +1760,8 @@ must show. The run needs a set plan, and gets a `scale` reviewer from then on.
   of the place the plan has, is refused. The set itself is not changed here:
   that is the arbiter's plan-or-drawing case before it.
 - **Two passes.** Pass 1 ends when everybody asked has answered, when a
-  session's turn ended twice without it (reminded once), or after 25 minutes.
+  session's turn ended twice without it (reminded once), or after 25 minutes
+  (1.25.3: two hours while the anatomy reviewer is at work and somebody is unposed).
   Everybody agreed to the newest version: settled. Else pass 2 asks those who
   have not agreed to the newest one, once. Still split: an arbiter case of kind
   `target` (`choose` with `version`, after looking; `must_change` adds points).

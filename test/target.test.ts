@@ -240,6 +240,31 @@ describe("the way a figure faces", () => {
     expect(wrongWay(at(0.6, 0.4), 15, 288)).toBeNull();
   });
 
+  it("is waited for while the anatomy reviewer is at work, longer than the others", () => {
+    const s = closed();
+    const job = begin(s);
+    const RA = { sessionId: job.sessions.anatomy };
+    for (const role of ["environment", "scale"]) {
+      ok("sbr_target", { pane: 3 }, { sessionId: job.sessions[role] });
+      ok("sbr_target", { pane: 3, agree: true }, { sessionId: job.sessions[role] });
+    }
+    ok("sbr_target", { pane: 3 }, RA);
+    vi.setSystemTime(Date.now() + TARGET_LIMITS.passMs + 1000);
+    timer();
+    expect(run(s.runId).target_job).toMatchObject({ pass: 1 });
+    expect(getTarget(s.runId, 3)!.settled).toBeNull();
+    ok("sbr_target", { pane: 3, change: { why: "Alex stands.", figures: [STANDS] } }, RA);
+    timer();
+    expect(run(s.runId).target_job).toMatchObject({ pass: 2 });
+    // Not for ever.
+    const late = closed();
+    const LA = { sessionId: begin(late).sessions.anatomy };
+    ok("sbr_target", { pane: 3 }, LA);
+    vi.setSystemTime(Date.now() + TARGET_LIMITS.poseMs + 1000);
+    timer();
+    expect(run(late.runId).target_job ?? null).toBeNull();
+  });
+
   it("is posed before the anatomy reviewer can agree to a target picture", () => {
     const s = closed();
     const RA = { sessionId: begin(s).sessions.anatomy };
