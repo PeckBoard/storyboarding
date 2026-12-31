@@ -643,7 +643,7 @@ function blockAsks(t: FixTicket): string[] {
   const others = t.asks.filter((a) => !told.includes(a)).map((a) => a.ledger_id);
   return [
     t.target
-      ? `WHOLE PANE: a new image, painted from the TARGET PICTURE the reviewers agreed on (version ${t.target}; sbr_target({ pane: ${t.pane} }) shows it). What it has to get right, and nothing else about the layout counts:`
+      ? `WHOLE PANE: ${t.start ? "the edited image" : "a new image, painted"} from the TARGET PICTURE the reviewers agreed on (version ${t.target}; sbr_target({ pane: ${t.pane} }) shows it). What it has to get right, and nothing else about the layout counts:`
       : "WHOLE PANE: a new image. What it has to get right, decided on all the findings, the shot row and the set plan (nothing else about the layout counts):",
     t.points,
     ...(told.length ? ["Besides the layout:", ...told.map(line)] : []),
@@ -696,8 +696,12 @@ const NEW_PICTURE = ["anatomy", "framing"];
 export function editOfCurrent(run: Run, rounds: FixRound[], label: string, pane: number, image: { sha: string; path: string }, asks: FixAsk[]): Pick<FixTicket, "start" | "pose" | "absent"> {
   if (!asks.length || asks.some((a) => NEW_PICTURE.includes(a.role) || isRestage(a.message))) return {};
   const tickets = rounds.flatMap((r) => r.tickets.filter((t) => t.label === label).map((t) => ({ t, review: r.review_id })));
-  const base = tickets.find(({ t }) => t.status === "accepted" && !!t.whole && !!t.mock && !!t.pose && t.proposal?.sha === image.sha);
-  if (!base) return {};
+  // A patch put into it since (a bolt, a collar) leaves it the drawing it was
+  // (1.25.5): S9-05 was about to be painted anew, Alex and all, for one rail post.
+  const madeBy = (sha: string) => tickets.find(({ t }) => t.status === "accepted" && t.proposal?.sha === sha);
+  let base = madeBy(image.sha);
+  for (let n = 0; base && !(base.t.whole && base.t.mock && base.t.pose) && n < 20; n++) base = madeBy(base.t.orig_sha);
+  if (!base || !(base.t.whole && base.t.mock && base.t.pose)) return {};
   const now = viewKey(run, pane);
   // Before 1.22.0 the view was not kept: the review after it froze the same plan.
   const reviews = listReviews(run);

@@ -465,6 +465,12 @@ describe("a round of guided fixes", () => {
     const edit3 = (asks: any[]) => editOfCurrent(run(s.runId), listRounds(s.runId), first.label, 3, { sha: now, path: "now.png" }, asks);
     const scale = { ledger_id: "SB-F900", role: "scale", severity: "MAJOR", message: "The ring is too small.", fix: "A fifth larger.", box: BOX } as any;
     expect(edit3([scale])).toMatchObject({ start: { current: true, sha: now, path: "now.png", why: "The ring is too small. FIX: A fifth larger." }, pose: { figures: [expect.objectContaining({ name: "Alex" })] } });
+    // Nor when a small patch was put into it since.
+    const rounds = listRounds(s.runId);
+    const made = rounds.flatMap((r) => r.tickets).find((x) => x.proposal?.sha === now)!;
+    const patch = { ...made, id: "FX-patch-3", whole: undefined, mock: undefined, pose: undefined, orig_sha: now, proposal: { ...made.proposal!, sha: "patched" } } as any;
+    const patched = [...rounds, { ...rounds[0], tickets: [patch] }] as any;
+    expect(editOfCurrent(run(s.runId), patched, first.label, 3, { sha: "patched", path: "patched.png" }, [scale])).toMatchObject({ start: { current: true, path: "patched.png" } });
     // Another pose or camera is another picture, and the first drawing had no such base.
     expect(edit3([scale, { ...scale, role: "anatomy" }])).toEqual({});
     expect(editOfCurrent(run(s.runId), listRounds(s.runId), first.label, 3, { sha: first.orig_sha, path: "old.png" }, [scale])).toEqual({});
