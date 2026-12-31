@@ -149,6 +149,8 @@ function signPrompt(run: Run, role: string): string {
           "   Could a person stand or float like this and reach BOTH things at once, without an arm behind the back or a wrist bent past what a wrist can? Try the",
           "   grip yourself: a closed hand runs ACROSS the bar it holds, never along it. Is the arm nearest to us the right one for the way they face (a side's",
           "   markings show it)? Four right fingers on an impossible arm is a no.",
+          "MEASURE when an arm or a leg reaches farther than before or holds something new: shoulder to elbow and elbow to wrist in pixels, in the old pane and in",
+          "   the new image, against a leg that did not change. More than 10% longer is a no (move the body, not the wrist). Give the numbers in saw.",
         ]
       : []),
     "Take the next one until none waits, then end your turn. You are messaged when more come.",

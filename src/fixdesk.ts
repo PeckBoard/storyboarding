@@ -686,7 +686,10 @@ export function learned(run: Run, rounds: FixRound[], label: string, pane: numbe
 }
 
 /// Asks an edit cannot carry: another pose or another camera is a new picture.
+/// Unless whoever says what has to change begins it with "EDIT:" (1.25.6): an arm
+/// too long in S9-01 is no reason to paint its hall and its doors again.
 const NEW_PICTURE = ["anatomy", "framing"];
+const asEdit = (a: FixAsk): boolean => /^\s*EDIT:/i.test(a.fix);
 
 /// A pane whose drawing was already painted over the set plan and ACCEPTED is
 /// EDITED, not painted again from its blocks (1.22.0). To make a ring and a chair
@@ -694,7 +697,7 @@ const NEW_PICTURE = ["anatomy", "framing"];
 /// lamps and its door handle were others, and the better drawing was gone. Not
 /// when the plan of the pane changed since, and not after two failed edits.
 export function editOfCurrent(run: Run, rounds: FixRound[], label: string, pane: number, image: { sha: string; path: string }, asks: FixAsk[]): Pick<FixTicket, "start" | "pose" | "absent"> {
-  if (!asks.length || asks.some((a) => NEW_PICTURE.includes(a.role) || isRestage(a.message))) return {};
+  if (!asks.length || asks.some((a) => !asEdit(a) && (NEW_PICTURE.includes(a.role) || isRestage(a.message)))) return {};
   const tickets = rounds.flatMap((r) => r.tickets.filter((t) => t.label === label).map((t) => ({ t, review: r.review_id })));
   // A patch put into it since (a bolt, a collar) leaves it the drawing it was
   // (1.25.5): S9-05 was about to be painted anew, Alex and all, for one rail post.

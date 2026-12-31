@@ -1893,6 +1893,8 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.6**: an anatomy or framing ask whose `fix` begins with "EDIT:" keeps the
+  ticket an edit of the drawing in use (else it is painted anew over the mannequin).
 - **1.25.4**: a pane gets a third image in a round when the second was nearly right
   (it is edited once more); one bolt, hole, slot, lamp or stroke too many is never a
   no by itself; a story decision that a later one replaces by name says so.

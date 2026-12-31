@@ -473,6 +473,7 @@ describe("a round of guided fixes", () => {
     expect(editOfCurrent(run(s.runId), patched, first.label, 3, { sha: "patched", path: "patched.png" }, [scale])).toMatchObject({ start: { current: true, path: "patched.png" } });
     // Another pose or camera is another picture, and the first drawing had no such base.
     expect(edit3([scale, { ...scale, role: "anatomy" }])).toEqual({});
+    expect(edit3([scale, { ...scale, role: "anatomy", fix: "EDIT: shorten the right forearm." }])).toMatchObject({ start: { current: true } });
     expect(editOfCurrent(run(s.runId), listRounds(s.runId), first.label, 3, { sha: first.orig_sha, path: "old.png" }, [scale])).toEqual({});
     const t = { ...listRounds(s.runId).flatMap((r) => r.tickets).find((x) => x.proposal?.sha === now)!, ...edit3([scale]), asks: [scale] };
     expect(ticketBrief(run(s.runId), t)).toContain("THE PANE'S OWN DRAWING IS GOOD");
