@@ -383,6 +383,11 @@ describe("pixels and commands (pure)", () => {
     expect(all[0]).toMatch(/^magick p\/a\.png \( g\.png -resize 200x100! \) \( -size 200x100 xc:black/);
     expect(all[0]).toMatch(/-draw "rectangle 12,12 47,37"/);
     expect(all[2]).toMatch(/drawbox=x=12:y=12:w=36:h=26:color=white:t=fill.*gblur=sigma=.*maskedmerge/);
+    // The original never goes through RGB, nor does an older JPEG of the pane (1.25.16).
+    expect(all[2]).toContain("[0:v]format=yuvj444p,setrange=full[o];");
+    expect(all[2]).toContain("[1:v]scale=200:100:flags=lanczos,format=gbrp,scale=flags=accurate_rnd");
+    expect(compositeCommands({ converter: "ffmpeg" } as any, t, "old.jpg", "o.jpg")[0]).toContain("[1:v]scale=200:100:flags=lanczos,format=yuvj444p,setrange=full[e];");
+    expect(all[2]).toMatch(/-q:v 2 -pix_fmt yuvj444p o\.jpg$/);
     expect(compositeCommands({ converter: "ffmpeg" } as any, t, "g.png", "o.jpg")[0]).toMatch(/^ffmpeg/);
   });
 });

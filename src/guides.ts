@@ -21,6 +21,7 @@ import { writeFile } from "./host";
 import { figureIn, limbShares, JOINTS, type HandPose, type Joint, PARTS, type Part, type Pose, type PoseGuide, REACH, type Drawn, drawPose } from "./mannequin";
 import { noteLooked } from "./arbiter";
 import { LOCK_MS, runLocked } from "./lock";
+import { MASK_AND_MERGE, ORIGINAL, SAVE, editToYuv } from "./merge";
 import { GUIDE_W, maskXpm } from "./raster";
 import { type Example, exampleOf, saveExample } from "./examples";
 import { getLedgerEntry } from "./records";
@@ -566,10 +567,11 @@ export function limbCommands(run: Run, t: FixTicket, edit: string, out: string):
   const soft = Math.max(1.5, Math.round((w / 300) * 10) / 10);
   const sheet = (inner: string) => `( -size ${t.width}x${t.height} xc:black ( ${inner} ) -geometry +${x}+${y} -composite )`;
   const im = (bin: string) => `${bin} ${t.orig_path} ${sheet(`${edit} -resize ${w}x${h}!`)} ${sheet(`${f.area} -resize ${w}x${h}! -blur 0x${soft}`)} -composite -quality 92 ${out}`;
+  const at = `pad=${t.width}:${t.height}:${x}:${y}:color=black`;
   const ff =
     `ffmpeg -y -loglevel error -i ${t.orig_path} -i ${edit} -i ${f.area} -filter_complex ` +
-    `"[0:v]format=gbrp,split[o][p];[p]crop=${w}:${h}:${x}:${y}[c];[1:v]scale=${w}:${h}:flags=lanczos,format=gbrp[e];[2:v]format=gbrp,scale=${w}:${h},gblur=sigma=${soft}[m];` +
-    `[c][e][m]maskedmerge[r];[o][r]overlay=${x}:${y}:format=gbrp" -frames:v 1 -q:v 2 ${out}`;
+    `"${ORIGINAL};[1:v]scale=${w}:${h}:flags=lanczos,${editToYuv(edit)},${at}[e];[2:v]format=gbrp,scale=${w}:${h},gblur=sigma=${soft},${at},` +
+    `${MASK_AND_MERGE}" ${SAVE} ${out}`;
   return pick(run, { magick: im("magick"), convert: im("convert"), ffmpeg: ff });
 }
 

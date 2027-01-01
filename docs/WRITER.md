@@ -1897,6 +1897,9 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.16** (`merge.ts`): the ffmpeg commands that put a part into a pane stay in
+  yuvj444p. Through gbrp and back every pixel outside the boxes moved a little the same
+  way; five edits were a green tint. Now 0.00 outside the boxes, also after five.
 - **1.25.15** (`fixdesk.ts` `areaOf`): an edit ticket hands in its generated image with
   the boxes that had to change, and gets the command that puts only those into the image
   it edits; the rest stays the same pixels. Edits taken whole wore the picture down: after

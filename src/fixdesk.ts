@@ -79,6 +79,7 @@ import { LAYOUT, type Op, batchDigests, commitOrdered, findingRows, findingsById
 import type { Finding } from "./types";
 import { LEGACY_MESSAGE, isLegacyRound } from "./legacy";
 import { buildPaneTickets, extended, paneFacts } from "./rounds";
+import { MASK_AND_MERGE, ORIGINAL, SAVE, editToYuv } from "./merge";
 import { blockSteps, isBlockTicket, isLimbAsk, limbBrief, limbCommands } from "./guides";
 import type { PoseGuide } from "./mannequin";
 import { errMsg } from "./verdict";
@@ -578,8 +579,8 @@ export function compositeCommands(run: Run, t: FixTicket, edit: string, out: str
   });
   const ff =
     `ffmpeg -y -loglevel error -i ${t.orig_path} -i ${edit} -f lavfi -i color=black:s=${W}x${H} -filter_complex ` +
-    `"[0:v]format=gbrp[o];[1:v]scale=${W}:${H}:flags=lanczos,format=gbrp[e];[2:v]format=gbrp,${boxes.join(",")},gblur=sigma=${sigma}[m];` +
-    `[o][e][m]maskedmerge[r]" -map "[r]" -frames:v 1 -q:v 2 ${out}`;
+    `"${ORIGINAL};[1:v]scale=${W}:${H}:flags=lanczos,${editToYuv(edit)}[e];[2:v]format=gbrp,${boxes.join(",")},gblur=sigma=${sigma},` +
+    `${MASK_AND_MERGE}" ${SAVE} ${out}`;
   const all: Record<string, string> = { magick: im("magick"), convert: im("convert"), ffmpeg: ff };
   const order = run.converter ? [run.converter] : ["magick", "convert", "ffmpeg"];
   return order.map((c) => all[c]);
