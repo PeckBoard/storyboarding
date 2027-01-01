@@ -736,8 +736,9 @@ export const HAND_RULE: string[] = [
   "(2) Which HAND is drawn? Turn it in your mind until the fingers point up. Its BACK toward us and the thumb on the left: a RIGHT hand; thumb on the",
   "right: a LEFT hand. Its PALM toward us: the other way round. No thumb in sight: the little finger is the shortest, and the thumb belongs to the other end.",
   "(3) Both must say the same, and the same hand holds the same thing in the panes before and after. If not, it is a MAJOR finding: say both answers in it.",
+  "(4) COUNT the fingers of every open hand, bare or gloved, one by one: four and a thumb. One that is missing must be HIDDEN by something you can name",
+  "(another finger, a thing it holds, the edge of the picture); if not, it is a MAJOR finding. Look at the same hand in the panes before and after too.",
 ];
-
 export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
   dialogue: [
     "Map EVERY line of the manuscript to a pane and check its wording, its speaker and its order.",

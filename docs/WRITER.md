@@ -1897,6 +1897,8 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.12** (`prompt.ts` `HAND_RULE`): the fingers of every open hand are counted one by
+  one; a glove with three fingers went through every review in three panes in a row.
 - **1.25.11** (`signoff.ts`): one main part too many or too few in the background is no
   reason for a no when the image puts right the worst fault of the pane (S8-02: the hand
   was right at last, and six pads for five threw it out three times). What is newly drawn
