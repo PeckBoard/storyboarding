@@ -24,7 +24,7 @@ import { objectsBrief } from "./objects";
 import { exampleAnswer, exampleArg, exampleOp, saveExample } from "./examples";
 import { EXAMPLE_SCHEMA } from "./exampleSchema";
 import { findTicket } from "./fixdesk";
-import { guidePicture } from "./guides";
+import { guidePicture, nearSides } from "./guides";
 import { geoBlock, geoForReview, rolesWithGeo } from "./geo";
 import { readFileBase64 } from "./host";
 import { contentId, imageSize, mimeOf } from "./image";
@@ -815,6 +815,8 @@ export function toolBrief(args: any, context: any): unknown {
     ].join("\n"),
     panes: inScope,
     geo: geoBrief(fresh, review, role),
+    // Which side of each body is toward us, computed (guides.ts).
+    ...(role === "anatomy" ? { sides: Object.fromEntries(todo.map((i) => [String(i), nearSides(fresh, i)] as [string, string[]]).filter(([, s]) => s.length > 0)) } : {}),
     ...(role === "objects" ? objectsBrief(fresh, review.scope) : {}),
     ...(role === "character" ? { looks: looksForPanes(fresh, review.scope) } : {}),
     report_shape: reportShape(role),

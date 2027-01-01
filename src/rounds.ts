@@ -24,7 +24,7 @@ import { objectLines, objectsIn } from "./objects";
 import { submitChange } from "./flow";
 import { assertShotPlanFraming } from "./framing";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
-import { isLimbAsk, paneCamera } from "./guides";
+import { isLimbAsk, nearSides, paneCamera } from "./guides";
 import { insideShare } from "./image";
 import { lookLine } from "./looks";
 import { arbiterApply } from "./room";
@@ -572,7 +572,7 @@ export function paneFacts(run: Run, label: string): string[] {
   const onModel = onModelLine(run, row.cast, firstDrawnByCast(plan, getDrawing(run.id), label));
   const look = lookLine(run, i, row.cast);
   const at = getPanes(run.id, run.sb_rev).findIndex((p) => p.label === label);
-  return ["", "The shot row:", ...paneRowLines(row), ...(onModel ? [onModel] : []), ...(look ? [look] : []), ...(run.references.length ? [`- References: ${run.references.join(", ")}`] : []), ...(at >= 0 ? [...storyLines(run, [at]), ...objectLines(run, at)] : [])];
+  return ["", "The shot row:", ...paneRowLines(row), ...(onModel ? [onModel] : []), ...(look ? [look] : []), ...(run.references.length ? [`- References: ${run.references.join(", ")}`] : []), ...(at >= 0 ? [...nearSides(run, at).map((s) => `- LEFT AND RIGHT here, by the set plan: ${s}`), ...storyLines(run, [at]), ...objectLines(run, at)] : [])];
 }
 /// RESTAGE findings change their pane's row in the shot plan too, in the
 /// reviewer's own words, as a redraw does (writeTools.ts `redrawLedger`).

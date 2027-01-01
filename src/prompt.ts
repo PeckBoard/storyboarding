@@ -727,6 +727,17 @@ export const SEQUENCE_CHECKLIST: string[] = [
 
 /// What each role checks, in the words of PLAN.md's Roles table, plus what it
 /// must report. Shown by `sbr_brief`.
+/// Left or right, derived (1.25.8): limbs were measured and fingers counted on
+/// 115 panes, and four hands were the wrong ones.
+export const HAND_RULE: string[] = [
+  "LEFT OR RIGHT of every hand one can see is DERIVED, never guessed, and never taken from the words of an earlier finding:",
+  "(1) Which ARM is it? Follow it to its shoulder. `sides` says which side of the body is toward us by the set plan; check it on the drawing: somebody",
+  "on their back with the head at the RIGHT of the picture has the LEFT arm near us, with the head at the left the RIGHT arm; chest down the other way round.",
+  "(2) Which HAND is drawn? Turn it in your mind until the fingers point up. Its BACK toward us and the thumb on the left: a RIGHT hand; thumb on the",
+  "right: a LEFT hand. Its PALM toward us: the other way round. No thumb in sight: the little finger is the shortest, and the thumb belongs to the other end.",
+  "(3) Both must say the same, and the same hand holds the same thing in the panes before and after. If not, it is a MAJOR finding: say both answers in it.",
+];
+
 export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
   dialogue: [
     "Map EVERY line of the manuscript to a pane and check its wording, its speaker and its order.",
@@ -734,6 +745,7 @@ export const ROLE_BRIEFS: Record<ReviewerRole, string[]> = {
     "Report the whole mapping with sbr_report: lines[{ line, speaker, text, pane, status }].",
   ],
   anatomy: [
+    ...HAND_RULE,
     "Check hands, joints, posture and suit seals in each pane: finger counts, joint directions,",
     "limb lengths, a seal drawn open that should be closed.",
     "WHAT CARRIES THE BODY, first of all, in every pane: name what each figure stands, sits or lies ON or holds. A body",

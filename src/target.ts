@@ -16,7 +16,7 @@
 
 import { arbiterBusy, noteLooked } from "./arbiter";
 import { listRounds } from "./fixdesk";
-import { GUIDE, blockOut, paneCamera, poseArgs, setMockOf } from "./guides";
+import { GUIDE, blockOut, nearSides, paneCamera, poseArgs, setMockOf } from "./guides";
 import { orchestrateCreateSession, orchestrateSend } from "./host";
 import { LOCK_MS, runLocked } from "./lock";
 import type { Pose } from "./mannequin";
@@ -554,6 +554,7 @@ function answer(run: Run, t: Target, v: TargetVersion, next: string): Record<str
     ...(storyLines(run, [t.pane]).length ? { story_decisions: storyLines(run, [t.pane]) } : {}),
     ...(pic.problems.length ? { problems: pic.problems } : {}),
     left_to_right: pic.objects,
+    ...(nearSides(run, t.pane).length ? { sides: nearSides(run, t.pane) } : {}),
     note:
       "The set plan as this pane's camera sees it, to scale: blocks for place, size and order. A posed figure is a mannequin (RED its own RIGHT, BLUE its LEFT); " +
       "a character nobody posed is a plain stand-in. The points say what a block cannot show: cover, costume, light, what a hand holds.",

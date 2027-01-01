@@ -403,6 +403,42 @@ export function isBlockTicket(t: Pick<FixTicket, "whole" | "mock">): boolean {
   return !!t.whole && !!t.mock;
 }
 
+/// Which side of each character is toward the camera, by the set plan (1.25.8).
+/// S1-04 had a right left hand "corrected" into a wrong right one, because the near
+/// arm of somebody on their back was taken for the right one.
+export function nearSides(run: Run, pane: number): string[] {
+  const env = getEnv(run.id, Number(run.env_rev) || 0);
+  const cam = env?.cameras[String(pane)];
+  if (!env || !cam || Math.abs(cam.pitchDeg) > 55) return [];
+  return env.characters.flatMap((c) => {
+    const at = env.positions[String(pane)]?.[c.id];
+    const say = at ? sideText(at, cam) : null;
+    return say ? [`${c.id}: ${say}`] : [];
+  });
+}
+
+/// Yaw and facing turn east to south, so somebody's own right is 90 degrees on.
+export function sideText(at: Pick<EnvPosition, "x" | "y" | "facingDeg" | "posture">, cam: Pick<EnvCamera, "x" | "y">): string | null {
+  const dx = cam.x - at.x;
+  const dy = cam.y - at.y;
+  const far = Math.hypot(dx, dy);
+  if (!(far > 0.05)) return null;
+  const toward = (deg: number) => (Math.cos((deg * Math.PI) / 180) * dx + Math.sin((deg * Math.PI) / 180) * dy) / far;
+  // Lying: facingDeg is where the head points; chest down, the right is where it
+  // is for somebody standing, on the back it is the other side.
+  const right = toward(at.facingDeg + 90);
+  const lying = at.posture === "lying";
+  if (Math.abs(right) < 0.35) {
+    if (lying) return null;
+    return toward(at.facingDeg) > 0
+      ? "seen from the front: their own RIGHT arm is on the LEFT of the picture, the left arm on the right"
+      : "seen from behind: their own RIGHT arm is on the RIGHT of the picture, the left arm on the left";
+  }
+  const near = right > 0 ? "RIGHT" : "LEFT";
+  const other = right > 0 ? "LEFT" : "RIGHT";
+  return lying ? `lying: on the back their own ${other} side is toward us; chest down their own ${near} side` : `their own ${near} side is toward us: the near arm is the ${near} one (unless the shot row turns them)`;
+}
+
 /// Is a figure posed with its back where the set plan has its front, or the other
 /// way round (1.25.0)? Facing the camera, somebody's own right shoulder is on the
 /// left of the picture. S9-07 to S9-11 were painted from mannequins seen from

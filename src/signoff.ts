@@ -16,11 +16,11 @@
 
 import { fileFlaw } from "./story";
 import { type FixTicket, type FixRound, acceptTicket, findTicket, listRounds, putRound, rejectTicket } from "./fixdesk";
-import { GUIDE, checksOf } from "./guides";
+import { GUIDE, checksOf, nearSides } from "./guides";
 import { hasGuide } from "./arbiter";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate } from "./host";
 import { statesAt } from "./objects";
-import { AUTONOMOUS_LINE } from "./prompt";
+import { AUTONOMOUS_LINE, HAND_RULE } from "./prompt";
 import { shortHash } from "./records";
 import { canonical } from "./threads";
 import { callerOf } from "./sessionTools";
@@ -149,6 +149,7 @@ function signPrompt(run: Run, role: string): string {
           "   Could a person stand or float like this and reach BOTH things at once, without an arm behind the back or a wrist bent past what a wrist can? Try the",
           "   grip yourself: a closed hand runs ACROSS the bar it holds, never along it. Is the arm nearest to us the right one for the way they face (a side's",
           "   markings show it)? Four right fingers on an impossible arm is a no.",
+          ...HAND_RULE,
           "MEASURE when an arm or a leg reaches farther than before or holds something new: shoulder to elbow and elbow to wrist in pixels, in the old pane and in",
           "   the new image, against a leg that did not change. More than 10% longer is a no (move the body, not the wrist). Give the numbers in saw.",
         ]
@@ -463,6 +464,7 @@ function describe(run: Run, t: FixTicket, role: string): Record<string, unknown>
     beside: [t.pane - 1, t.pane + 1].filter((i) => panes[i]?.image).map((i) => `sbr_pane_image({ pane: ${i} })`),
     look_for: checksOf(t).filter((c) => mine.includes(c.key)).map((c) => c.ask),
     ...(t.points && guided ? { points: t.points } : {}),
+    ...(role !== "cold_read" && nearSides(run, t.pane).length ? { sides: nearSides(run, t.pane) } : {}),
     ...(states.length && guided ? { states } : {}),
     ...(storyLines(run, [t.pane]).length && role !== "cold_read" ? { story_decisions: storyLines(run, [t.pane]) } : {}),
     also_asked: t.signoff!.asked.filter((r) => r !== role).map(roleName),

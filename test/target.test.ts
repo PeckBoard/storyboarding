@@ -9,7 +9,7 @@ import { forgetChecks } from "../src/autopilot";
 import { getRound, ticketBrief } from "../src/fixdesk";
 import { ledgerLite } from "../src/records";
 import { drawSetMock } from "../src/setMock";
-import { wrongWay } from "../src/guides";
+import { sideText, wrongWay } from "../src/guides";
 import { seenPanes } from "../src/signoff";
 import { getChange, getEnv, getPanes, getReview, putChange, putDoc, putEnv, putRun, putShotPlan } from "../src/store";
 import { buildPaneTickets } from "../src/rounds";
@@ -231,6 +231,18 @@ describe("signing a new image off", () => {
 });
 
 describe("the way a figure faces", () => {
+  it("says which arm is toward us, standing and lying", () => {
+    const at = (facingDeg: number, posture?: any) => ({ x: 0, y: 0, facingDeg, posture });
+    const south = { x: 0, y: 3 };
+    // Facing east, seen from the south: the right arm is near.
+    expect(sideText(at(0), south)).toContain("the near arm is the RIGHT one");
+    expect(sideText(at(180), south)).toContain("the near arm is the LEFT one");
+    expect(sideText(at(90), south)).toContain("seen from the front: their own RIGHT arm is on the LEFT");
+    expect(sideText(at(270), south)).toContain("seen from behind: their own RIGHT arm is on the RIGHT");
+    // S1-04: on the back, head to the right of the picture: the left arm is near.
+    expect(sideText(at(0, "lying"), south)).toBe("lying: on the back their own LEFT side is toward us; chest down their own RIGHT side");
+  });
+
   it("is the set plan's: from behind is refused where the plan has the front", () => {
     const at = (rx: number, lx: number) => ({ joints: { r_shoulder: [rx, 0.3], l_shoulder: [lx, 0.3], neck: [0.5, 0.28], pelvis: [0.5, 0.6] } }) as any;
     // S9-07: Alex faces 70, the camera looks to 288.
