@@ -408,6 +408,16 @@ describe("a round of guided fixes", () => {
     expect(brief()).toContain("- The rail is far too low in this image.");
     expect(brief()).toContain(points);
     expect(brief()).not.toContain("PAINT OVER THE SET PLAN");
+    // Only what changed goes into the image that is edited (1.25.15).
+    expect(brief()).toContain("put ONLY WHAT CHANGED into the pane");
+    const gen = { ticket_id: third.t.id, generated: ".peckboard/generated-images/a.png" };
+    expect(err("sbr_fix_proposed", gen, third.sid)).toContain("area is required on an edit ticket");
+    expect(err("sbr_fix_proposed", { ...gen, area: [[10, 10, 500, 60]] }, third.sid)).toContain("[10, 10, 500, 60] is none");
+    const put = ok("sbr_fix_proposed", { ...gen, area: [[10, 10, 60, 50]] }, third.sid);
+    expect(put.command).toContain(`/fixes/${two}.png`);
+    expect(put.command).toContain("a.png");
+    expect(put.command).toMatch(/rectangle 12,12 57,47|drawbox=x=12:y=12/);
+    expect(desk(s).t.status).toBe(third.t.status);
     // The rejected image itself is no answer; the edit needs no new pose.
     const again = `.storyboards/${s.runId}/fixes/${third.t.id}.png`;
     s.host.files[again] = s.host.files[`.storyboards/${s.runId}/fixes/${two}.png`];

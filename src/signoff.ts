@@ -135,6 +135,8 @@ function signPrompt(run: Run, role: string): string {
     '   Not good: sbr_signoff({ ticket_id, ok: false, saw, change: "<everything of your subject that has to change, and how>" }). It is painted again',
     "   from what you all name, so name ALL of it now. nearly: true when the layout is right and only what you name is wrong: that image is edited.",
     "LOOK AT WHAT IS NEW in the image (legs, a sleeve, a post that was not there) as if it were a first drawing: clothing, boots, lettering, number of parts.",
+    "LOOK AT EVERY FACE in it enlarged, next to the old image and the character's sheet: skin as clean as it was? A patch, a smudge, lines like scratches that",
+    "   nobody asked for are a no, nearly: the face comes back from the old image.",
     "WEIGH IT. Which of the two would you put in front of the reader? A no throws the new image away and keeps the old one with all its faults. An image",
     "   that is clearly better and has only a small thing left is good to go: say ok: true and name it, in still (your own findings it does not",
     "   fix; they stay open) or in left (something small it lost or added: a lamp, a canister). Both are put right with the next image.",

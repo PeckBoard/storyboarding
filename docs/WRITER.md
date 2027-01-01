@@ -1897,6 +1897,11 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.15** (`fixdesk.ts` `areaOf`): an edit ticket hands in its generated image with
+  the boxes that had to change, and gets the command that puts only those into the image
+  it edits; the rest stays the same pixels. Edits taken whole wore the picture down: after
+  four of them Alex's clean cheek in S9-17 was a brown smudge. An older image of the pane
+  can be the source ("put back the face from <file>"). Sign-off looks at faces enlarged.
 - **1.25.14** (`fixdesk.ts` `editsOnly`): that holds for a pane without a set plan picture
   too (only objects wrong, no target); such a ticket still said "redraw this pane".
 - **1.25.13** (`fixdesk.ts` `fixDeskNudge`): the reminder after a turn on an edit ticket asks

@@ -756,11 +756,16 @@ function startBrief(run: Run, t: FixTicket, cmd: string, others: string[], out: 
     `2. Generate ONE image with ${s.path} as the picture to edit (open it last) and the sheets as references only:`,
     "   \"Change only this: <what was wrong, in one or two sentences>. Everything else stays exactly as it is: every object, edge, size and",
     "   place, the camera, the characters' pose, faces and costume where they are right, the light and the style.\" Then end your turn.",
-    `3. Next turn: convert it with run_command, <generated> = the file name your image tool reported:`,
+    "3. Next turn: put ONLY WHAT CHANGED into the pane. An image tool redraws all of it a little, and after three edits a clean face has smudges and scratches.",
+    `   sbr_fix_proposed({ ticket_id: "${t.id}", generated: "<the file your image tool reported>", area: [[x0, y0, x1, y1], …] }): one box in pixels of the pane`,
+    "   (the image scaled to its size) round each thing that had to change, with 20 to 40 px to spare, its edges along a line of the drawing (a door, a jamb, a dark",
+    "   outline) where there is one, and never across a face. A face is inside a box only when the face is what had to change. The answer is the command: run it.",
+    "   An ask that says to put something back from a FILE needs no image tool: generated is that file, area the box it names.",
+    `   LOOK at the result next to ${s.path}: is what was wrong right now, nothing else moved, and no border or other tint to be seen round a box? If there is, take`,
+    "   another box, along a line of the drawing. Only when none hides it, take your image whole, and LOOK at every face enlarged before you do:",
     `   \`${cmd}\``,
     ...(others.length ? [`   If that converter is missing, in order: ${others.map((c) => `\`${c}\``).join(" , then ")}`] : []),
-    `   LOOK at it next to ${s.path}: is what was wrong right now, and nothing else moved? The result must stay ${t.width}×${t.height} px and at most 1 MiB.`,
-    `4. sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
+    `   The result must stay ${t.width}×${t.height} px and at most 1 MiB. Hand it in: sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }).`,
   ].join("\n");
 }
 
@@ -899,7 +904,7 @@ export function fixDeskNudge(run: Run, t: FixTicket): string {
   // An edit first (1.25.13): an edit ticket without a pose was told to pose its people
   // and paint over the blocks, which is the repaint its brief forbids.
   if (t.start) {
-    return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. If you already generated its image, convert it with the command from the ticket and call sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }); otherwise edit ${t.start.path} as the ticket says, ONE image, and end your turn.`;
+    return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. If you already generated its image, put only what changed into the pane as the ticket says (sbr_fix_proposed with generated and area gives the command), look at it, and hand it in: sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }); otherwise edit ${t.start.path} as the ticket says, ONE image, and end your turn.`;
   }
   if (isBlockTicket(t) && !t.pose && !editsOnly(t.asks)) {
     return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. Pose its characters in the set with sbr_pose({ ticket_id: "${t.id}", … }), make the base, paint ONE image over it and end your turn.`;
@@ -1253,8 +1258,20 @@ export function checkProposal(run: Run, t: FixTicket, rawPath: unknown): FixProp
   return { path, sha, width: size.width, height: size.height, verified_outside: false, at: nowIso() };
 }
 
+/// The boxes an edit changed (1.25.15). An edit taken whole wears the rest down:
+/// Alex's clean cheek in S9-17 was a brown smudge after four of them.
+function areaOf(v: unknown, t: FixTicket): FixTicket["rects"] {
+  const how = `area is required on an edit ticket: 1 to 8 boxes [x0, y0, x1, y1] in pixels of the pane (${t.width}×${t.height}) round what had to change`;
+  if (!Array.isArray(v) || !v.length || v.length > 8) throw new Error(how);
+  return v.map((b) => {
+    if (!Array.isArray(b) || b.length !== 4 || !b.every((n) => Number.isInteger(n))) throw new Error(how);
+    const [x0, y0, x1, y1] = b as number[];
+    if (x0 < 0 || y0 < 0 || x1 > t.width || y1 > t.height || x1 - x0 < 8 || y1 - y0 < 8) throw new Error(`${how}; [${b.join(", ")}] is none`);
+    return [x0, y0, x1, y1];
+  });
+}
 export function toolFixProposed(args: any, context: any): unknown {
-  const a = argsOf(args, ["ticket_id", "path", "generated", "refused"]);
+  const a = argsOf(args, ["ticket_id", "path", "generated", "area", "refused"]);
   const { run, sid, round, ticket } = deskContext(context, a, "propose a fix");
   // The image tool refused the picture: the ticket leaves the queue and the next
   // one comes. One refused pane must not cost the round its other panes.
@@ -1278,11 +1295,13 @@ export function toolFixProposed(args: any, context: any): unknown {
   if (isBlockTicket(ticket) && !ticket.pose && !ticket.start && !ticket.asks.every(asEdit)) throw new Error(`ticket ${ticket.id} is painted over its block picture: sbr_pose first (figures: [] when nobody is in the shot), then paint over the base it answers`);
   const made = optString(a, "generated", 300);
   if (made) {
-    if (ticket.kind !== "limb") throw new Error("generated is for a body-part ticket; this one has its command in the brief");
+    const edits = ticket.kind !== "limb" && (!!ticket.start || (!!ticket.whole && editsOnly(ticket.asks)));
+    if (ticket.kind !== "limb" && !edits) throw new Error("generated is for a body-part or an edit ticket; this one has its command in the brief");
+    const area = edits ? areaOf(a.area, ticket) : null;
     if (!/^[A-Za-z0-9._/-]+\.(png|jpe?g|webp)$/i.test(made) || made.includes("..") || made.startsWith("/") || made.startsWith("-")) throw new Error("generated must be the folder-relative path of the image your tool made, e.g. .peckboard/generated-images/exec-….png");
     clearSessionIdle(sid);
     const out = fixPath(run.id, ticket.id);
-    const [cmd, ...others] = limbCommands(run, ticket, made, out);
+    const [cmd, ...others] = area ? compositeCommands(run, { ...ticket, whole: undefined, orig_path: ticket.start?.path ?? ticket.orig_path, rects: area }, made, out) : limbCommands(run, ticket, made, out);
     return {
       ticket_id: ticket.id,
       command: cmd,
@@ -1773,7 +1792,14 @@ export const FIXDESK_TOOL_SCHEMAS = [
       properties: {
         ticket_id: { type: "string", description: "The ticket id from the brief." },
         path: { type: "string", description: "Folder-relative path of the composited image." },
-        generated: { type: "string", description: "Body-part tickets, before path: the file your image tool made. The answer is the command that puts it back into the pane." },
+        generated: { type: "string", description: "Body-part and edit tickets, before path: the file your image tool made. The answer is the command that puts it back into the pane." },
+        area: {
+          type: "array",
+          description: "With generated, on an edit ticket: what had to change, as boxes [x0, y0, x1, y1] in pixels of the pane. Everything outside them stays the very pixels of the image that is edited.",
+          items: { type: "array", items: { type: "integer", minimum: 0 }, minItems: 4, maxItems: 4 },
+          minItems: 1,
+          maxItems: 8,
+        },
         refused: { type: "string", description: "Instead of path: your image tool refused this picture twice, also with plainer cover in it. What it said, max 400 characters. The ticket leaves the queue, its findings stay open, and the next ticket comes." },
       },
       required: ["ticket_id"],
