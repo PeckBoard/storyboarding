@@ -12,7 +12,7 @@ import { drawSetMock } from "../src/setMock";
 import { sideText, wrongWay } from "../src/guides";
 import { seenPanes } from "../src/signoff";
 import { getChange, getEnv, getPanes, getReview, putChange, putDoc, putEnv, putRun, putShotPlan } from "../src/store";
-import { buildPaneTickets } from "../src/rounds";
+import { buildPaneTickets, decidedSince } from "../src/rounds";
 import { ORC } from "./seed";
 import { TARGET_LIMITS, getTarget } from "../src/target";
 import { type EnvModel, REVIEWER_ROLES, emptyEnv } from "../src/types";
@@ -566,6 +566,25 @@ describe("the target picture of a pane", () => {
     timer();
     expect(run(s.runId).target_job).toBeNull();
     expect(desk(s).t).toMatchObject({ target: 5, points: expect.stringContaining("- Alex stands right of the oven.") });
+  });
+
+  it("is not carried over past a story decision that changes the pane", () => {
+    const e = (over: any) => ({ id: "SB-F1", pane: 3, status: "open", message: "Story decision SD-46: EDIT: a left hand.", updated_at: "2027-01-01T11:00:00.000Z", ...over }) as any;
+    const before = "2026-12-29T04:00:00.000Z";
+    expect(decidedSince([e({})], 3, before)).toBe(true);
+    expect(decidedSince([e({})], 3, "2027-01-01T12:00:00.000Z")).toBe(false);
+    expect(decidedSince([e({ status: "fixed" })], 3, before)).toBe(false);
+    expect(decidedSince([e({ message: "Six fingers" })], 3, before)).toBe(false);
+    expect(decidedSince([e({})], 4, before)).toBe(false);
+    // In a run: the target agreed before it starts anew, with nobody posed and no old points.
+    const s = closed();
+    begin(s);
+    vi.setSystemTime(Date.now() + TARGET_LIMITS.passMs + 1000);
+    timer();
+    expect(getTarget(s.runId, 3)!.settled).toBeTruthy();
+    vi.setSystemTime(Date.now() + 60_000);
+    ok("sbr_story_decision", { question: "Which arm is near us?", answer: "EDIT: the near arm is the left one.", why: "On the back, head to the right.", panes: [3], about: "anatomy", redraw: [3] }, ORC);
+    expect(decidedSince(ledgerLite(s.runId), 3, getTarget(s.runId, 3)!.settled!.at)).toBe(true);
   });
 
   it("does not wait for ever: with nobody answering the first version is painted from", () => {

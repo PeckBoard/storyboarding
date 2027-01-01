@@ -1897,6 +1897,8 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.9** (`rounds.ts` `decidedSince`): a target picture or a ruling from before a
+  story decision on the pane that is still open is not carried into the next round.
 - **1.25.8** (`guides.ts` `nearSides`, `prompt.ts` `HAND_RULE`): which side of a body is
   toward the camera is computed from the set plan and given to the anatomy reviewer, the
   sign-off, the target pictures and the painter; left or right of a hand is derived from

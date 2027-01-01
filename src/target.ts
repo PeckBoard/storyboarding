@@ -23,7 +23,7 @@ import type { Pose } from "./mannequin";
 import { AUTONOMOUS_LINE } from "./prompt";
 import { ledgerLite } from "./records";
 import { storyLines } from "./story";
-import { type Side, roundPanes } from "./rounds";
+import { type Side, decidedSince, roundPanes } from "./rounds";
 import { callerOf } from "./sessionTools";
 import type { MockObject } from "./setMock";
 import { appendActivity, clearSessionIdle, clip, getDoc, getEnv, getPanes, nowIso, putDoc, putRun, putSessionIndex, requireRun } from "./store";
@@ -164,8 +164,10 @@ function lastPose(run: Run, label: string, sha: string): { figures: Pose[]; abse
 function firstVersion(run: Run, review: Review, pane: number, label: string, sha: string, entries: LedgerLite[], side: Side | undefined): Target {
   const env_rev = Number(run.env_rev) || 0;
   const prev = getTarget(run.id, pane);
-  const kept = prev && prev.sha === sha ? (prev.versions.find((x) => x.v === prev.settled?.v) ?? latest(prev)) : null;
-  const past = kept ? null : lastPose(run, label, sha);
+  // Nor is anything carried over from before a decision that changes the pane.
+  const stale = !!prev && decidedSince(ledgerLite(run.id), pane, prev.settled?.at ?? latest(prev).at);
+  const kept = prev && prev.sha === sha && !stale ? (prev.versions.find((x) => x.v === prev.settled?.v) ?? latest(prev)) : null;
+  const past = kept || stale ? null : lastPose(run, label, sha);
   const ruled = side?.decision === "drawing" ? splitPoints(side.must_change) : [];
   let figures = kept?.figures ?? past?.figures ?? [];
   let absent = kept?.absent ?? past?.absent ?? [];

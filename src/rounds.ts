@@ -126,6 +126,13 @@ export function paneStates(run: Run): (sbRev: number, envRev: number, pane: numb
   };
 }
 
+/// Was a story decision on this pane filed after `at`, and is it still open? What
+/// was agreed or ruled for the pane before may say the opposite (1.25.9): the
+/// settled target of S1-04 called the near arm the right one.
+export function decidedSince(entries: LedgerLite[], pane: number, at: string): boolean {
+  return entries.some((e) => e.pane === pane && e.status === "open" && e.message.startsWith("Story decision SD-") && e.updated_at > at);
+}
+
 /// The decisions of this review, with those of the reviews before it on panes
 /// that are still as they were then: the same question is not asked twice. A
 /// decision without a key (1.11.2 and before) was made on what its review froze.
@@ -135,10 +142,11 @@ function carrySides(run: Run, review: Review): SidesDoc {
   const state = paneStates(run);
   const now = (pane: number) => state(Number(run.sb_rev) || 0, Number(run.env_rev) || 0, pane);
   const rows = { ...doc.rows };
+  const ledger = ledgerLite(run.id);
   for (const r of [...listReviews(run)].reverse()) {
     if (r.id === review.id) continue;
     for (const [pane, side] of Object.entries(sidesOf(run.id, r.id).rows)) {
-      if (rows[pane]) continue;
+      if (rows[pane] || decidedSince(ledger, Number(pane), side.at)) continue;
       const key = side.key ?? state(r.sb_rev, r.env_rev, Number(pane));
       if (key === now(Number(pane))) rows[pane] = { ...side, key };
     }
