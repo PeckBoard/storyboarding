@@ -18,7 +18,7 @@
 //   arbiter/<run>:sides:<review>   { rows: { [pane]: Side }, planned }
 
 import { startClosing, triagePending } from "./autopilot";
-import { type FixAsk, type FixTicket, editOfCurrent, fixSeveritiesOf, getRound, isRestage, learned, listRounds, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
+import { type FixAsk, type FixTicket, editOfCurrent, editsOnly, fixSeveritiesOf, getRound, isRestage, learned, listRounds, markRouted, paddedRect, startFixDesk, supplementRound } from "./fixdesk";
 import { coreOnly, workable } from "./core";
 import { objectLines, objectsIn } from "./objects";
 import { submitChange } from "./flow";
@@ -525,7 +525,7 @@ export function buildPaneTickets(run: Run, review: Review): { tickets: FixTicket
     const own = asks.filter((a) => !rest.includes(a));
     const mock = whole && (!!tg || others.some((e) => isGeo(e) || SET_ROLES.includes(e.role))) && !!paneCamera(run, index);
     const tries = learned(run, rounds, pane.label, index, pane.image, !whole && !others.length);
-    const past = { ...tries, ...(mock && !tries.start ? editOfCurrent(run, rounds, pane.label, index, { sha: pane.image, path: pane.image_path }, own) : {}) };
+    const past = { ...tries, ...(whole && (mock || editsOnly(own)) && !tries.start ? editOfCurrent(run, rounds, pane.label, index, { sha: pane.image, path: pane.image_path }, own) : {}) };
     const anchor = mock ? anchorOf(index) : null;
     const restore = rounds.flatMap((r) => r.tickets).find((t) => t.status === "accepted" && !!t.lost && t.proposal?.sha === pane.image)?.lost;
     const objects = whole ? objectsIn(run, index).map((o) => ({ id: o.id, name: o.name })) : [];

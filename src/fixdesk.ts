@@ -691,6 +691,11 @@ export function learned(run: Run, rounds: FixRound[], label: string, pane: numbe
 const NEW_PICTURE = ["anatomy", "framing"];
 const asEdit = (a: FixAsk): boolean => /^\s*EDIT:/i.test(a.fix);
 
+/// Every ask says EDIT: then the pane is an edit, with a set plan picture or
+/// without one (1.25.14): S3-12 was asked for as "one new image of the whole pane"
+/// because only its objects were wrong.
+export const editsOnly = (asks: FixAsk[]): boolean => asks.length > 0 && asks.every(asEdit);
+
 /// Two edits of this very drawing were rejected already.
 const failedEdits = (tickets: FixTicket[], sha: string): boolean => tickets.filter((t) => t.orig_sha === sha && t.start?.current && t.status === "rejected").length >= START_TRIES;
 
@@ -806,7 +811,7 @@ function patchFreeBrief(run: Run, t: FixTicket, out: string): string {
 
 export function ticketBrief(run: Run, t: FixTicket): string {
   // A ticket built before 1.25.10 that should have been an edit becomes one now.
-  if (t.whole && t.mock && !t.start && !t.proposal && t.asks.length && t.asks.every(asEdit)) {
+  if (t.whole && !t.start && !t.proposal && editsOnly(t.asks)) {
     const at = getPanes(run.id, run.sb_rev).find((p) => p.label === t.label);
     if (at?.image === t.orig_sha && at.image_path) Object.assign(t, editOfCurrent(run, listRounds(run.id), t.label, t.pane, { sha: at.image, path: at.image_path }, t.asks));
   }
@@ -896,7 +901,7 @@ export function fixDeskNudge(run: Run, t: FixTicket): string {
   if (t.start) {
     return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. If you already generated its image, convert it with the command from the ticket and call sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }); otherwise edit ${t.start.path} as the ticket says, ONE image, and end your turn.`;
   }
-  if (isBlockTicket(t) && !t.pose && !(t.asks.length && t.asks.every(asEdit))) {
+  if (isBlockTicket(t) && !t.pose && !editsOnly(t.asks)) {
     return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. Pose its characters in the set with sbr_pose({ ticket_id: "${t.id}", … }), make the base, paint ONE image over it and end your turn.`;
   }
   return (
@@ -1501,7 +1506,7 @@ function followUp(run: Run, reviewId: string, ticketId: string, asks: FixAsk[], 
   if (!pane?.image || !pane.image_path || !meta || !(meta.width > 0) || !(meta.height > 0)) return null;
   const limb = open.every(isLimbAsk) && (!again || t.kind === "limb" || !!t.rest?.length);
   const past = learned(run, listRounds(run.id), t.label, pane.index, pane.image, limb);
-  const edit = !limb && t.whole && t.mock && !past.start ? editOfCurrent(run, listRounds(run.id), t.label, pane.index, { sha: pane.image, path: pane.image_path }, open) : {};
+  const edit = !limb && t.whole && (t.mock || editsOnly(open)) && !past.start ? editOfCurrent(run, listRounds(run.id), t.label, pane.index, { sha: pane.image, path: pane.image_path }, open) : {};
   let id = "";
   for (let k = 2; !id || round.tickets.some((x) => x.id === id); k++) id = `${t.id.replace(/-r\d+$/, "")}-r${k}`;
   round.tickets.push({

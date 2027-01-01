@@ -1897,6 +1897,8 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.14** (`fixdesk.ts` `editsOnly`): that holds for a pane without a set plan picture
+  too (only objects wrong, no target); such a ticket still said "redraw this pane".
 - **1.25.13** (`fixdesk.ts` `fixDeskNudge`): the reminder after a turn on an edit ticket asks
   for the edit, not for a pose and a base.
 - **1.25.12** (`prompt.ts` `HAND_RULE`): the fingers of every open hand are counted one by

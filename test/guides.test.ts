@@ -479,6 +479,9 @@ describe("a round of guided fixes", () => {
     // The reminder after a turn says the same as the brief: no pose, no blocks.
     expect(fixDeskNudge(run(s.runId), { ...waiting })).not.toContain("sbr_pose");
     expect(fixDeskNudge(run(s.runId), { ...waiting, asks: [scale] })).toContain("sbr_pose");
+    // So is a pane without a set plan picture (only its objects are wrong).
+    expect(ticketBrief(run(s.runId), { ...waiting, mock: undefined })).toContain("EDIT THAT IMAGE");
+    expect(ticketBrief(run(s.runId), { ...waiting, mock: undefined, asks: [scale] })).toContain("WHOLE PANE: redraw");
     expect(ticketBrief(run(s.runId), waiting)).toContain("EDIT THAT IMAGE");
     expect(fixDeskNudge(run(s.runId), waiting)).toContain(`otherwise edit ${waiting.start.path}`);
     // Another pose or camera is another picture, and the first drawing had no such base.
