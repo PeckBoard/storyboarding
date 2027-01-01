@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forgetChecks } from "../src/autopilot";
-import { editOfCurrent, getRound, learned, listRounds, ticketBrief } from "../src/fixdesk";
+import { editOfCurrent, fixDeskNudge, getRound, learned, listRounds, ticketBrief } from "../src/fixdesk";
 import { type PoseGuide, REACH, drawPose, figureIn } from "../src/mannequin";
 import { Canvas, grow, maskXpm } from "../src/raster";
 import { getLedgerEntry, ledgerLite } from "../src/records";
@@ -476,7 +476,11 @@ describe("a round of guided fixes", () => {
     expect(old([{ ...scale, role: "anatomy", fix: "EDIT: a left hand." }])).toMatchObject({ start: { current: true, path: "ancient.png", why: expect.stringContaining("a left hand") } });
     expect(old([{ ...scale, role: "anatomy", fix: "EDIT: a left hand." }, scale])).toEqual({});
     const waiting = { ...listRounds(s.runId).flatMap((r) => r.tickets).find((x) => x.label === first.label)!, whole: true, mock: true, kind: undefined, orig_sha: now, proposal: null, start: undefined, pose: undefined, asks: [{ ...scale, fix: "EDIT: a left hand." }] } as any;
+    // The reminder after a turn says the same as the brief: no pose, no blocks.
+    expect(fixDeskNudge(run(s.runId), { ...waiting })).not.toContain("sbr_pose");
+    expect(fixDeskNudge(run(s.runId), { ...waiting, asks: [scale] })).toContain("sbr_pose");
     expect(ticketBrief(run(s.runId), waiting)).toContain("EDIT THAT IMAGE");
+    expect(fixDeskNudge(run(s.runId), waiting)).toContain(`otherwise edit ${waiting.start.path}`);
     // Another pose or camera is another picture, and the first drawing had no such base.
     expect(edit3([scale, { ...scale, role: "anatomy" }])).toEqual({});
     expect(edit3([scale, { ...scale, role: "anatomy", fix: "EDIT: shorten the right forearm." }])).toMatchObject({ start: { current: true } });

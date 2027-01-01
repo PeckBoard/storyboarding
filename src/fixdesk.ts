@@ -891,11 +891,13 @@ export function fixDeskNudge(run: Run, t: FixTicket): string {
         : `Pose it with sbr_pose({ ticket_id: "${t.id}", … }), build the plate, generate ONE image from it and end your turn.`)
     );
   }
-  if (isBlockTicket(t) && !t.pose) {
-    return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. Pose its characters in the set with sbr_pose({ ticket_id: "${t.id}", … }), make the base, paint ONE image over it and end your turn.`;
-  }
+  // An edit first (1.25.13): an edit ticket without a pose was told to pose its people
+  // and paint over the blocks, which is the repaint its brief forbids.
   if (t.start) {
     return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. If you already generated its image, convert it with the command from the ticket and call sbr_fix_proposed({ ticket_id: "${t.id}", path: "${out}" }); otherwise edit ${t.start.path} as the ticket says, ONE image, and end your turn.`;
+  }
+  if (isBlockTicket(t) && !t.pose && !(t.asks.length && t.asks.every(asEdit))) {
+    return `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still owed. Pose its characters in the set with sbr_pose({ ticket_id: "${t.id}", … }), make the base, paint ONE image over it and end your turn.`;
   }
   return (
     `Storyboarding run ${run.id}: your turn ended and fix ticket ${t.id} (pane ${t.pane}, ${t.label}) is still ` +
