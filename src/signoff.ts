@@ -134,6 +134,7 @@ function signPrompt(run: Run, role: string): string {
     '3. Good to go: sbr_signoff({ ticket_id, ok: true, saw: "<what you see that settles it>" }).',
     '   Not good: sbr_signoff({ ticket_id, ok: false, saw, change: "<everything of your subject that has to change, and how>" }). It is painted again',
     "   from what you all name, so name ALL of it now. nearly: true when the layout is right and only what you name is wrong: that image is edited.",
+    "LOOK AT WHAT IS NEW in the image (legs, a sleeve, a post that was not there) as if it were a first drawing: clothing, boots, lettering, number of parts.",
     "WEIGH IT. Which of the two would you put in front of the reader? A no throws the new image away and keeps the old one with all its faults. An image",
     "   that is clearly better and has only a small thing left is good to go: say ok: true and name it, in still (your own findings it does not",
     "   fix; they stay open) or in left (something small it lost or added: a lamp, a canister). Both are put right with the next image.",
@@ -142,6 +143,8 @@ function signPrompt(run: Run, role: string): string {
     "   that faces the wrong way or stands on the wrong side; another design or number of an object's MAIN parts (a rail's posts, a chair's pads, screens).",
     "ALWAYS SMALL, never a no by itself: one fitting, bolt, hole, slot, lamp, key or stroke too many or too few, a seam or a tab. Say ok: true and name it in",
     "   still or left. Only when such a thing was ALL the image was made for and it is unchanged is that a no.",
+    "The one exception on MAIN parts: ONE too many or too few in the background (six pads for five) is small when the image puts right the worst fault of the",
+    "   pane, a hand or a body above all: ok: true, and name it in still or left.",
     "A pane that is not taken after its last try keeps its OLD drawing. Look at that one once more before you say no.",
     ...(role === "anatomy"
       ? [
