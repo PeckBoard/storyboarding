@@ -471,6 +471,12 @@ describe("a round of guided fixes", () => {
     const patch = { ...made, id: "FX-patch-3", whole: undefined, mock: undefined, pose: undefined, orig_sha: now, proposal: { ...made.proposal!, sha: "patched" } } as any;
     const patched = [...rounds, { ...rounds[0], tickets: [patch] }] as any;
     expect(editOfCurrent(run(s.runId), patched, first.label, 3, { sha: "patched", path: "patched.png" }, [scale])).toMatchObject({ start: { current: true, path: "patched.png" } });
+    // An old drawing that was never painted over the plan is edited when every ask says so.
+    const old = (asks: any[]) => editOfCurrent(run(s.runId), listRounds(s.runId), first.label, 3, { sha: "ancient", path: "ancient.png" }, asks);
+    expect(old([{ ...scale, role: "anatomy", fix: "EDIT: a left hand." }])).toMatchObject({ start: { current: true, path: "ancient.png", why: expect.stringContaining("a left hand") } });
+    expect(old([{ ...scale, role: "anatomy", fix: "EDIT: a left hand." }, scale])).toEqual({});
+    const waiting = { ...listRounds(s.runId).flatMap((r) => r.tickets).find((x) => x.label === first.label)!, whole: true, mock: true, kind: undefined, orig_sha: now, proposal: null, start: undefined, pose: undefined, asks: [{ ...scale, fix: "EDIT: a left hand." }] } as any;
+    expect(ticketBrief(run(s.runId), waiting)).toContain("EDIT THAT IMAGE");
     // Another pose or camera is another picture, and the first drawing had no such base.
     expect(edit3([scale, { ...scale, role: "anatomy" }])).toEqual({});
     expect(edit3([scale, { ...scale, role: "anatomy", fix: "EDIT: shorten the right forearm." }])).toMatchObject({ start: { current: true } });

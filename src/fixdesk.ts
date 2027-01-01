@@ -691,6 +691,9 @@ export function learned(run: Run, rounds: FixRound[], label: string, pane: numbe
 const NEW_PICTURE = ["anatomy", "framing"];
 const asEdit = (a: FixAsk): boolean => /^\s*EDIT:/i.test(a.fix);
 
+/// Two edits of this very drawing were rejected already.
+const failedEdits = (tickets: FixTicket[], sha: string): boolean => tickets.filter((t) => t.orig_sha === sha && t.start?.current && t.status === "rejected").length >= START_TRIES;
+
 /// A pane whose drawing was already painted over the set plan and ACCEPTED is
 /// EDITED, not painted again from its blocks (1.22.0). To make a ring and a chair
 /// a little larger S9-01 was painted anew: its handrail came back doubled, its
@@ -704,14 +707,17 @@ export function editOfCurrent(run: Run, rounds: FixRound[], label: string, pane:
   const madeBy = (sha: string) => tickets.find(({ t }) => t.status === "accepted" && t.proposal?.sha === sha);
   let base = madeBy(image.sha);
   for (let n = 0; base && !(base.t.whole && base.t.mock && base.t.pose) && n < 20; n++) base = madeBy(base.t.orig_sha);
+  const why = clip(asks.map((a) => `${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`).join(" | "), LIMITS.note);
+  // Every ask says EDIT: then the drawing is good otherwise, however old it is and
+  // whatever it was made from (1.25.10): S1-03 was to be painted anew for one hand.
+  if (asks.every(asEdit) && !failedEdits(tickets.map(({ t }) => t), image.sha)) return { start: { ticket: base?.t.id ?? "", path: image.path, sha: image.sha, why, current: true } };
   if (!base || !(base.t.whole && base.t.mock && base.t.pose)) return {};
   const now = viewKey(run, pane);
   // Before 1.22.0 the view was not kept: the review after it froze the same plan.
   const reviews = listReviews(run);
   const after = reviews[reviews.findIndex((r) => r.id === base.review) + 1];
   if ((base.t.decided?.near ?? viewKey(run, pane, Number(after?.env_rev) || Number(run.env_rev) || 0)) !== now) return {};
-  if (tickets.filter(({ t }) => t.orig_sha === image.sha && t.start?.current && t.status === "rejected").length >= START_TRIES) return {};
-  const why = clip(asks.map((a) => `${a.message}${a.fix ? ` FIX: ${a.fix}` : ""}`).join(" | "), LIMITS.note);
+  if (failedEdits(tickets.map(({ t }) => t), image.sha)) return {};
   return { start: { ticket: base.t.id, path: image.path, sha: image.sha, why, current: true }, pose: base.t.pose, ...(base.t.absent ? { absent: base.t.absent } : {}) };
 }
 
@@ -731,7 +737,7 @@ function startBrief(run: Run, t: FixTicket, cmd: string, others: string[], out: 
   return [
     `Fix ticket ${t.id} · pane ${t.pane} (${t.label}) · ${t.width}×${t.height} px · start from ${s.path}`,
     s.current
-      ? "THE PANE'S OWN DRAWING IS GOOD: it was painted over the set plan and accepted. EDIT THAT IMAGE; do not start over. Its objects, their design and number, and its light stay as they are."
+      ? "THE PANE'S OWN DRAWING IS GOOD. EDIT THAT IMAGE; do not start over. Its objects, their design and number, and its light stay as they are."
       : "NEARLY RIGHT ALREADY: the image made before has the right layout. EDIT THAT IMAGE; do not start over.",
     `Change ONLY what was wrong with it: ${s.why}`,
     ...(t.restore ? [`BRING BACK too what the pane lost when it was last repainted: ${t.restore}`] : []),
@@ -799,6 +805,11 @@ function patchFreeBrief(run: Run, t: FixTicket, out: string): string {
 }
 
 export function ticketBrief(run: Run, t: FixTicket): string {
+  // A ticket built before 1.25.10 that should have been an edit becomes one now.
+  if (t.whole && t.mock && !t.start && !t.proposal && t.asks.length && t.asks.every(asEdit)) {
+    const at = getPanes(run.id, run.sb_rev).find((p) => p.label === t.label);
+    if (at?.image === t.orig_sha && at.image_path) Object.assign(t, editOfCurrent(run, listRounds(run.id), t.label, t.pane, { sha: at.image, path: at.image_path }, t.asks));
+  }
   const out = fixPath(run.id, t.id);
   if (t.kind === "limb") return limbBrief(run, t);
   if (showsPatch(t)) return patchFreeBrief(run, t, out);
@@ -1257,7 +1268,7 @@ export function toolFixProposed(args: any, context: any): unknown {
     };
   }
   if (ticket.kind === "limb" && !ticket.pose) throw new Error(`ticket ${ticket.id} has no pose yet: sbr_pose first, then paint from its plate`);
-  if (isBlockTicket(ticket) && !ticket.pose) throw new Error(`ticket ${ticket.id} is painted over its block picture: sbr_pose first (figures: [] when nobody is in the shot), then paint over the base it answers`);
+  if (isBlockTicket(ticket) && !ticket.pose && !ticket.start && !ticket.asks.every(asEdit)) throw new Error(`ticket ${ticket.id} is painted over its block picture: sbr_pose first (figures: [] when nobody is in the shot), then paint over the base it answers`);
   const made = optString(a, "generated", 300);
   if (made) {
     if (ticket.kind !== "limb") throw new Error("generated is for a body-part ticket; this one has its command in the brief");

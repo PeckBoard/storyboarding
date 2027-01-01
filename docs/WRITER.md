@@ -1897,6 +1897,8 @@ images to the arbiter, as before.
   pane are the same; the panes a change names are always looked at. A change review
   also waits while an issue thread is open or not applied yet: its commit would stop
   the reviewers half-way.
+- **1.25.10**: when EVERY ask of a pane begins with "EDIT:" the drawing in use is edited,
+  however old it is and whatever it was made from; also for tickets already waiting.
 - **1.25.9** (`rounds.ts` `decidedSince`): a target picture or a ruling from before a
   story decision on the pane that is still open is not carried into the next round.
 - **1.25.8** (`guides.ts` `nearSides`, `prompt.ts` `HAND_RULE`): which side of a body is
