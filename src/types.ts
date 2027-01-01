@@ -522,7 +522,9 @@ export interface Run {
   extension?: RunExtension | null;
   /// Try the next fix round on these panes only, then wait for the owner
   /// (rounds.ts). `review_id`: the review it was started for.
-  trial?: { panes: number[]; review_id: string | null } | null;
+  /// `finish`: afterwards the run has its last review and closes by itself
+  /// (`only_panes`, 1.25.7) instead of waiting for its owner.
+  trial?: { panes: number[]; review_id: string | null; finish?: true } | null;
   plan_job?: { session_id: string; panes: number[]; ledger_ids: string[]; ends: number; silent: number; at: string } | null;
   /// The reviewers agree on the target pictures of a round (target.ts).
   /// `pass` 1 and 2: they are asked; 3: what is still split waits for the arbiter.

@@ -12,7 +12,7 @@ import { retireArbiter } from "./arbiter";
 import { orchestrateCreateSession, orchestrateSend, orchestrateTerminate, requireFolder } from "./host";
 import { AUTONOMOUS_LINE, capsOf, artistPrompt, briefPrompt, systemPrompt } from "./prompt";
 import { threadsAwaitingCommit } from "./threads";
-import { reviewBound } from "./autopilot";
+import { reviewBound, startClosing } from "./autopilot";
 import { ENV_TOOL_NAMES } from "./envTools";
 import { SESSION_TOOL_NAMES } from "./sessionTools";
 import { chooseModel, failRun, safeModels } from "./runs";
@@ -842,15 +842,20 @@ export interface ResumeInput {
   more_rounds?: unknown;
   /// Try the next fix round on these panes only, then pause (rounds.ts).
   trial_panes?: unknown;
+  /// Fix these panes only, then the last review and the close, with nobody
+  /// waited for; and the same without any fix.
+  only_panes?: unknown;
+  finish?: unknown;
   /// With more_rounds: the reviewers agree on a target picture per pane before
   /// it is painted, and a scale reviewer joins the run (target.ts).
   targets?: unknown;
 }
 
 export const MORE_ROUNDS_MAX = 10;
-const RESUME_FIELDS = ["id", "note", "model", "more_rounds", "trial_panes", "targets"];
-/// Panes a trial may have.
+const RESUME_FIELDS = ["id", "note", "model", "more_rounds", "trial_panes", "only_panes", "finish", "targets"];
+/// Panes a trial may have, and a round on chosen panes.
 export const TRIAL_MAX = 12;
+export const ONLY_MAX = 40;
 
 interface PreparedResume {
   run: Run;
@@ -862,6 +867,8 @@ interface PreparedResume {
   stock: Stock;
   rounds: number | null;
   trial: number[] | null;
+  only: number[] | null;
+  finish: boolean;
   targets: boolean;
 }
 
@@ -886,6 +893,20 @@ function prepare(body: ResumeInput): PreparedResume {
   if (rounds && !isAutonomous(run)) throw new Error(`run ${run.id} is not autonomous; more_rounds is for autonomous runs`);
   if (rounds && !listReviews(run).some((r) => r.kind === "full" && r.status === "done")) throw new Error(`run ${run.id} has not finished its first review; there is nothing to fix yet`);
   let trial: number[] | null = null;
+  let only: number[] | null = null;
+  if (body.only_panes !== undefined && body.only_panes !== null) {
+    const list = body.only_panes;
+    const count = Number(run.pane_count) || 0;
+    if (!Array.isArray(list) || !list.length || list.length > ONLY_MAX || !list.every((p) => Number.isInteger(p) && p >= 0 && p < count)) throw new Error(`only_panes must be 1 to ${ONLY_MAX} pane indexes from 0 to ${count - 1}`);
+    if (!rounds) throw new Error("only_panes needs more_rounds: 1, the one round on these panes");
+    if (body.trial_panes !== undefined && body.trial_panes !== null) throw new Error("only_panes or trial_panes, not both: after a trial the run waits for its owner, after only_panes it finishes by itself");
+    only = [...new Set(list as number[])].sort((a, b) => a - b);
+  }
+  if (body.finish !== undefined && body.finish !== null && typeof body.finish !== "boolean") throw new Error("finish must be true or false");
+  const finish = body.finish === true;
+  if (finish && !isAutonomous(run)) throw new Error(`run ${run.id} is not autonomous; finish is for autonomous runs`);
+  if (finish && (rounds || (body.trial_panes !== undefined && body.trial_panes !== null))) throw new Error("finish makes no more fixes; leave out more_rounds and the panes");
+  if (finish && !listReviews(run).some((r) => r.kind === "full" && r.status === "done")) throw new Error(`run ${run.id} has not finished its first review; there is nothing to close yet`);
   if (body.trial_panes !== undefined && body.trial_panes !== null) {
     const list = body.trial_panes;
     const count = Number(run.pane_count) || 0;
@@ -920,7 +941,7 @@ function prepare(body: ResumeInput): PreparedResume {
           ? `failed role(s): ${failedRoles(run).join(", ")}`
           : run.now,
   );
-  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run), rounds, trial, targets };
+  return { run, note, model, from, reason, freshOrchestrator: !!model || orchestratorGone(run, from), stock: takeStock(run), rounds, trial, only, finish, targets };
 }
 
 /// What a confirm token of the resume is bound to (repairTools.ts): the run,
@@ -939,6 +960,8 @@ export interface ResumePreview {
   /// would work before the run waits for its owner.
   more_rounds: number | null;
   trial_panes: number[] | null;
+  only_panes?: number[];
+  finish?: true;
   targets?: boolean;
   /// The sessions that would be sent what they still owe.
   sessions: { role: string; session_id: string | null; owes: string }[];
@@ -980,6 +1003,8 @@ function preview(body: ResumeInput): ResumePreview {
     model: p.model,
     more_rounds: p.rounds,
     trial_panes: p.trial,
+    ...(p.only ? { only_panes: p.only } : {}),
+    ...(p.finish ? { finish: true as const } : {}),
     ...(p.targets ? { targets: true } : {}),
     sessions,
     stock,
@@ -993,7 +1018,7 @@ function preview(body: ResumeInput): ResumePreview {
 export function resumeRun(body: ResumeInput, by: string, guard?: (state: string) => void): { run: Run; stock: Stock; sessions: SessionAction[] } {
   const prepared = prepareResume(body);
   guard?.(resumeState(prepared));
-  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore, rounds, trial, targets } = prepared;
+  const { run, note, model, from, reason, freshOrchestrator, stock: stockBefore, rounds, trial, only, finish, targets } = prepared;
 
   // Status back by the phase; the reason moves into the history.
   const reopened = reopenReview(run, from, by);
@@ -1049,12 +1074,13 @@ export function resumeRun(body: ResumeInput, by: string, guard?: (state: string)
       run.settings.roles = REVIEWER_ROLES.filter((r) => r === role || run.settings.roles.includes(r));
     }
   }
-  run.trial = trial ? { panes: trial, review_id: null } : null;
+  run.trial = trial ? { panes: trial, review_id: null } : only ? { panes: only, review_id: null, finish: true } : null;
   run.now = clip(`${resumedText(by)}${note ? `: ${note}` : ""}`, LIMITS.activityLine);
   run.updated_at = nowIso();
   putRun(run);
   appendActivity(run.id, `${resumedText(by)}${note ? `: ${note}` : ""}`, "info");
   resetSessionCounters(run);
+  if (finish) startClosing(requireRun(run.id), "no more fixes are wanted");
 
   // The sessions that still owe work, each with only what it owes.
   const actions: SessionAction[] = [];

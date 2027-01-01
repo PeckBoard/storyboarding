@@ -419,6 +419,10 @@ expected, and judged against it.
 - **Words** (`wordCases`): open dialogue and coverage findings of a write run
   are one arbiter case per pane first. `words` replaces the row's action text
   in a new shot plan revision and settles them without an image.
+- **Chosen panes, and no waiting** (1.25.7): `sbr_resume({ more_rounds: 1, only_panes })`
+  fixes those panes once, then the run has its last review of every pane and closes by
+  itself. `sbr_resume({ finish: true })` does the same without another fix, also for a
+  run that waits after a trial.
 - **A trial**: `sbr_resume({ more_rounds, trial_panes })` works at most 12 panes
   and then waits for the owner (`needs-owner`). It counts as no round; the next
   resume does the rest.

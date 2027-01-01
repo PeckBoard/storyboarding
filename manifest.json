@@ -1,7 +1,7 @@
 {
   "id": "storyboarding",
   "name": "Storyboards",
-  "version": "1.25.6",
+  "version": "1.25.7",
   "description": "Storyboarding: review a storyboard against its manuscript, or write one from a text chapter (URL, document or PDF) with an image-generating artist session and then review it. One Peckboard session per reviewer role (dialogue, anatomy, character, environment, shot grammar, coverage, cold read, timing and sound, geospatial, framing, inventory) checks every pane and sweeps neighbouring panes for the same issue; a persistent run chat room with a channel per finding lets sessions discuss and debate fixes, and no finding is resolved until the reviewer who raised it explicitly agrees (or the owner decides) — silence never counts; an environment model drawn as a 2D plan and a 3D view feeds computed geometry checks (180° line, routes through walls, sightlines, expected shot size, lens contact, character heights); a per-character look timeline keeps clothing, hair and damage consistent; a fix desk merges every reviewer's asks per pane into one proposed area-only fix image; references export to a library for later chapters. The orchestrator mediates and never decides. Changes are reviewed in scoped, batched rounds against a stable findings ledger. The page shows the run live with a view per reviewer.",
   "concurrency": 1,
   "capabilities": [
@@ -443,6 +443,20 @@
             "minItems": 1,
             "maxItems": 12,
             "description": "Optional, with more_rounds: work only these pane indexes (at most 12), then pause for the owner to look."
+          },
+          "only_panes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minItems": 1,
+            "maxItems": 40,
+            "description": "Optional, with more_rounds: 1: fix only these pane indexes (at most 40), then the run has its last review of every pane and closes by itself. Nobody is waited for."
+          },
+          "finish": {
+            "type": "boolean",
+            "description": "Optional, without more_rounds: no more fixes. The run has its last review if anything changed since the last one, and closes by itself."
           },
           "targets": {
             "type": "boolean",

@@ -15,7 +15,7 @@ import { getLedgerEntry, ledgerLite } from "../src/records";
 import { decideWords, wordCases } from "../src/rounds";
 import { postureIn } from "../src/guides";
 import { drawSetMock, mockLabel, restingOf, standingHeight } from "../src/setMock";
-import { getEnv, getPanes, getShotPlan, putEnv, putRun, putShotPlan } from "../src/store";
+import { getEnv, getPanes, getShotPlan, putEnv, putRun, putShotPlan, getReview } from "../src/store";
 import { type EnvModel, emptyEnv } from "../src/types";
 import { type Auto, BOX, FIX_MODEL, HAND_POSE, USER, arb, arbitrate, ended, err, ok, png, reviewAs, run, seedAuto, timer, triage } from "./autoSeed";
 
@@ -545,6 +545,48 @@ describe("a round of guided fixes", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("chosen panes are fixed and the run finishes by itself; finish alone ends a run that waits after a trial", () => {
+    const s = closed();
+    expect(err("sbr_resume", { run_id: s.runId, only_panes: [1] }, USER)).toContain("only_panes needs more_rounds");
+    expect(err("sbr_resume", { run_id: s.runId, more_rounds: 1, only_panes: [1], trial_panes: [1] }, USER)).toContain("not both");
+    expect(err("sbr_resume", { run_id: s.runId, more_rounds: 1, finish: true }, USER)).toContain("finish makes no more fixes");
+    const dry = ok("sbr_resume", { run_id: s.runId, more_rounds: 1, only_panes: [1] }, USER);
+    expect(dry).toMatchObject({ would_change: { only_panes: [1] }, notes: expect.stringContaining("Nobody is waited for") });
+    // The token is for these panes, not for others.
+    expect(err("sbr_resume", { run_id: s.runId, more_rounds: 1, only_panes: [3], dry_run: false, confirm: dry.confirm }, USER)).toBeTruthy();
+    const lastReview = (who: string, x: Auto = s) => {
+      const r = run(x.runId);
+      expect(r).toMatchObject({ status: "reviewing", closing: { final_review_id: expect.any(String) } });
+      const last = getReview(x.runId, r.closing!.final_review_id!)!;
+      expect(last).toMatchObject({ kind: "final", status: "running", scope: [0, 1, 2, 3, 4, 5, 6] });
+      for (const role of Object.keys(last.roles)) reviewAs(last.id, role, { sessionId: `${who}-${role}` });
+      timer();
+      expect(run(x.runId).status).toBe("closed");
+    };
+    resume(s, { more_rounds: 1, only_panes: [1] });
+    timer();
+    expect(getRound(s.runId, s.reviewId)!.tickets.filter((t) => t.status !== "rejected").map((t) => t.pane)).toEqual([1]);
+    handIn(s);
+    arbitrate(s, () => ({ decision: "accept" }));
+    timer();
+    timer();
+    lastReview("a");
+
+    // A trial waits; finish ends it, with a last review because a pane changed.
+    const w = closed();
+    resume(w, { more_rounds: 2, trial_panes: [1] });
+    timer();
+    handIn(w);
+    arbitrate(w, () => ({ decision: "accept" }));
+    timer();
+    expect(run(w.runId).status).toBe("needs-owner");
+    const sent = ok("sbr_resume", { run_id: w.runId, finish: true }, USER);
+    expect(sent).toMatchObject({ would_change: { finish: true }, notes: expect.stringContaining("NO MORE FIXES") });
+    resume(w, { finish: true });
+    timer();
+    lastReview("b", w);
   });
 
   it("a trial works a few panes, waits for the owner, and the full round follows", () => {

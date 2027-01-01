@@ -604,13 +604,14 @@ function restagePlan(run: Run, tickets: FixTicket[]): void {
 
 /// A TRIAL (`sbr_resume` with trial_panes): the round on a few panes, then the
 /// run waits for its owner. It counts as no round, and what it decided about
-/// the set plan is asked again for the panes it did not touch.
+/// the set plan is asked again for the panes it did not touch. With `finish`
+/// (`only_panes`) nobody is waited for: one last review, and the run closes.
 function trialRound(run: Run, review: Review): boolean {
-  const panes = run.trial!.panes;
+  const { panes, finish } = run.trial!;
   if (run.trial!.review_id !== review.id) {
-    run.trial = { panes, review_id: review.id };
+    run.trial = { ...run.trial!, review_id: review.id };
     putRun(run);
-    appendActivity(run.id, `Trial on panes ${panes.join(", ")}`, "info");
+    appendActivity(run.id, `${finish ? "Fixes on" : "Trial on"} panes ${panes.join(", ")}${finish ? " only" : ""}`, "info");
     const older = getRound(run.id, review.id);
     const working = older ? supplementRound(run, review, older) : startFixDesk(run, review, false).round?.status === "working";
     if (working) return true;
@@ -619,9 +620,13 @@ function trialRound(run: Run, review: Review): boolean {
   const doc = sidesOf(now.id, review.id);
   putSides(now.id, review.id, { ...doc, planned: false, rows: Object.fromEntries(Object.entries(doc.rows).filter(([, s]) => s.decision !== "plan")) });
   now.trial = null;
+  if (finish) {
+    startClosing(now, `the fixes on panes ${panes.join(", ")} are done`);
+    return true;
+  }
   now.status = "needs-owner";
   now.owner_pause = null;
-  now.owner_reason = `The trial on panes ${panes.join(", ")} is done. Look at the new images; resume the run to do the same on every pane`;
+  now.owner_reason = `The trial on panes ${panes.join(", ")} is done. Look at the new images; resume the run to do the same on every pane, or with finish to have its last review and close`;
   now.now = clip(now.owner_reason, LIMITS.activityLine);
   now.updated_at = nowIso();
   putRun(now);
