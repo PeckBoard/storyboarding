@@ -130,8 +130,9 @@ describe("manifest.json", () => {
     expect(manifest.id).toBe("storyboarding");
     expect(manifest.name).toBe("Storyboards");
     expect(manifest.version).toBe(pkg.version);
-    expect(manifest.version).toBe("1.25.16");
+    expect(manifest.version).toBe("1.25.17");
     expect(manifest.concurrency).toBe(1);
+    expect(manifest.memory_mib).toBe(512);
     expect(manifest.deadline_secs).toBeUndefined();
     expect(manifest.description.length).toBeGreaterThan(20);
   });
